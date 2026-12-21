@@ -9,6 +9,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+
+- After signing in to comdirect, the panel waits until the PostBox shows documents before starting a run (#336).
+
 ## [0.81.0] - 2026-12-20
 
 Santander Bank in the United States is a new app, contributed and run on a

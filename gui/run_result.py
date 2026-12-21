@@ -120,7 +120,14 @@ def sign_in_plan(line, mark):
         return None
     if not all(isinstance(data.get(k), bool) for k in ("dedicated", "start_is_inside")):
         return None
-    return {k: data[k] for k in ("start", "markers", "inside", "hosts", "dedicated", "start_is_inside")}
+    plan = {k: data[k] for k in ("start", "markers", "inside", "hosts", "dedicated", "start_is_inside")}
+    if "ready" in data:
+        ready = data["ready"]
+        if not isinstance(ready, dict) or not all(isinstance(ready.get(k), str) and ready[k]
+                                                  for k in ("url", "selector")):
+            return None
+        plan["ready"] = {k: ready[k] for k in ("url", "selector")}
+    return plan
 
 
 def exported(line, mark):

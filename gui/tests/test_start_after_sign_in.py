@@ -135,6 +135,8 @@ def test_a_marked_line_is_kept_and_an_unmarked_one_is_not():
     assert run_result.sign_in_plan("PAPERPULL_SIGN_IN_PLAN " + json.dumps(PLAN), mark) is None
     assert run_result.sign_in_plan(good, "ab" * 16) is None
     assert run_result.sign_in_plan("PAPERPULL_SIGN_IN_PLAN %s {}" % mark, mark) is None
+    missing_selector = dict(PLAN, ready={"url": "https://bank.example/docs"})
+    assert run_result.sign_in_plan("PAPERPULL_SIGN_IN_PLAN %s %s" % (mark, json.dumps(missing_selector)), mark) is None
 
 
 def test_the_window_is_watched_until_the_sign_in_is_done(install, tabs):
@@ -144,6 +146,30 @@ def test_the_window_is_watched_until_the_sign_in_is_done(install, tabs):
     events = _wait()
     assert events[0][0] == "waiting" and events[-1] == ("ended", "signed_in")
     assert (APP, "primary") not in app_module._SIGN_IN_PLANS, "one wait for one press of the button"
+
+
+def test_a_run_waits_for_the_page_named_by_its_app(install, tabs, monkeypatch):
+    from paperpull_core import signin_watch
+
+    ready = {"url": "https://bank.example/docs", "selector": "table tr:visible"}
+    mark = run_result.new_mark()
+    line = "PAPERPULL_SIGN_IN_PLAN %s %s" % (mark, json.dumps(dict(PLAN, ready=ready)))
+    app_module._SIGN_IN_PLANS[(APP, "primary")] = run_result.sign_in_plan(line, mark)
+
+    looks = signin_watch.SETTLED_LOOKS
+    tabs.extend([_on("https://bank.example/accounts")] * looks
+                + [_on("https://bank.example/docs?step=1")] * looks
+                + [_on("https://bank.example/docs?step=2"), None])
+    checked = []
+
+    def shows_page(port, check):
+        checked.append((port, check, len(tabs)))
+        return len(checked) == 2
+
+    monkeypatch.setattr(signin_watch, "_shows_ready_page", shows_page, raising=False)
+    events = _events(_collect(app_module.api_sign_in_wait(APP, "primary")))
+    assert events == [("waiting", "")] * (2 * looks + 1) + [("ended", "signed_in")]
+    assert checked == [(9238, ready, 2), (9238, ready, 1)]
 
 
 def test_no_plan_means_nothing_can_be_told(install, tabs):
@@ -163,10 +189,23 @@ def test_a_window_that_closes_ends_the_wait(install, tabs):
     assert _wait() == [("waiting", ""), ("ended", "no_window")]
 
 
-def test_a_run_someone_pressed_ends_the_wait(install, tabs):
+def test_a_run_someone_pressed_ends_the_wait(install, tabs, monkeypatch):
+    from paperpull_core import signin_watch
+
+    key = (APP, "primary")
     app_module._SIGN_IN_PLANS[(APP, "primary")] = dict(PLAN)
     tabs.append(_on("https://bank.example/login", "Sign in"))
-    app_module._RUNS[(APP, "primary")] = {"action": "all", "started": ""}
+    app_module._RUNS[key] = {"action": "all", "started": ""}
+    assert _wait() == [("waiting", ""), ("ended", "run_started")]
+
+    # A run can also start while the browser is being checked.
+    app_module._RUNS.pop(key)
+
+    def poll(watch, port):
+        app_module._RUNS[key] = {"action": "all", "started": ""}
+        return True
+
+    monkeypatch.setattr(signin_watch.Watch, "poll", poll, raising=False)
     assert _wait() == [("waiting", ""), ("ended", "run_started")]
 
 

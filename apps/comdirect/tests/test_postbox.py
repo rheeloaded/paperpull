@@ -1908,8 +1908,8 @@ def test_the_shape_counts_reach_the_failure_file_as_written():
 
 def test_a_run_on_a_signed_in_page_other_than_the_postbox_stops_and_records_nothing(
         servers, tmp_path, monkeypatch):
-    """The sign-in watcher may start a run before the PostBox is open. It
-    stops with no_visible_rows, and nothing is asked or recorded."""
+    """A manual run before the PostBox opens stops with no_visible_rows.
+    Nothing is asked or recorded."""
     start, own, other = servers
     page = start('<!doctype html><title>Finanzübersicht</title><main><h1>Übersicht</h1>'
                  '<table><tr><td>Girokonto</td><td>01.07.2026</td></tr></table></main>')

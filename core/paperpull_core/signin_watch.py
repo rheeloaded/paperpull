@@ -2,15 +2,17 @@
 
 Pressing Open sign-in window used to leave the person to come back to the
 panel and press Get new. The panel now watches the sign-in window and starts
-the run itself once the person has got past the sign-in pages.
+the run itself once the person has got past the sign-in pages and reached
+any page the app requires.
 
 WHAT IS LOOKED AT
 
 The address and the title of each tab, as the browser's own debugging port
-on this computer lists them (/json/list). Nothing more. No page is opened,
-read or touched, no password field is looked for, and nothing goes to the
-provider's site. Neither the address nor the title is written anywhere or
-sent to the page, which hears only the answer.
+on this computer lists them (/json/list). An app can also name a page and
+a selector in RUN_READY. Its url is fixed and has no query. Once a tab
+settles at that address, the watch checks whether the selector matches
+there. No page is opened, no control is pressed, and nothing is sent to
+the provider. The panel page hears only the answer.
 
 Every app can say whether it is looking at a sign-in page, in its own
 looks_signed_out, but that asks the page for a password field, which is
@@ -119,14 +121,12 @@ def _is_sign_in_address(url: str, markers: Iterable[str]) -> bool:
     return any(m and m.lower() in low for m in markers) or bool(_ADDRESS_WORDS.search(low))
 
 
-def plan_for(start: str, urls: dict, markers: Iterable[str]) -> Optional[dict]:
+def plan_for(start: str, urls: dict, markers: Iterable[str], ready: Optional[dict] = None) -> Optional[dict]:
     """What to watch for one provider, or None when this rule cannot tell.
 
     start is the address the window opened at, urls the app's URLS and
-    markers its LOGIN_URL_MARKERS. Whether a provider can be told is
-    answered from those alone: its window opened on a page that is a
-    sign-in page by its address, or it names an account page of its own
-    somewhere other than where the window opened."""
+    markers its LOGIN_URL_MARKERS. Without RUN_READY, the window must have
+    opened at a sign-in address or the app must name an account page."""
     if _parts(start) is None or not isinstance(urls, dict):
         return None
     markers = [str(m).lower() for m in markers if isinstance(m, str) and m]
@@ -135,6 +135,10 @@ def plan_for(start: str, urls: dict, markers: Iterable[str]) -> Optional[dict]:
     hosts_of_others = {_parts(v)[0] for v in others.values()}
     start_host = _parts(start)[0]
     inside = [v for v in others.values() if not _is_sign_in_address(v, markers)]
+    if ready is not None:
+        if _parts(ready["url"]) is None:
+            return None
+        inside.append(ready["url"])
     home = urls.get("home")
     if isinstance(home, str) and _parts(home) and (_parts(home)[1] or _parts(home)[0] in hosts_of_others) \
             and not _is_sign_in_address(home, markers):
@@ -148,10 +152,21 @@ def plan_for(start: str, urls: dict, markers: Iterable[str]) -> Optional[dict]:
     # A root page says nothing, since every site has one.
     deep = [v for v in inside if _parts(v)[1] or _parts(v)[2]]
     dedicated = _is_sign_in_address(start, markers)
-    if not (dedicated or hosts or deep):
+    if not (dedicated or hosts or deep or ready):
         return None
-    return {"start": start, "markers": markers, "inside": sorted(set(inside)), "hosts": hosts,
+    plan = {"start": start, "markers": markers, "inside": sorted(set(inside)), "hosts": hosts,
             "dedicated": dedicated, "start_is_inside": any(_same_page(start, v) for v in deep)}
+    if ready is not None:
+        plan["ready"] = ready
+    return plan
+
+
+def _ready_address(url: str, address: str) -> bool:
+    """The app's exact page, allowing the tab's query to vary."""
+    try:
+        return urlsplit(url)._replace(query="") == urlsplit(address)
+    except ValueError:
+        return False
 
 
 def _place(url: str, title: str, plan: dict) -> Optional[str]:
@@ -168,6 +183,9 @@ def _place(url: str, title: str, plan: dict) -> Optional[str]:
         return SIGNING_IN
     if not (title or "").strip():
         return None
+    ready = plan.get("ready")
+    if ready:
+        return AN_ACCOUNT_PAGE if _ready_address(url, ready["url"]) else None
     if _same_page(url, plan["start"]):
         return STARTED_HERE
     if host in plan["hosts"]:
@@ -182,7 +200,8 @@ def _place(url: str, title: str, plan: dict) -> Optional[str]:
 
 class Watch:
     """One wait for one sign-in. look() is given the tabs each time, and
-    says True once the person has got past the sign-in pages."""
+    says True once a tab has settled on an eligible address. poll() also
+    checks what the app needs that page to show."""
 
     def __init__(self, plan: dict):
         self.plan = plan
@@ -213,6 +232,38 @@ class Watch:
             self._last, self._held = here, 0
         self._held += 1
         return self._held >= SETTLED_LOOKS
+
+    def poll(self, port) -> Optional[bool]:
+        """True when the run can start, or None when the browser did not answer."""
+        tabs = read_tabs(port)
+        if tabs is None:
+            return None
+        ready = self.plan.get("ready")
+        return self.look(tabs) and (ready is None or _shows_ready_page(port, ready))
+
+
+def _shows_ready_page(port, ready: dict) -> bool:
+    """Count matches on the app's page through the local debugging port."""
+    from .browser import open_local
+    try:
+        from playwright.sync_api import sync_playwright
+        host = "127.0.0.1:%d" % port
+        # Get the browser's socket directly, without an HTTP proxy.
+        with open_local("http://%s/json/version" % host, timeout=3) as response:
+            endpoint = urlsplit(json.load(response)["webSocketDebuggerUrl"])
+        if endpoint.scheme != "ws" or endpoint.netloc != host:
+            return False
+        with sync_playwright() as pw:
+            # Leave the browser's focus, media and download settings alone.
+            browser = pw.chromium.connect_over_cdp(endpoint.geturl(), timeout=3000, no_defaults=True)
+            for page in browser.contexts[0].pages:
+                before = page.url
+                if _ready_address(before, ready["url"]) and page.locator(ready["selector"]).count():
+                    if page.url == before:
+                        return True
+    except Exception:
+        return False
+    return False
 
 
 def read_tabs(port) -> Optional[List[dict]]:
@@ -255,7 +306,8 @@ def announce(start: str) -> None:
         # step after its sign-in is a recording, which the person starts.
         if getattr(site, "NOT_MAPPED", ""):
             return
-        plan = plan_for(start, site.URLS, getattr(site, "LOGIN_URL_MARKERS", ()) or ())
+        plan = plan_for(start, site.URLS, getattr(site, "LOGIN_URL_MARKERS", ()) or (),
+                        getattr(site, "RUN_READY", None))
         if plan is not None:
             print(marked(PLAN_PREFIX, plan), flush=True)
     except Exception:

@@ -11,7 +11,10 @@ asked of it, and every address and title in it is invented.
 """
 import json
 import sys
+from contextlib import nullcontext
+from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -20,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import storage  # noqa: F401  binds this provider's AppSpec
 import comdirect_docs as app_mod
 import comdirect_site as site
-from paperpull_core import run_reporting
+from paperpull_core import run_reporting, signin_watch
 from paperpull_core.recorder import Recorder
 
 # What a page can be asked that does something rather than read.
@@ -283,6 +286,47 @@ def test_the_sign_in_window_opens_the_request_address_and_says_to_open_the_postb
     assert opened == [("9337", "https://kunde.comdirect.de/lp/wt/login", True)]
     said = " ".join(capsys.readouterr().out.split())
     assert "Sign in, open the PostBox (Postfach, at the top right)" in said
+
+
+def test_auto_start_checks_for_visible_rows_only_on_the_postbox(capsys, monkeypatch):
+    from playwright import sync_api
+
+    monkeypatch.setenv(run_reporting.MARK_ENV, "0" * 32)
+    signin_watch.announce(site.URLS["login"])
+    plan = json.loads(capsys.readouterr().out.split(" ", 2)[2])
+    overview = Page(site.BASE + "/itx/overview", rows=1)
+    other = Page("https://www.comdirect.de/itx/posteingangsuche", rows=1)
+    postbox = Page(site.BASE + "/itx/posteingangsuche?execution=1", text="Bitte TAN eingeben")
+    context = SimpleNamespace(pages=[overview, other, postbox])
+    local = "ws://127.0.0.1:9337/devtools/browser/example"
+    endpoint = local
+    connections = []
+
+    def open_local(url, timeout):
+        assert url == "http://127.0.0.1:9337/json/version"
+        return StringIO(json.dumps({"webSocketDebuggerUrl": endpoint}))
+
+    def connect(url, **kwargs):
+        connections.append(url)
+        return SimpleNamespace(contexts=[context])
+
+    chromium = SimpleNamespace(connect_over_cdp=connect)
+    monkeypatch.setattr(app_mod.browser_launcher, "open_local", open_local)
+    monkeypatch.setattr(sync_api, "sync_playwright",
+                        lambda: nullcontext(SimpleNamespace(chromium=chromium)))
+    monkeypatch.setattr(signin_watch, "read_tabs",
+                        lambda port: [{"url": p.url, "title": p.title()} for p in context.pages])
+    watch = signin_watch.Watch(plan)
+    for _ in range(signin_watch.SETTLED_LOOKS):
+        assert not watch.poll(9337)
+    postbox.rows = 1
+    endpoint = "ws://elsewhere.example/devtools/browser/example"
+    assert not watch.poll(9337)
+    endpoint = local
+    assert watch.poll(9337)
+    assert connections == [local, local]
+    assert overview.asked == other.asked == []
+    assert postbox.asked == [("count", site.ROWS + ":visible")] * 2
 
 
 def test_a_sign_in_window_that_never_opened_says_so_to_the_panel(tmp_path, monkeypatch):
