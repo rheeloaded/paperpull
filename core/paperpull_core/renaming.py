@@ -1441,11 +1441,13 @@ class _RecordedNames:
             return {""} | self._owner_keys(next(iter(owners)))
         return {""}
 
-    def in_folder(self, folder: Path, owner: str, own=()) -> Callable[..., bool]:
+    def in_folder(self, folder: Path, owner: str, own=(), *, also_owned_by=()) -> Callable[..., bool]:
         where = self.folder_key(folder)
         rows = self._rows.get(where, {})
         progress = self._progress.get(where, {})
         allowed = self._owner_keys(owner)
+        for key in also_owned_by:
+            allowed.update(self._owner_keys(document_digest(key)))
         empty = frozenset()
 
         def held(name: str, leaving=None) -> bool:

@@ -39,6 +39,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   including companion files and copies in Manual Review. New index rows keep
   their data after a header edit in Excel. On case-insensitive drives,
   Rename can change capitalization even when files trade names.
+- NetBenefits restores a deleted combined statement under its recorded name
+  when you use Download again from another plan it covers.
 
 ## [0.81.0] - 2026-12-20
 

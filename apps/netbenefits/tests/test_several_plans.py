@@ -886,15 +886,18 @@ def test_download_again_rebuilds_a_deleted_combined_statement_for_a_covered_plan
     under Download again only a file this run saved covers a plan."""
     app, page, calls = three_plans_one_statement(monkeypatch, tmp_path)
     app.process(app._select())
-    for p in (tmp_path / "out" / "Statements").iterdir():
-        p.unlink()
-    site._plan_in_use["plan"] = None
-    again = app_on(tmp_path, page)
-    again.args.redownload = True
-    one = [d for d in again._select() if d.plan == site.plan_digest(P403)]
-    again.process(one)
-    assert saved_names(tmp_path) == [
-        "2026-06-30 NetBenefits Quarterly Statement - ABC 403(b), ABC 457(b) and ABC DCP Plans.pdf"]
+    # After the first restore two plans have recorded the same name. Once
+    # the third saves it and covers the others, their index rows still do.
+    for plans in ((P403,), (PDCP, P403, P457), (PDCP,)):
+        for p in (tmp_path / "out" / "Statements").iterdir():
+            p.unlink()
+        site._plan_in_use["plan"] = None
+        again = app_on(tmp_path, page)
+        again.args.redownload = True
+        listed = {d.plan: d for d in again._select()}
+        again.process([listed[site.plan_digest(plan)] for plan in plans])
+        assert saved_names(tmp_path) == [
+            "2026-06-30 NetBenefits Quarterly Statement - ABC 403(b), ABC 457(b) and ABC DCP Plans.pdf"]
 
 
 def test_two_plans_with_one_name_never_cover_each_other():

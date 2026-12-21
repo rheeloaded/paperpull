@@ -1361,7 +1361,7 @@ class Paths:
         self.last_listing = self.root / "last-listing.json"
         self.run_summary = self.root / "run-summary.txt"
 
-    def _recorded_names(self, folder: Path, owner: str):
+    def _recorded_names(self, folder: Path, owner: str, also_owned_by):
         from .renaming import recorded_names
 
         ledgers = []
@@ -1403,7 +1403,7 @@ class Paths:
             claims = recorded_names(rows, records)
             self._name_claims = claims if complete else None
             self._name_stamps = stamps
-        return claims.in_folder(folder, owner)
+        return claims.in_folder(folder, owner, also_owned_by=also_owned_by)
 
     def documents_for(self, account: Optional[str] = None) -> Path:
         """The documents folder for `account` (#201), or the general
@@ -2275,7 +2275,7 @@ def _names_on_disk(folder: Path) -> set:
 def unique_path(directory: Path, filename: str, max_path_length: int = 240,
                 distinguisher: str = "", ignoring="",
                 held: Optional[Iterable[str] | Callable[[str], bool]] = None,
-                make: bool = True, *, owner: str = "") -> Path:
+                make: bool = True, *, owner: str = "", also_owned_by=()) -> Path:
     """Return a path in *directory* that does not collide with any existing
     file, case-insensitively. Never returns a path to an existing file.
 
@@ -2299,7 +2299,8 @@ def unique_path(directory: Path, filename: str, max_path_length: int = 240,
 
     A download also keeps names the index or progress gives to another
     document. Pass the document's progress key as `owner` for a companion
-    whose name is built as plain text. Rename can supply names in `held`
+    whose name is built as plain text. `also_owned_by` gives other progress
+    keys verified to hold the same document. Rename can supply names in `held`
     or pass a function that checks a candidate against the recorded names.
 
     `ignoring` is the file being renamed, as a path, which does not stand
@@ -2325,7 +2326,7 @@ def unique_path(directory: Path, filename: str, max_path_length: int = 240,
     if paths is not None:
         if not owner and isinstance(ignoring, PurePath):
             owner = paths._selected_names.get(_folder_key(ignoring), "")
-        is_held = paths._recorded_names(directory, owner)
+        is_held = paths._recorded_names(directory, owner, also_owned_by)
     elif held is not None and not callable(held):
         existing.update(_collision_name(name) for name in held)
 
@@ -2344,7 +2345,7 @@ def unique_path(directory: Path, filename: str, max_path_length: int = 240,
 
 
 def refile(path: Path, directory: Path, filename, max_path_length: int = 240,
-           distinguisher: str = "") -> Path:
+           distinguisher: str = "", *, also_owned_by=()) -> Path:
     """Move a file a run has just saved to the name `filename` gives it, in
     *directory*, the folder its document is routed to, and in the folders
     the name carries there (FileName), and return where it is.
@@ -2360,7 +2361,7 @@ def refile(path: Path, directory: Path, filename, max_path_length: int = 240,
     if not isinstance(path, Path):
         path = Path(path)
     target = unique_path(directory, filename, max_path_length,
-                         distinguisher=distinguisher, ignoring=path)
+                         distinguisher=distinguisher, ignoring=path, also_owned_by=also_owned_by)
     if target.name == path.name and _one_folder(target.parent, path.parent):
         return path
     try:
