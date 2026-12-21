@@ -64,7 +64,6 @@ import shutil
 import stat
 import sys
 import time
-import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, List, Optional
@@ -72,7 +71,7 @@ from typing import Callable, Iterable, List, Optional
 from . import shared_folder
 from .characters import whole_json
 from .models import State
-from .storage import (DOCUMENT_KEY_COLUMN, FileName, FlatRoot, _collision_name,
+from .storage import (DOCUMENT_KEY_COLUMN, FileName, FlatRoot, JsonStore, _collision_name,
                       _free_name, _names_on_disk, account_name,
                       build_pdf_filename, document_digest, filing_folder, fitted_name,
                       flat_root, free_to_write, name_length, named_document_id, path_length,
@@ -1349,8 +1348,8 @@ def _row_owner(row: dict) -> str:
 class _RecordedNames:
     """Names claimed in each folder, even after their files are gone.
 
-    Every claim must give the same known owner to let that owner reuse the
-    name. A row without a key reserves its name for everyone.
+    A row without a key can belong to the document whose progress record
+    names that exact path. Any claim by another owner keeps the name taken.
     """
 
     def __init__(self):
@@ -1429,10 +1428,20 @@ class _RecordedNames:
         if alias and self._ids[alias] == {owner}:
             allowed.add(alias)
 
+        with_keyless = allowed | {""}
+
         def held(name: str, leaving=()) -> bool:
-            return any(spelling not in own and spelling not in leaving and not owners <= allowed
-                       for claims in (rows, progress)
-                       for spelling, owners in claims.get(name, {}).items())
+            records = progress.get(name, {})
+            for spelling, owners in records.items():
+                if spelling not in own and spelling not in leaving and not owners <= allowed:
+                    return True
+            for spelling, owners in rows.get(name, {}).items():
+                if spelling in own or spelling in leaving:
+                    continue
+                matches = owner and owner in records.get(spelling, ())
+                if not owners <= (with_keyless if matches else allowed):
+                    return True
+            return False
 
         return held
 
@@ -1635,6 +1644,9 @@ def run_for(app, apply_changes: bool = False, say=print,
     # discovers from. Reading the row alone gave back the name the file
     # already had, so a rename reported that everything was already named
     # correctly while the filenames plainly lacked the new part (#26).
+    progress = getattr(app, "progress", None)
+    if isinstance(progress, JsonStore):
+        progress.refresh_for_rename()
     current = _Known(app, primary_rows)
 
     def build_name(row):
@@ -2431,10 +2443,8 @@ def _one_file(a: str, b: str) -> bool:
 
 
 def _name_key(name: str) -> str:
-    """A file's name in Unicode NFC and in one case on Windows and macOS."""
-    if os.name == "nt" or sys.platform == "darwin":
-        name = name.casefold()
-    return unicodedata.normalize("NFC", name)
+    """A recorded spelling, in one case on Windows and macOS and in NFC on macOS."""
+    return _collision_name(name) if os.name == "nt" or sys.platform == "darwin" else name
 
 
 def _same_file(raw: str) -> str:

@@ -2,6 +2,8 @@
 import csv
 import importlib.util
 import io
+import json
+import os
 import sys
 from pathlib import Path
 
@@ -53,16 +55,6 @@ def test_a_second_sonic_bill_cannot_take_a_deleted_bills_name(
             writer.writerows(rows)
 
     app = sonic._app(tmp_path, monkeypatch, page)
-    if history == "older-index":
-        app.args.redownload = True
-        app.process([first])
-        assert Path(app.progress.get(first.key)["pdf_path"]) != missing
-        assert not missing.exists()
-        older, newer = app.index_csv.read_all()
-        assert "Document Key" not in older
-        assert "Document Key" not in newer
-        return
-
     app.process([second])
     other = Path(app.progress.get(second.key)["pdf_path"])
     assert other != missing
@@ -75,6 +67,13 @@ def test_a_second_sonic_bill_cannot_take_a_deleted_bills_name(
     app.process([first])
     assert Path(app.progress.get(first.key)["pdf_path"]) == missing
     assert missing.read_bytes() == first_pdf
+    if history == "older-index":
+        # The next row has no column for the key either.
+        missing.unlink()
+        app.process([first])
+        assert Path(app.progress.get(first.key)["pdf_path"]) == missing
+        assert missing.read_bytes() == first_pdf
+        assert all("Document Key" not in row for row in app.index_csv.read_all())
 
 
 def test_rename_keeps_a_missing_amazon_invoices_name_for_its_order(tmp_path, monkeypatch):
@@ -173,3 +172,162 @@ def test_download_reserves_a_recorded_name_in_another_unicode_form(tmp_path, mon
     app.index_csv.append_rows([{"PDF Full Path": str(folder / "Café.pdf")}])
     monkeypatch.setattr(sys, "platform", "darwin")
     assert storage.unique_path(folder, "CAFE\u0301.pdf").name == "CAFE\u0301 (2).pdf"
+
+
+@pytest.mark.parametrize("source", ["index", "progress"])
+def test_download_sees_another_writers_rows_and_edits(tmp_path, monkeypatch, source):
+    sonic = fixtures(monkeypatch, "sonic", "test_bills")
+    app = sonic._app(tmp_path, monkeypatch, sonic.Page())
+    folder = app.paths.folder_for("Statement")
+    before = folder / "First.pdf"
+    after = folder / "Other.pdf"
+    app.index_csv.append_rows([{"PDF Full Path": str(folder / "Already indexed.pdf")}])
+    assert storage.unique_path(folder, before.name) == before
+    if source == "progress":
+        path = app.paths.progress_json
+        path.write_text(json.dumps({"other": {"pdf_path": str(before)}}), encoding="utf-8")
+    else:
+        path = app.index_csv.path
+        path.write_text("PDF Full Path,My Column\n" + str(before) + ",one\n", encoding="utf-8")
+        # An append of our own must not hide the other writer's row.
+        app.index_csv.append_rows([{"PDF Full Path": str(folder / "Mine.pdf")}])
+        assert app.index_csv.read_all()[-1] == {"PDF Full Path": str(folder / "Mine.pdf"),
+                                                "My Column": ""}
+    assert storage.unique_path(folder, before.name).name == "First (2).pdf"
+
+    stamp = path.stat()
+    path.write_bytes(path.read_bytes().replace(b"First.pdf", b"Other.pdf"))
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 2_000_000_000))
+    assert storage.unique_path(folder, before.name) == before
+    assert storage.unique_path(folder, after.name).name == "Other (2).pdf"
+
+
+def test_download_sees_progress_replaced_as_its_own_save_finishes(tmp_path, monkeypatch):
+    sonic = fixtures(monkeypatch, "sonic", "test_bills")
+    app = sonic._app(tmp_path, monkeypatch, sonic.Page())
+    folder = app.paths.folder_for("Statement")
+    path = folder / "Other.pdf"
+    assert storage.unique_path(folder, path.name) == path
+    write = storage.atomic_write_json
+
+    def two_writes(target, data, **how):
+        written = write(target, data, **how)
+        write(target, {**data, "another bill": {"pdf_path": str(path)}})
+        return written
+
+    monkeypatch.setattr(storage, "atomic_write_json", two_writes)
+    app.progress.update("my bill", {"pdf_path": str(folder / "Mine.pdf")})
+    assert storage.unique_path(folder, path.name).name == "Other (2).pdf"
+
+
+def test_rename_sees_a_progress_record_added_since_loading(tmp_path, monkeypatch):
+    sonic = fixtures(monkeypatch, "sonic", "test_bills")
+    app = sonic._app(tmp_path, monkeypatch, sonic.Page())
+    assert app.cmd_discover() == 2
+    first = app._select()[0]
+    app.process([first])
+    missing = Path(app.progress.get(first.key)["pdf_path"]).with_name("Sonic.pdf")
+    record = {"pdf_path": str(missing)}
+    storage.atomic_write_json(app.progress.path, {**app.progress.data, "other bill": record})
+    monkeypatch.setattr(storage, "_FILENAME_PATTERN", "{provider}")
+
+    assert renaming.run_for(app, apply_changes=True).renamed == 1
+    assert not missing.exists()
+    assert json.loads(app.progress.path.read_text(encoding="utf-8"))["other bill"] == record
+    app.progress.path.unlink()
+    assert renaming.run_for(app, apply_changes=True).renamed == 1
+    assert missing.is_file()
+
+
+def test_an_append_during_our_own_append_keeps_both_names(tmp_path, monkeypatch):
+    sonic = fixtures(monkeypatch, "sonic", "test_bills")
+    app = sonic._app(tmp_path, monkeypatch, sonic.Page())
+    folder = app.paths.folder_for("Statement")
+    index = app.index_csv
+    index.path.write_text("PDF Full Path\n", encoding="utf-8")
+    other = folder / "Other.pdf"
+    mine = folder / "Mine.pdf"
+    assert storage.unique_path(folder, other.name) == other
+    open_to_append = index._open_to_append
+
+    def another_writer(tries):
+        with index.path.open("a", encoding="utf-8", newline="") as file:
+            csv.writer(file).writerow([str(other)])
+        return open_to_append(tries)
+
+    monkeypatch.setattr(index, "_open_to_append", another_writer)
+    index.append_rows([{"PDF Full Path": str(mine)}])
+    for path in (mine, other):
+        assert storage.unique_path(folder, path.name).stem == path.stem + " (2)"
+
+
+def test_index_created_after_the_first_name_lookup(tmp_path, monkeypatch):
+    sonic = fixtures(monkeypatch, "sonic", "test_bills")
+    app = sonic._app(tmp_path, monkeypatch, sonic.Page())
+    folder = app.paths.folder_for("Statement")
+    index = app.index_csv
+    storage._LEDGERS.clear()
+    assert storage.unique_path(folder, "Later.pdf").name == "Later.pdf"
+    index.path.write_text("PDF Full Path\n" + str(folder / "Later.pdf") + "\n", encoding="utf-8")
+    storage.CsvFile(index.path, index.columns)
+    assert storage.unique_path(folder, "Later.pdf").name == "Later (2).pdf"
+
+
+def test_download_reads_names_from_a_windows_csv(tmp_path, monkeypatch):
+    sonic = fixtures(monkeypatch, "sonic", "test_bills")
+    app = sonic._app(tmp_path, monkeypatch, sonic.Page())
+    folder = app.paths.folder_for("Statement")
+    original = ("PDF Full Path,Notes\r\n" + str(folder / "Café.pdf") + ",saved\r\n").encode("cp1252")
+    app.index_csv.path.write_bytes(original)
+    assert storage.unique_path(folder, "Café.pdf").name == "Café (2).pdf"
+    assert app.cmd_discover() == 2
+    app.process(app._select()[:1])
+    assert len(app.stats["new_files"]) == 1
+    assert app.index_csv.path.read_bytes().startswith(original)
+    assert app.index_csv.read_all()[0]["PDF Full Path"] == str(folder / "Café.pdf")
+
+
+def test_download_uses_progress_and_disk_while_the_index_is_locked(tmp_path, monkeypatch):
+    sonic = fixtures(monkeypatch, "sonic", "test_bills")
+    app = sonic._app(tmp_path, monkeypatch, sonic.Page())
+    folder = app.paths.folder_for("Statement")
+    app.index_csv.append_rows([{"PDF Full Path": str(folder / "Indexed.pdf")}])
+    app.progress.update("other bill", {"pdf_path": str(folder / "Missing.pdf")})
+    (folder / "Present.pdf").touch()
+    read = storage.shared_folder.open_to_read
+
+    def locked(path, *args, **kwargs):
+        if path == app.index_csv.path:
+            raise PermissionError()
+        return read(path, *args, **kwargs)
+
+    with monkeypatch.context() as held:
+        held.setattr(storage.shared_folder, "open_to_read", locked)
+        for name in ("Missing", "Present"):
+            assert storage.unique_path(folder, name + ".pdf").name == name + " (2).pdf"
+        assert app.cmd_discover() == 2
+        app.process(app._select()[:1])
+        assert len(app.stats["new_files"]) == 1
+        assert app.index_csv.waiting_path.exists()
+        # The last lookup saw the lock. Unlocking changes no file timestamp.
+        storage.unique_path(folder, "Indexed.pdf")
+    assert storage.unique_path(folder, "Indexed.pdf").name == "Indexed (2).pdf"
+
+
+def test_a_pending_first_index_row_keeps_its_document_key(tmp_path, monkeypatch):
+    sonic = fixtures(monkeypatch, "sonic", "test_bills")
+    index = sonic._app(tmp_path, monkeypatch, sonic.Page()).index_csv
+
+    def locked():
+        raise PermissionError()
+
+    with monkeypatch.context() as held:
+        held.setattr(index, "_ensure_header", locked)
+        index.append_rows([{"Document Key": "first", "PDF Full Path": str(tmp_path / "First.pdf")}])
+        assert index.waiting_path.is_file()
+    assert index.read_all()[0]["Document Key"] == "first"
+
+
+def test_linux_names_in_two_unicode_forms_can_be_distinct(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert storage.unique_path(tmp_path, "Cafe\u0301.pdf", held={"Café.pdf"}).name == "Cafe\u0301.pdf"

@@ -76,7 +76,7 @@ def test_a_row_too_thin_to_name_does_not_stop_the_rest(tmp_path):
 
 def test_planning_reads_each_folders_names_once(tmp_path, monkeypatch):
     folder = str(tmp_path)
-    rows = [row(tmp_path, f"old-{i}.pdf", want=f"new-{i}.pdf") for i in range(200)]
+    rows = [row(tmp_path, f"old-{i}.pdf", want=f"new-{i}.pdf") for i in range(5_000)]
     missing = [{PATH: str(tmp_path / r["want"]), "want": r["want"]} for r in rows]
     same_file = renaming._same_file
     iterdir = Path.iterdir
@@ -108,6 +108,17 @@ def test_a_rename_reserves_a_recorded_name_in_another_unicode_form(tmp_path, mon
     missing = {PATH: str(tmp_path / "Café.pdf"), "want": "Café.pdf"}
     [change, _] = renaming.plan([other, missing], lambda r: r["want"], folders=[tmp_path])
     assert change.new_name == "CAFE\u0301 (2).pdf"
+
+
+def test_moving_one_unicode_spelling_does_not_free_another_files_name(tmp_path):
+    other = row(tmp_path, "Other.pdf", want="Café.pdf")
+    moving = row(tmp_path, "Cafe\u0301.pdf", want="Moved.pdf")
+    missing = tmp_path / "Café.pdf"
+    if missing.exists():
+        pytest.skip("this folder treats both spellings as one file")
+    rows = [other, moving, {PATH: str(missing), "want": missing.name}]
+    changes = renaming.plan(rows, lambda r: r["want"], folders=[tmp_path])
+    assert changes[0].new_name == "Café (2).pdf"
 
 
 # -- doing it ----------------------------------------------------------------
