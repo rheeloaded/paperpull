@@ -36,7 +36,7 @@ from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here.
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
 from paperpull_core.run_reporting import after_sign_in
-from paperpull_core.urls import is_safe_url as _host_allows
+from paperpull_core.urls import is_safe_url as _host_allows, sign_in_address
 
 log = logging.getLogger("rocketmortgage_docs.site")
 
@@ -108,7 +108,7 @@ FORBIDDEN_CONTROL_RE = re.compile(
     r"\bsend\b|\bdeposit|withdraw|\brefund|\breschedule|"
     # Loan actions
     r"\brefinanc|\bquote|\bforbearance\b|\bloss\s+mitigation\b|\bmodif|"
-    r"\brequest|\bupload|\bsign\b|\be-?sign|\bpaperless|\bapprov|\baccept|\bagree|\bconsent|\backnowledg|\bconfirm|\border|\breorder|\bmail\b|"
+    r"\brequest|\bupload|\bsign\b|\be-?sign|\bpaperless|\bapprov|\baccept|\bagree|\bconsent|\backnowledg|\bconfirm|\border|\breorder|\bmail|\bprepa|\bprincipal\b|"
     # The account and the person's own data, and every way to change something
     r"\block\b|\bunlock|\bfreeze|\bunfreeze|\breplac|\bactivat|\bpin\b|\blost\b|\bstolen\b|"
     r"\bfraud\b|\bdispute|\balerts?\b|"
@@ -169,14 +169,15 @@ def looks_signed_out(page) -> bool:
         if not is_safe_url(url):
             return True
         parts = urlsplit(url)
-        # Read as the browser would, so "%2D" is the hyphen it stands for.
-        routes = tuple(unquote(unquote(r)).lower() for r in
-                       (parts.path, parts.fragment.partition("?")[0]))
+        # Read as the browser would, so "%2D" is the hyphen it stands for,
+        # and only then cut a fragment's own query away.
+        routes = (unquote(unquote(parts.path)).lower(),
+                  unquote(unquote(parts.fragment)).partition("?")[0].lower())
         if any(m in route for route in routes for m in LOGIN_URL_MARKERS):
             return True
         # A route may name its step without a leading slash, as "#oauth".
         words = {w for route in routes for w in re.split(r"[/?#&=.]+", route)}
-        if words & AUTH_ROUTE_WORDS:
+        if words & AUTH_ROUTE_WORDS or sign_in_address(url):
             return True
         return page.locator("input[type='password']").count() > 0
     except Exception:

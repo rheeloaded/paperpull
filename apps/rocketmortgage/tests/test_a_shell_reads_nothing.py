@@ -526,7 +526,9 @@ def test_sign_in_and_challenge_checks_read_nothing_off_site():
                                  "https://www.rocket.com/#sign-in",
                                  "https://www.rocket.com/#log-in?next=x",
                                  "https://www.rocket.com/#sign%2Din",
-                                 "https://www.rocket.com/%6Fauth/start"])
+                                 "https://www.rocket.com/%6Fauth/start",
+                                 "https://www.rocket.com/authentication",
+                                 "https://www.rocket.com/#/mfa/verify"])
 def test_an_authorization_page_is_signed_out(url):
     """Rocket asks for consent on an authorization page, which can show a
     Sign out control beside it. Record never starts there."""
@@ -536,6 +538,14 @@ def test_an_authorization_page_is_signed_out(url):
 @pytest.mark.parametrize("name", ["Approve documents", "Accept documents",
                                   "Agree to statements", "Consent to documents",
                                   "Acknowledge receipt of documents", "Confirm statements",
-                                  "Order statements", "Mail documents"])
+                                  "Order statements", "Mail documents",
+                                  "Prepay principal and download statement",
+                                  "Continue mailing documents"])
 def test_a_control_that_approves_is_never_safe(name):
     assert not site.is_safe_control(name)
+
+
+def test_a_document_page_whose_return_address_names_a_sign_in_is_signed_in():
+    """Only the route counts, not a return address carried in its query."""
+    assert not site.looks_signed_out(
+        Page("https://www.rocket.com/#/documents%3FreturnUrl%3D%2Flogin"))
