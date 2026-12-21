@@ -70,6 +70,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
+from datetime import date, timedelta
 from pathlib import Path
 from typing import List, Optional, Tuple
 from urllib.parse import unquote, urlparse
@@ -908,6 +909,7 @@ UNREAD_PERIOD = "unread period"
 # A second ready statement known only by the day it was made, the same day
 # as one already taken, so which is which cannot be told.
 UNREAD_SAME_DAY = "unread same day"
+UNREAD_SAME_RANGE = "unread same period"
 
 # Why a statement was not pressed for, in words of this app's own.
 NOT_LISTED = "the list does not hold it as ready"
@@ -1351,11 +1353,12 @@ class ReportsUnread(RuntimeError):
 
 
 class ReportsCutShort(ReportsUnread):
-    """The reports list said more follows, and this app could not page to
-    all of it, so nothing is taken from it as if it were whole."""
+    """The reports list could not be read whole. `facts` holds only counts
+    and this app's categories when it finds rows it cannot tell apart."""
 
-    def __init__(self, where: str, seen: int = 0):
+    def __init__(self, where: str, seen: int = 0, facts: Optional[dict] = None):
         super().__init__(where, seen)
+        self.facts = facts
         self.args = ("PayPal's statements list said more follows, and this app could "
                      "not page to it",)
 
@@ -1631,15 +1634,41 @@ class Listing(list):
         self.on_request = False
 
 
+# A UTC time as the list may give it, to the minute.
+_UTC_TIME = re.compile(r"(\d{4}-\d{2}-\d{2})[Tt ](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(?:[Zz]|\+00:?00)$")
+
+
+def _made_maybe_running(created, last_day: str) -> bool:
+    """Whether a report may have been made before its period's last day
+    ended, in the account's time zone, which the list does not give. The
+    list gives the made day, sometimes with a time, in UTC. The last day
+    ends at the latest at noon UTC the day after (UTC-12), so a report made
+    then or later was made after the period everywhere. Given only a day,
+    one made by the day after the last day may still be from a running
+    period. A made day this app cannot read counts as after, as before."""
+    end = date.fromisoformat(last_day) + timedelta(days=1)
+    plain = _plain(created)
+    timed = _UTC_TIME.match(plain.strip()) if isinstance(plain, str) else None
+    try:
+        if timed:
+            day = date.fromisoformat(timed.group(1))
+            return (day, int(timed.group(2)), int(timed.group(3))) < (end, 12, 0)
+        made = _days_of(plain)
+        return len(made) == 1 and date.fromisoformat(made[0]) <= end
+    except ValueError:
+        return False
+
+
 def listing_of(view: Reports) -> Listing:
     """The statements every page of the list read holds, newest first, each
-    once. A statement is kept by its days (Period.href), so one record
-    stands for every report naming the same first and last day, which hold
-    the same statement. Two reports known only by the day each was made
-    are not known to be one, and the one after the first is refused as
-    one this app could not tell apart, counted and written down with the
-    rest it could not read, never let go of in silence."""
+    once. A report of a whole period is kept by its days. Extra reports
+    that may have been made while a period was running or that name only
+    the same made day count as reports this app could not tell apart."""
     rows, taken, docs, unread = set(), set(), [], []
+    running, repeated = set(), []
+    # The ids of the ready reports taken for each period, so one report the
+    # list gives twice, with a field changed by a refresh, is not two copies.
+    ids = {}
     counts = {k: 0 for k in (READY, NOT_READY, OTHER_TYPE, UNREAD_TYPE, UNREAD_STATUS,
                              UNREAD_PERIOD, UNREAD_SAME_DAY)}
     for reports, _more in view.pages:
@@ -1649,18 +1678,35 @@ def listing_of(view: Reports) -> Listing:
                 continue
             rows.add(mark)
             verdict, period = read_row(row)
-            if verdict == READY and period.href() in taken and not period.start:
-                verdict = UNREAD_SAME_DAY
+            if verdict == READY:
+                if period.start:
+                    if _made_maybe_running(row.get("createdOn"), period.end):
+                        running.add(period)
+                rid = _plain(row.get("id"))
+                rid = rid if isinstance(rid, (str, int)) and rid != "" else None
+                if rid is not None and rid in ids.get(period, ()):
+                    continue
+                if rid is not None:
+                    ids.setdefault(period, set()).add(rid)
+                if period in taken:
+                    if period.start:
+                        repeated.append((period, row))
+                        continue
+                    verdict = UNREAD_SAME_DAY
             counts[verdict] += 1
             if verdict == READY:
-                if period.href() in taken:
-                    continue
-                taken.add(period.href())
+                taken.add(period)
                 docs.append(RawDoc(title=period.title(), date_text=period.date,
                                    href=period.href(), text="PayPal " + period.title(),
                                    period=period.covers()))
             elif verdict.startswith("unread"):
                 unread.append(row_facts(row, verdict))
+    for period, row in repeated:
+        if period in running:
+            counts[UNREAD_SAME_RANGE] = counts.get(UNREAD_SAME_RANGE, 0) + 1
+            unread.append(row_facts(row, UNREAD_SAME_RANGE))
+        else:
+            counts[READY] += 1
     docs.sort(key=lambda d: d.date_text, reverse=True)
     return Listing(docs, whole=view.whole, counts=counts, unread=unread, view=view)
 

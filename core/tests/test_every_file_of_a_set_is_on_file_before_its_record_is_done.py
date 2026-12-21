@@ -52,7 +52,7 @@ SKIP = {"tests", ".venv", "venv", "__pycache__", "node_modules", "build", "dist"
 # What puts a file on disk, as the core and Playwright name it. A path's own
 # replace takes one argument, where a string's takes two.
 SAVES = {"save_download", "save_download_as", "save_as", "write_bytes", "print_page_to_pdf",
-         "print_frame_to_pdf", "print_html_to_pdf", "move", "copy_whole", "deliver",
+         "print_frame_to_pdf", "print_html_to_pdf", "move", "move_to_review", "copy_whole", "deliver",
          "take_download"}
 # What adds to a collection a branch writes what became of its file in.
 MUTATORS = {"append", "add", "extend", "insert", "update", "setdefault"}
