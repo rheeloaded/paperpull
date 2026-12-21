@@ -2001,7 +2001,6 @@ FACT_WORDS = frozenset({
     # why the year walk stopped
     "asked every year back to the limit", "the list's address carries no year to change",
     "the changed address is not on statefarm.com", "two years running with nothing in them",
-    "a year of the document list could not be read",
     # what the year in the page's own list address held, from _year_word
     "not there", "there more than once", "left empty", "a four digit year",
     "a number that is not a four digit year", "some other value",
@@ -2083,7 +2082,6 @@ def _years_from(page, url: str, first_year: int, facts: Optional[dict] = None,
     asked: list = []
     stopped = "asked every year back to the limit"
     empty = 0
-    unread_reason = "a year of the document list could not be read"
     this_year = _date.today().year
     for year in range(this_year, this_year - YEARS_BACK - 1, -1):
         if year == first_year:
@@ -2102,8 +2100,10 @@ def _years_from(page, url: str, first_year: int, facts: Optional[dict] = None,
         except Exception as e:
             entry["failed"] = _fetch_failure(e)
             log.info("a year of the document list could not be fetched (%s)", type(e).__name__)
-            stopped = unread_reason
-            break
+            if facts is not None:
+                facts["list_unread"] = True
+            empty = 0
+            continue
         got_raw = got_raw if isinstance(got_raw, dict) else {}
         body = got_raw.get("body") if isinstance(got_raw.get("body"), dict) else None
         entry["status"] = _status_of(got_raw.get("status"))
@@ -2117,8 +2117,10 @@ def _years_from(page, url: str, first_year: int, facts: Optional[dict] = None,
         # Older years outside the available history can answer 400 or 404.
         outside_history = year < this_year and status in (400, 404)
         if status and not 200 <= status < 300 and not outside_history:
-            stopped = unread_reason
-            break
+            if facts is not None:
+                facts["list_unread"] = True
+            empty = 0
+            continue
         out.extend(got)
         # The tester's menu only offers back to 2023 and State Farm only
         # keeps two years, so asking for seven is seven calls for nothing.
@@ -2131,8 +2133,6 @@ def _years_from(page, url: str, first_year: int, facts: Optional[dict] = None,
     if facts is not None:
         facts["years"] = asked
         facts["stopped"] = stopped
-        if stopped == unread_reason:
-            facts["list_unread"] = True
     return out
 
 

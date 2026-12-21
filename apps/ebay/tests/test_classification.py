@@ -364,22 +364,22 @@ def test_a_visible_show_more_alone_does_not_make_the_list_partial(monkeypatch, g
     assert unread == []
 
 
-@pytest.mark.parametrize("disappears", [True, False], ids=["last-control-gone", "earlier-press-failed"])
+@pytest.mark.parametrize("disappears", ["reading", "pressing", "later"])
 def test_show_more_distinguishes_a_gone_control_from_an_earlier_failure(disappears):
     from unittest.mock import Mock
 
     page = Mock(**{"evaluate.return_value": 1})
     control = page.get_by_role.return_value.or_.return_value
     control.first.is_visible.return_value = True
-    if disappears:
+    if disappears == "reading":
         control.count.side_effect = [1, 1, 0]
         control.first.inner_text.side_effect = ["Show more", TimeoutError()]
         expected = []
     else:
-        control.count.side_effect = [1, 0]
+        control.count.side_effect = [1, 0, 0] if disappears == "pressing" else [1, 1, 0]
         control.first.inner_text.return_value = "Show more"
         control.first.click.side_effect = TimeoutError
-        expected = ["the Show more control could not be read or pressed"]
+        expected = [] if disappears == "pressing" else ["the Show more control could not be read or pressed"]
 
     unread = []
     site.scroll_all_orders(page, max_rounds=2, unread=unread)
@@ -413,27 +413,38 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode, failin
     assert listing.last(app) == listing.STOPPED
 
 
-def test_a_year_that_raised_does_not_count_as_an_empty_year(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", ["timeout", "http", "http with orders"])
+def test_a_failed_year_does_not_count_as_an_empty_year(tmp_path, monkeypatch, failure):
+    from unittest.mock import Mock
     import ebay_receipts
     from paperpull_core import testkit
 
     app = testkit.receipt_app(ebay_receipts, tmp_path, default_start_date="")
-    page = object()
+    page = Mock()
     app.page = lambda: page
     app.check_session = lambda page: None
     app._open_orders = lambda page: None
     app._years_to_walk = lambda: [2026, 2025, 2024, 2023]
     asked = []
 
-    def open_year(page, year):
+    monkeypatch.setattr(site, "orders_url", lambda year: str(year))
+    monkeypatch.setattr(site, "orders_listed", lambda page: failure == "http with orders" and asked[-1] == 2025)
+    monkeypatch.setattr(site, "detect_security_challenge", lambda page: False)
+
+    def navigate(url, **kwargs):
+        year = int(url)
         asked.append(year)
         if year == 2025:
-            raise TimeoutError
-        return True
+            if failure == "timeout":
+                raise TimeoutError
+            return Mock(status=503)
+        return Mock(status=200)
 
-    monkeypatch.setattr(site, "goto_orders", open_year)
+    page.goto = navigate
     monkeypatch.setattr(site, "scroll_all_orders", lambda page, **kwargs: None)
     def read_cards(page):
+        if asked and asked[-1] == 2025 and failure == "http with orders":
+            return [site.RawCard(href=_Page.url, order_id="25-12345-67891", text=DETAILS)]
         if asked and asked[-1] == 2023:
             return [site.RawCard(href=_Page.url, order_id="25-12345-67890", text=DETAILS)]
         return []
@@ -442,7 +453,7 @@ def test_a_year_that_raised_does_not_count_as_an_empty_year(tmp_path, monkeypatc
 
     testkit.check_partial_listing(app, "discover")
     assert asked == [2026, 2025, 2024, 2023]
-    assert len(app.discovery.data) == 1
+    assert len(app.discovery.data) == (2 if failure == "http with orders" else 1)
 
 
 @pytest.mark.parametrize("challenge", [True, False])
@@ -489,3 +500,23 @@ def test_diagnose_continues_after_a_partial_list(tmp_path, monkeypatch):
     app.cmd_diagnose()
     assert survey.call_count == 2
     assert listing.last(app) == listing.STOPPED
+
+
+def test_a_year_read_after_signing_in_replaces_the_refused_page(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    import ebay_receipts
+    from paperpull_core import listing, testkit
+
+    app = testkit.receipt_app(ebay_receipts, tmp_path, default_start_date="")
+    app.page = object
+    app._open_orders = lambda page: None
+    app._years_to_walk = lambda: [2025]
+    app.check_session = Mock(side_effect=[True, False])
+    monkeypatch.setattr(site, "goto_orders", Mock(side_effect=[None, True]))
+    monkeypatch.setattr(site, "detect_security_challenge", lambda page: False)
+    monkeypatch.setattr(site, "scroll_all_orders", lambda page, **kwargs: None)
+    monkeypatch.setattr(site, "collect_cards", lambda page: [])
+
+    app.cmd_discover(quiet=True)
+    assert listing.last(app) == listing.COMPLETE

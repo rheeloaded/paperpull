@@ -176,12 +176,15 @@ def _refusal(trace, kind: str) -> dict:
     last = None
     for entry in trace or []:
         if isinstance(entry, dict):
-            if entry.get("note") == "the list on screen was not taken":
+            if entry.get("note") in ("the list on screen was not taken",
+                                     "a section menu entry could not be pressed"):
                 last = entry
             elif entry.get("note") == "the list's link counted none":
                 last = None
     if last is None:
         return {}
+    if last.get("note") == "a section menu entry could not be pressed":
+        return {"kind": kind, "press_failed": True}
     out = {"kind": kind}
     for name in _LIST_CHECKS:
         out[name] = bool(last.get(name))
@@ -561,7 +564,7 @@ class App:
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
         # A section at the right address can simply have no document buttons.
-        unread = any(checks.get("documents_expected") or
+        unread = any(checks.get("press_failed") or checks.get("documents_expected") or
                      not all(checks[name] for name in _LIST_CHECKS if name != "documents_drawn")
                      for checks in refused)
         if unread:

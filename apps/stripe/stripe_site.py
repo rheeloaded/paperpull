@@ -354,7 +354,10 @@ def capture_list(page, page_path: str, api_path: str, wait_ms: int = 20000) -> C
         page.remove_listener("response", on_response)
     if looks_signed_out(page):
         raise SessionExpired("Stripe showed a sign-in page")
-    if got.status in (401, 403):
+    # A refused tax settings page can sit inside a signed-in Dashboard.
+    # A refusal from the list API itself still gets the session check.
+    tax_page_refused = got.status == 403 and page_path == TAX_PATH and not got.url and on_dashboard(page)
+    if got.status in (401, 403) and not tax_page_refused:
         raise SessionExpired("Stripe answered %s, which means the session has ended" % got.status)
     return got
 
@@ -684,7 +687,10 @@ def download_bill(page, dl_dir, iso_date: str, out_path, href: str = "",
         # with the lists unread. Lists that still read leave the refusal
         # this document's own, so it fails alone and never stops every
         # later run at the same document. It is not asked for a second time.
-        refused.list_again(lambda: list_documents(page), SessionExpired, ListStopped)
+        unread = []
+        refused.list_again(lambda: list_documents(page, unread=unread), SessionExpired, ListStopped)
+        if unread:
+            raise ListStopped(unread[0])
         log.info("the document dated %s was refused while the lists still read", iso_date)
         return False
     if not r.get("b64"):

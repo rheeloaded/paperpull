@@ -778,17 +778,27 @@ def _history_from_buttons(page, today=None, *, unread=None) -> List[dict]:
     return [{"date": iso, "hint": "", "start": ""} for _, _, iso in _date_texts(texts, today)]
 
 
-def goto_history(page, capture: Optional[list] = None) -> bool:
+def goto_history(page, capture: Optional[list] = None, *, unread=None) -> bool:
     """Open the bill history page. While it loads, the API answer that
     fills it is caught and appended to `capture`, so discovery never has
     to know how the page asks for it."""
     def on_response(res):
+        if capture is None or not is_history_answer(res.url):
+            return
+        if res.status >= 400 and unread is not None:
+            unread.append("the bill history request failed")
         try:
-            url = res.url or ""
-            if capture is not None and is_history_answer(url):
-                capture.append(whole_json(res.json()))
+            capture.append(whole_json(res.json()))
         except Exception:
-            pass
+            if unread is not None:
+                unread.append("the bill history response could not be read")
+
+    def on_failed(request):
+        if is_history_answer(request.url):
+            unread.append("the bill history request failed")
+
+    if unread is not None:
+        page.on("requestfailed", on_failed)
     page.on("response", on_response)
     try:
         page.goto(HISTORY_URL, wait_until="domcontentloaded", timeout=60000)
@@ -802,10 +812,14 @@ def goto_history(page, capture: Optional[list] = None) -> bool:
                 break
         page.wait_for_timeout(1500)
     except Exception as e:
-        log.info("goto history failed: %s", e)
+        log.info("opening the bill history failed (%s)", type(e).__name__)
+        if unread is not None:
+            unread.append("the bill history page did not load")
     finally:
         try:
             page.remove_listener("response", on_response)
+            if unread is not None:
+                page.remove_listener("requestfailed", on_failed)
         except Exception:
             pass
     dismiss_overlay(page)
@@ -820,7 +834,7 @@ def collect_download_docs(page, *, unread=None) -> List[RawDoc]:
     docs: List[RawDoc] = []
     seen = set()
     bodies: list = []
-    if goto_history(page, bodies):
+    if goto_history(page, bodies, unread=unread):
         account = current_account_label(page)
         bills = []
         named = len(_accounts_named(bodies))
@@ -835,8 +849,12 @@ def collect_download_docs(page, *, unread=None) -> List[RawDoc]:
                 bills.extend(_history_from_api(body))
         if not bills:
             bills = _history_from_buttons(page, unread=unread)
-            if unread is not None and _next_beside_list(page)[1] == "found":
-                unread.append("the bill history shows another page")
+            if unread is not None:
+                pager = _next_beside_list(page)[1]
+                if pager == "found":
+                    unread.append("the bill history shows another page")
+                elif pager == "unreadable":
+                    unread.append("the bill history pager could not be read")
         for b in bills:
             if b["date"] in seen:
                 continue
@@ -846,6 +864,8 @@ def collect_download_docs(page, *, unread=None) -> List[RawDoc]:
                                href=b["hint"], text=f"AT&T Bill {disp}", kind="statement"))
         if docs:
             return docs
+    elif unread is not None:
+        unread.append("the bill history page did not open")
     account = current_account_label(page)
     if expand_all(page) is False and unread is not None:
         unread.append("the bill history could not be expanded")

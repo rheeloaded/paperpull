@@ -624,3 +624,14 @@ def test_discovery_stops_with_a_partial_list(make_app, capsys, mode):
         saved = app.progress.get(key)
         assert saved["state"] == State.COMPLETED.value
         assert Path(saved["pdf_path"]).read_bytes() == PDF
+
+
+@pytest.mark.parametrize("answer", [{}, []])
+def test_an_unfamiliar_successful_regular_list_leaves_the_marker_unread(make_app, answer):
+    page = Page(cards=(CARD, OTHER), regular={CARD["accountId"]: _json(answer),
+                OTHER["accountId"]: _regular("09/22/2026")})
+    app = make_app(page)
+    app.cmd_run("all")
+    assert listing.last(app) == listing.STOPPED
+    assert len(page.pdf_bodies()) == 1
+    assert not any(u == site.API_REQUESTED and b["accountId"] == CARD["accountId"] for u, b in page.calls)

@@ -31,7 +31,7 @@ sys.path.insert(0, str(HERE))
 import storage  # noqa: E402,F401  binds this provider's AppSpec
 import stripe_site as site  # noqa: E402
 import stripe_docs as docs  # noqa: E402
-from paperpull_core import testkit  # noqa: E402
+from paperpull_core import listing, testkit  # noqa: E402
 from paperpull_core.run_reporting import ListNotRead  # noqa: E402
 
 ACCT = "https://dashboard.stripe.com/acct_TEST123"
@@ -118,7 +118,7 @@ class Page:
     def refuse_now(self):
         if self.lists_then == "empty":
             self.rows = []
-        elif self.lists_then is not None:
+        elif self.lists_then not in (None, "tax timeout"):
             self.list_status = self.lists_then
 
     def on(self, _event, fn):
@@ -129,6 +129,8 @@ class Page:
 
     def goto(self, url, **_):
         path = "/" + urlparse(url).path.split("/", 2)[2]
+        if self.lists_then == "tax timeout" and self.asked and path == site.TAX_PATH:
+            raise TimeoutError
         if self.list_status == "timeout" and path in (site.INVOICES_PATH, site.TAX_PATH):
             raise TimeoutError("Timeout 60000ms exceeded")
         self.url = url
@@ -277,6 +279,7 @@ def run_with(tmp_path, page, then=None):
     for r in site.collect_download_docs(page):
         app._record_rawdoc(r, site.BILLING_URL)
     app.discovery.save()
+    listing.read_whole(app)
     if then:
         then()
     app.check_session = lambda p: None
@@ -332,7 +335,7 @@ def test_one_document_refused_and_the_lists_after_it_stop_the_run(tmp_path):
     assert page.asked == ["https://files.stripe.com/f3"]
 
 
-@pytest.mark.parametrize("then", [500, "timeout", "empty"])
+@pytest.mark.parametrize("then", [500, "timeout", "tax timeout", "empty"])
 def test_one_document_refused_and_the_lists_unread_after_it_stop_with_the_lists_unread(tmp_path, then):
     """A 500 or a timeout there reached the loop as the document's own
     failure, and the run went on with no session shown. Lists with no
@@ -342,6 +345,7 @@ def test_one_document_refused_and_the_lists_unread_after_it_stop_with_the_lists_
     page = Page(refused={"https://files.stripe.com/f2"}, how=403, lists_then=then)
     app, ended, said = run_with(tmp_path, page)
     assert isinstance(ended, ListNotRead), said
+    assert listing.last(app) == listing.STOPPED
     states = {v["document_id"]: v["state"] for v in app.progress.data.values()}
     assert states == {"inv_3": "Completed"}
     assert app.stats["failed"] == 0
@@ -349,3 +353,26 @@ def test_one_document_refused_and_the_lists_unread_after_it_stop_with_the_lists_
     assert "Nothing was saved" not in said
     assert "could not be read again" in said
     assert page.asked == ["https://files.stripe.com/f3", "https://files.stripe.com/f2"]
+
+
+def test_run_all_saves_invoices_when_the_tax_page_itself_is_forbidden(tmp_path):
+    class ForbiddenTax(Page):
+        def goto(self, url, **kwargs):
+            if url.endswith(site.TAX_PATH):
+                self.url = url
+                return Resp(url, status=403)
+            return super().goto(url, **kwargs)
+
+    page = ForbiddenTax()
+    app = make_app(tmp_path)
+    app.args.yes = True
+    app.page = lambda: page
+    app._on_its_site = lambda: page
+    app.check_session = lambda page: None
+    app._dl_dir = None
+    with pytest.raises(ListNotRead):
+        app.cmd_run("all")
+    assert listing.last(app) == listing.STOPPED
+    assert {r["document_id"] for r in app.discovery.data.values()} == {r["id"] for r in ROWS}
+    assert len(app.progress.data) == len(ROWS)
+    assert all(Path(r["pdf_path"]).read_bytes() == PDF for r in app.progress.data.values())

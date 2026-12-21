@@ -11,6 +11,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- AT&T keeps pending bills after a failed history read. PG&E and State Farm
+  keep reachable older documents, and Stripe saves invoices when its tax page
+  refuses to open.
 - When a provider's list stops partway through, PaperPull downloads the eligible
   documents it found and asks you to read the list again. PG&E keeps the bills
   in view if the first page cannot open. Empty years, accounts without tax

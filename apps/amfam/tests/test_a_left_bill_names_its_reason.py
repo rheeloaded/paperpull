@@ -52,7 +52,8 @@ def test_a_reason_past_sixty_letters_is_cut_at_a_word_and_kept(tmp_path):
 
 
 @pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
-def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
+@pytest.mark.parametrize("reason", [site.PRESS_FAILED, site.NEVER_SETTLED])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode, reason):
     from paperpull_core import listing, testkit
 
     bills = [site.Bill(object(), True, "1111", "account", "1111"),
@@ -60,7 +61,7 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
 
     def open_bill(page, account, report):
         if account == "2222":
-            report["refused"] = site.PRESS_FAILED
+            report["refused"] = reason
             return None, None
         return "/billing", bills[0]
 
@@ -82,7 +83,7 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
     assert listing.last(app) == listing.STOPPED
 
 
-@pytest.mark.parametrize("reason", [site.NOTHING_SHOWN, site.NEVER_SETTLED, site.NO_ACCOUNT])
+@pytest.mark.parametrize("reason", [site.NOTHING_SHOWN, site.NO_ACCOUNT])
 def test_a_bill_without_statements_finishes_whole(tmp_path, monkeypatch, reason):
     from unittest.mock import Mock
     from paperpull_core import listing, testkit

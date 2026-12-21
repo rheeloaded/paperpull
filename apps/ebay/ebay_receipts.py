@@ -387,7 +387,7 @@ class App:
         first = int(floor[:4]) if floor else this - len(site.YEAR_FILTER_WORDS) + 1
         return [y for y in range(this, first - 1, -1) if site.year_filter_word(y)]
 
-    def _open_year(self, page, year) -> Optional[bool]:
+    def _open_year(self, page, year, unread) -> Optional[bool]:
         """True on arrival, False at a security check, None if navigation failed."""
         try:
             listed = site.goto_orders(page, year)
@@ -395,6 +395,8 @@ class App:
             log.info("the purchase history year did not open (%s)", type(e).__name__)
             return None
         # An empty year need not use the words in eBay's empty-page check.
+        if listed is None:
+            unread.append("a year of purchase history returned an error")
         return listed or not site.detect_security_challenge(page)
 
     def cmd_discover(self, types: Optional[List[str]] = None, quiet: bool = False,
@@ -428,11 +430,13 @@ class App:
         cards.extend(unfiltered)
 
         for year in self._years_to_walk():
-            opened = self._open_year(page, year)
+            year_unread = []
+            opened = self._open_year(page, year, year_unread)
             if opened:
                 # Signing in again leaves the unfiltered history on screen.
                 while self.check_session(page):
-                    opened = self._open_year(page, year)
+                    year_unread.clear()
+                    opened = self._open_year(page, year, year_unread)
                     if not opened:
                         break
             if opened is None:
@@ -442,14 +446,15 @@ class App:
             if not opened:
                 unread.append("eBay showed a security check")
                 break
-            site.scroll_all_orders(page, unread=unread)
+            site.scroll_all_orders(page, unread=year_unread)
+            unread.extend(year_unread)
             found = site.collect_cards(page)
             fresh = [c for c in found
                      if c.order_id not in {x.order_id for x in cards}]
             log.info("Purchase history %d: %d order(s), %d not already seen",
                      year, len(found), len(fresh))
             cards.extend(fresh)
-            if found:
+            if found or year_unread:
                 empty_run = 0
             else:
                 empty_run += 1

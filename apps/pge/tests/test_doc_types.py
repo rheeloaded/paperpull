@@ -452,7 +452,7 @@ def test_discover_enters_a_history_left_on_page_two(tmp_path, monkeypatch, can_r
     import pge_docs
     from paperpull_core import listing, testkit
 
-    page = _History(PAGES, sticky=not can_return)
+    page = _History([PAGES[0], PAGES[1] + PAGES[1][:1], PAGES[2]], sticky=not can_return)
     page.picker.value = page.picker.shown = 2
     app = testkit.receipt_app(pge_docs, tmp_path, default_start_date="")
     app.page = lambda: page
@@ -464,6 +464,7 @@ def test_discover_enters_a_history_left_on_page_two(tmp_path, monkeypatch, can_r
         records = storage.JsonStore(app.paths.discovery_json).load().values()
         assert {r["date"] for r in records} == {site.parse_date(day) for day in PAGES[1]}
         assert all(r.get("page_number") is None for r in records)
+        assert next(r["row_index"] for r in records if r["date"] == site.parse_date(PAGES[1][0])) == 0
 
         doc = pge_docs.Document.from_dict(next(iter(records)))
         pick = Mock(return_value=None)
@@ -482,3 +483,25 @@ def test_discover_enters_a_history_left_on_page_two(tmp_path, monkeypatch, can_r
         site.parse_date(day): number
         for number, days in enumerate(PAGES, 1) for day in days
     }
+
+
+@pytest.mark.parametrize("shown, failed", [(3, 1), (2, 3)])
+def test_a_failed_jump_still_keeps_every_reachable_page(monkeypatch, shown, failed):
+    page = _History(PAGES)
+    page.picker.value = page.picker.shown = shown
+    jump = site.goto_page_number
+    monkeypatch.setattr(site, "goto_page_number", lambda page, target: target != failed and jump(page, target))
+
+    unread = []
+    docs = site.collect_download_docs(page, unread=unread)
+    expected = {site.parse_date(day) for n, days in enumerate(PAGES, 1) if n != failed for day in days}
+    assert {r["date_text"] for r in docs} == expected
+    assert {r["page_number"] for r in docs if r["date_text"] == site.parse_date(PAGES[1][0])} == {2}
+    assert unread
+
+
+def test_a_page_number_in_the_picker_does_not_replace_a_visit_to_its_bills():
+    page = _History(PAGES)
+    page.picker.value = 3
+    docs = site.collect_download_docs(page)
+    assert {r["date_text"] for r in docs} == {site.parse_date(day) for days in PAGES for day in days}

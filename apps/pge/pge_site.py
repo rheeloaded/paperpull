@@ -688,58 +688,57 @@ def next_page(page) -> bool:
 
 def collect_download_docs(page, *, unread=None) -> List[dict]:
     """Every bill across every page of the history, each with the page and
-    row it was seen on. A bill seen twice keeps its first sighting, and a
-    page that shows the same rows as the page before it means the jump did
-    not take, so the walk stops there and says so rather than reading the
-    same page again under a new number."""
-    results: List[dict] = []
-    seen_dates = set()
+    row it was seen on. A failed jump leaves the list partial. The other
+    numbered pages can still be reached through the picker."""
+    by_date: dict = {}
     try:
         wait_for_rows(page)
         pages = get_pagination_pages(page)
-        if len(pages) > 1 and not goto_page_number(page, pages[0]):
-            if unread is not None:
-                unread.append("the first page of the bill history could not be reached")
-            # Keep the bills in view. The picker may have changed while
-            # the table stayed where it was, so the page number is unknown.
-            pages = [None]
+        first = pages[0]
+        shown = _current_page(page) if len(pages) > 1 else first
+        # Keep the visible rows before moving the picker. A picker left on
+        # another number can disagree with its table, so establish those
+        # rows' page numbers when a jump actually reaches them.
+        if shown != first:
+            remaining = pages[1:] + [first]
+            if remaining[0] == shown:
+                remaining = remaining[1:] + [shown]
+            pages = [None, *remaining]
         last_sig = None
-        for p_num in pages:
-            if len(pages) > 1 and p_num != pages[0]:
-                if not goto_page_number(page, p_num) and not next_page(page):
-                    log.info("could not reach page %d of the history, stopping at %d bill(s)",
-                             p_num, len(results))
-                    if unread is not None:
-                        unread.append("a page of the bill history could not be reached")
-                    break
+        for index, p_num in enumerate(pages):
+            if index and not goto_page_number(page, p_num) and (p_num == first or not next_page(page)):
+                log.info("could not reach page %d of the history", p_num)
+                if unread is not None:
+                    unread.append("a page of the bill history could not be reached")
+                continue
             sig = _rows_signature(page)
             if sig and sig == last_sig:
-                log.info("page %d shows the same rows as the page before, stopping", p_num)
+                log.info("page %d shows the same rows as the page before", p_num)
                 if unread is not None:
                     unread.append("a page of the bill history repeated its rows")
-                break
+                continue
             last_sig = sig
             rows = page.query_selector_all(FALLBACK["doc_row"])
             for idx, row in enumerate(rows):
                 text = row.inner_text() or ""
                 if "View Bill PDF" in text:
                     date_str = parse_date(text)
-                    if date_str and date_str not in seen_dates:
-                        seen_dates.add(date_str)
-                        results.append({
+                    known = by_date.get(date_str)
+                    if date_str and (known is None or (p_num is not None and known["page_number"] is None)):
+                        by_date[date_str] = {
                             "date_text": date_str,
                             "title": f"Energy Statement - {date_str}",
                             "page_number": p_num,
                             "row_index": idx,
                             "summary": "Energy Statement",
-                        })
-        if len(pages) > 1:
-            goto_page_number(page, pages[0])
+                        }
+        if len(pages) > 1 and p_num != first:
+            goto_page_number(page, first)
     except Exception as e:
         log.debug("could not read the bill history (%s)", type(e).__name__)
         if unread is not None:
             unread.append("the bill history could not be read")
-    return results
+    return list(by_date.values())
 
 
 def wait_for_rows(page, seconds: int = 20) -> int:

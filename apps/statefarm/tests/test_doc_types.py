@@ -470,8 +470,9 @@ def test_the_year_walk_says_what_each_year_answered():
     facts = {}
     assert site._years_from(_Refused(), url, this_year, facts) == []
     assert facts["years"] == [
-        {"year": this_year - 1, "status": 403, "type": "html", "listed": 0, "kept": 0}]
-    assert facts["stopped"] == "a year of the document list could not be read"
+        {"year": this_year - n, "status": 403, "type": "html", "listed": 0, "kept": 0}
+        for n in range(1, site.YEARS_BACK + 1)]
+    assert facts["stopped"] == "asked every year back to the limit"
     assert facts["list_unread"]
 
     class _Blocked(_YearPage):
@@ -480,8 +481,8 @@ def test_the_year_walk_says_what_each_year_answered():
             raise Exception("TypeError: Failed to fetch " + (target or ""))
     facts = {}
     site._years_from(_Blocked(), url, this_year, facts)
-    assert [y.get("failed") for y in facts["years"]] == ["the browser could not fetch it"]
-    assert facts["stopped"] == "a year of the document list could not be read"
+    assert [y.get("failed") for y in facts["years"]] == ["the browser could not fetch it"] * site.YEARS_BACK
+    assert facts["stopped"] == "asked every year back to the limit"
     assert facts["list_unread"]
     assert "customerMetadata" not in json.dumps(facts)
 
@@ -908,7 +909,8 @@ def test_discover_says_what_the_year_held_and_how_many_came_with_an_address():
 
 
 @pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
-def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
+@pytest.mark.parametrize("timeout", [True, False])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode, timeout):
     from datetime import date
 
     import statefarm_docs
@@ -919,9 +921,14 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
     class Page(_YearPage):
         def evaluate(self, js, target=None):
             got = super().evaluate(js, target)
-            return {"status": 503} if self.asked[-1] == this_year - 1 else got
+            if self.asked[-1] == this_year - 1:
+                if timeout:
+                    raise TimeoutError
+                return {"status": 503}
+            return got
 
-    page = Page()
+    older = {"data": {"attributes": [{"type": "Bill", "creationDate": "2024-06-30"}]}}
+    page = Page({this_year - 2: older})
     app = testkit.receipt_app(statefarm_docs, tmp_path, default_start_date="")
     app.page = lambda: page
     app.check_session = lambda page: None
@@ -931,8 +938,8 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
     monkeypatch.setattr(site, "_capture_docs", lambda page: ([answer], [url], []))
 
     testkit.check_partial_listing(app, mode)
-    assert page.asked == [this_year - 1]
-    assert len(app.discovery.data) == 1
+    assert page.asked == [this_year - n for n in (1, 2, 3, 4)]
+    assert {r["date"] for r in app.discovery.data.values()} == {"2025-06-30", "2024-06-30"}
     assert listing.last(app) == listing.STOPPED
 
 

@@ -116,7 +116,8 @@ def test_a_date_that_splits_into_three_parts_but_is_not_a_date():
 
 
 @pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
-def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
+@pytest.mark.parametrize("stalled", [True, False])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode, stalled):
     from unittest.mock import Mock
 
     import tmobile_docs
@@ -124,8 +125,9 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
 
     pager = _Btn("View more")
     pager.is_visible = lambda: True
-    pager.click = Mock(side_effect=TimeoutError)
+    pager.click = Mock(side_effect=None if stalled else TimeoutError)
     page = _Page(btn=pager)
+    page.wait_for_timeout = Mock()
     details = Mock()
     details.count.return_value = 1
     details.nth.return_value = _Btn("Aug 12, 2026 Download detailed bill PDF")
@@ -136,5 +138,30 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
     monkeypatch.setattr(site, "_detailed_buttons", lambda page: details)
 
     testkit.check_partial_listing(app, mode)
+    if stalled:
+        pager.click.assert_called_once()
     assert len(app.discovery.data) == 1
     assert listing.last(app) == listing.STOPPED
+
+
+@pytest.mark.parametrize("last_page", [True, False])
+def test_the_last_allowed_press_finishes_only_if_the_control_is_gone(monkeypatch, last_page):
+    pager = _Btn("Show more")
+    pager.is_visible = lambda: len(pager.clicks) < 30 or not last_page
+    page = _Page(btn=pager)
+    page.wait_for_timeout = lambda ms: None
+    monkeypatch.setattr(site, "_detailed_buttons", lambda page: _Btn(n=1 + len(pager.clicks)))
+    assert site.expand_all(page) is last_page
+    assert len(pager.clicks) == 30
+
+
+def test_a_slow_expansion_can_finish_after_the_first_wait(monkeypatch):
+    from unittest.mock import Mock
+
+    pager = _Btn("Show more")
+    page = _Page(btn=pager)
+    page.wait_for_timeout = Mock()
+    pager.is_visible = lambda: page.wait_for_timeout.call_count < 2
+    monkeypatch.setattr(site, "_detailed_buttons", lambda page: _Btn(n=1 + int(not pager.is_visible())))
+    assert site.expand_all(page)
+    assert len(pager.clicks) == 1

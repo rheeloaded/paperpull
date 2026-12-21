@@ -349,11 +349,11 @@ def _press_show_more(page) -> Optional[bool]:
         if control is not None:
             try:
                 label = (control.inner_text(timeout=800) or "").strip()
+                if is_safe_control(label):
+                    control.click(timeout=5000)
+                    return True
             except Exception:
                 return False if _show_more(page) is None else None
-            if is_safe_control(label):
-                control.click(timeout=5000)
-                return True
     except Exception:
         return None
     return False
@@ -443,15 +443,15 @@ EMPTY_RE = re.compile(
     r"haven.t\s+bought\s+anything", re.I)
 
 
-def goto_orders(page, year: Optional[int] = None) -> bool:
+def goto_orders(page, year: Optional[int] = None) -> Optional[bool]:
     """Open the purchase history, for one calendar year when given, and
     scroll it until the list settles. True when it holds orders, or says
-    it has none.
+    it has none. None when the year returned an HTTP error.
 
     False is not an empty history and not a signed-in session. A page can
     sit blank while a bot check decides and only then turn into the check,
     so one look at it finds nothing to name."""
-    page.goto(orders_url(year), wait_until="domcontentloaded", timeout=60000)
+    response = page.goto(orders_url(year), wait_until="domcontentloaded", timeout=60000)
     # The list renders a moment after the shell. Wait for an order link
     # itself, since "main" is there at once, and give an empty year the
     # full wait before believing it is empty.
@@ -461,6 +461,8 @@ def goto_orders(page, year: Optional[int] = None) -> bool:
         pass
     page.wait_for_timeout(SETTLE_MS)
     scroll_all_orders(page)
+    if year and response is not None and response.status >= 400:
+        return None
     return orders_listed(page)
 
 

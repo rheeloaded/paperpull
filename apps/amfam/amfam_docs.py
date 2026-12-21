@@ -479,7 +479,8 @@ class App:
                                postmortem={"refused": reasons})
         # A bill can have no statements, or no account to file them under.
         unread = any(reason in (site.NOT_LOADED, site.UNREAD_BUTTON, site.UNREAD, site.PRESS_FAILED,
-                                site.NEW_TAB, site.ADDRESS_REFUSED, site.LEFT_THE_VIEW) for reason in refused)
+                                site.NEW_TAB, site.ADDRESS_REFUSED, site.LEFT_THE_VIEW, site.NEVER_SETTLED)
+                     for reason in refused)
         if not docs and not unread:
             # Finding nothing is written down too. A Pilot that found nothing
             # finished with no file to send, and the page it read is the

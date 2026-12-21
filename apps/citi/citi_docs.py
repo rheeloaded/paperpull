@@ -579,7 +579,8 @@ class App:
             # Resume says so.
             print(f"\n!! Citi did not give the requested statements list for "
                   f"{len(listed.unread)} card(s). The regular statements are listed.")
-            listing.read_partial(self, finish=finish)
+            if listed.failed:
+                listing.read_partial(self, finish=finish)
         else:
             listing.read_whole(self)
 

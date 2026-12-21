@@ -1163,7 +1163,9 @@ def test_under_the_panel_discovery_still_stops_where_the_session_ran_out(
 
 
 @pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
-def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
+@pytest.mark.parametrize("failed_press", [True, False])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode, failed_press):
+    from unittest.mock import Mock
     from paperpull_core import listing
     from paperpull_core.testkit import check_partial_listing
 
@@ -1175,7 +1177,15 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
     reports = []
     app.write_failure = lambda *args, **kwargs: reports.append(kwargs["postmortem"])
 
+    control = Mock()
+    control.click.side_effect = TimeoutError
+    monkeypatch.setattr(site, "_step_control", lambda *args: (control, "Tax Documents"))
+
     def open_section(page, kind, trace):
+        if kind == site.TAX and failed_press:
+            for _ in range(2):
+                assert site._press_step(page, site.SECTION_PATH[kind][-1], trace, kind) is None
+            return False
         if kind == site.TAX:
             trace.append({"note": "the list on screen was not taken", "documents_drawn": True})
         return kind == site.CARD
