@@ -476,13 +476,15 @@ class App:
             self._stop_if_not_whole()
         return n_new
 
-    def _select(self, limit: Optional[int] = None) -> List[Document]:
+    def _select(self, limit: Optional[int] = None, *, pending_for=None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]
         # A document no longer on the list is passed, until a discovery
         # finds it there again.
         docs = [d for d in docs if self._in_scope(d) and d.state != State.NO_LONGER_LISTED.value]
         docs.sort(key=lambda d: d.date or "0000", reverse=True)
         limit = limit if limit is not None else self.args.max_docs
+        if pending_for is not None:
+            docs = pending_for(docs)
         # A limit of none or less is no limit.
         return docs[:limit] if limit and limit > 0 else docs
 
@@ -778,14 +780,14 @@ class App:
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
-        docs = [d for d in self._select() if not self._already_done(d)]
+        docs, waiting = listing.resume_batch(self, select=self._select)
 
         def process(left):
             self.process(left, dry_run=self.args.dry_run)
             # What the list read in this run passed over may be a contract no
             # earlier list knew, so it counts with nothing pending on it too.
             self._stop_if_not_whole()
-        listing.resume(self, docs, process)
+        listing.resume(self, docs, process, waiting=waiting)
 
     def cmd_rename(self):
         """Rename what is already downloaded, without downloading it again.

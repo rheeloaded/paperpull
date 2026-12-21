@@ -127,6 +127,34 @@ def test_everything_done_from_a_whole_list_is_a_clean_finish(tmp_path, capsys, n
     assert "stopped before it read" not in said and process.handed == []
 
 
+def test_a_limit_can_leave_a_whole_batch_waiting(tmp_path, capsys):
+    app, process = _app(tmp_path, known=["one", "two"]), Process()
+    app.args = SimpleNamespace(max_docs=-2)
+    batch, waiting = listing.resume_batch(app, ["one", "two"])
+    listing.resume(app, batch, process, waiting=waiting)
+    said = _said(capsys)
+    assert process.handed == []
+    assert "2 documents left for another run because of the document limit." in said
+    assert "everything in scope is complete" not in said
+
+
+def test_the_limit_is_reported_before_processing_can_stop(tmp_path, capsys):
+    app = _app(tmp_path, known=["one", "two"])
+    app.args = SimpleNamespace(max_docs=1)
+    batch, waiting = listing.resume_batch(app, ["one", "two"])
+
+    def stop(docs):
+        assert docs == ["one"]
+        print("Processing stopped.")
+        raise SystemExit(0)
+
+    with pytest.raises(SystemExit):
+        listing.resume(app, batch, stop, waiting=waiting)
+    said = _said(capsys)
+    assert "1 document left for another run" in said
+    assert said.index("1 document left for another run") < said.index("Processing stopped.")
+
+
 def test_everything_known_done_after_a_listing_that_stopped_is_not_finished(tmp_path, capsys):
     app, process = _app(tmp_path, known=["one"]), Process()
     listing.started(app)
