@@ -63,6 +63,10 @@ class FakePage:
         self.main_frame = FakeFrame(url)
         self.context = self
         self.removed = []
+        self.opened_by = None
+
+    def opener(self):
+        return self.opened_by
 
     def locator(self, sel):
         if "password" not in sel:
@@ -253,10 +257,9 @@ def test_the_capture_script_listens_for_nothing_that_could_see_a_keystroke():
 
 
 def test_the_capture_script_never_reads_an_input_value():
-    """el.value would be the typed text. The only `value` it may read is a
-    button's caption attribute, and only for a button."""
+    """The value attribute can hold the contents of a prefilled field."""
     assert ".value" not in _CAPTURE_JS.replace("el.options[el.selectedIndex]", "")
-    assert "getAttribute(\"value\")" in _CAPTURE_JS
+    assert 'getAttribute("value")' not in _CAPTURE_JS
 
 
 def test_a_field_is_never_named_by_what_is_already_in_it():
@@ -535,9 +538,23 @@ def test_a_new_tab_is_noted_with_whether_it_left_the_provider():
     r, page = rec()
     page.fire({"action": "click", "locator": {"how": "role", "role": "link",
                                               "name": "View"}, "label": "View", "at": 1})
-    page.emit("page", FakePage(url="https://docs.vendor.example/x"))
+    tab = FakePage(url="https://docs.vendor.example/x")
+    tab.opened_by = page
+    page.emit("page", tab)
     assert r.steps[0]["effect"]["new_tab"] is True
     assert r.steps[0]["effect"]["new_tab_off_host"] is True
+
+
+def test_an_unrelated_tab_gets_no_capture_script():
+    r, page = rec()
+    page.fire({"action": "click", "locator": {"how": "role", "role": "link",
+                                              "name": "View"}, "label": "View", "at": 1})
+    for opener in (None, FakePage()):
+        tab = FakePage(url="https://elsewhere.test/")
+        tab.opened_by = opener
+        page.emit("page", tab)
+        assert not (tab.init_scripts or tab.evaluated or tab.bindings or tab.handlers)
+    assert r.steps[0]["effect"]["new_tab"] is False
 
 
 def test_a_tab_the_provider_opened_says_where_it_landed_as_a_shape():
@@ -547,6 +564,7 @@ def test_a_tab_the_provider_opened_says_where_it_landed_as_a_shape():
     page.fire({"action": "click", "locator": {"how": "role", "role": "listitem"},
                "label": "", "at": 1})
     tab = FakePage(url="about:blank")
+    tab.opened_by = page
     page.emit("page", tab)
     tab.main_frame.url = "https://bank.example/documents/48213977?token=Zorvexquill"
     tab.emit("framenavigated", tab.main_frame)

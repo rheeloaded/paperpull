@@ -205,7 +205,7 @@ _SHAPE_MAX_STEPS = 80
 # ---------------------------------------------------------------------------
 # Capture-phase listeners for click, change and submit, and nothing else.
 # It names the control it fired on and posts that back. It reads no page
-# text beyond the control's own label, and no input value ever leaves it.
+# text beyond the control's own label, and never reads an input value.
 _CAPTURE_JS = r"""
 (bindingName) => {
   if (window.__ppRecorderInstalled) {
@@ -222,6 +222,19 @@ _CAPTURE_JS = r"""
   // sc-, and a site's own test id was thrown over for its words (#45).
   const HASHY = /(?:[0-9]{6,})|(?:^|[-_])[a-f0-9]{8,}(?:$|[-_])|^(?:ng-|css-|sc-|jsx-|emotion-)/i;
   const stable = (v) => !!v && v.length < 80 && !HASHY.test(v);
+
+  const secretInput = (el) => {
+    if (!el || el.localName !== "input") return false;
+    if ((el.getAttribute("type") || "").toLowerCase() === "password") return true;
+    const completion = el.getAttribute("autocomplete") || "";
+    if (/(^|\s)(current-password|new-password|one-time-code)(\s|$)/i.test(completion))
+      return true;
+    return ["name", "id"].some(attr => {
+      const name = (el.getAttribute(attr) || "")
+        .replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z])/g, "$1 $2");
+      return /pass[\s_-]*(word|wd|code)|(^|[^a-z])(pin(code)?|pwd)([^a-z]|$)/i.test(name);
+    });
+  };
 
   const roleOf = (el) => {
     const explicit = el.getAttribute("role");
@@ -267,15 +280,7 @@ _CAPTURE_JS = r"""
     // which on a server-rendered page is the account holder's own words,
     // and a field is named by its label or it is not named at all.
     const text = typed ? "" : (el.innerText || el.textContent || "").trim();
-    if (text) return text.replace(/\s+/g, " ");
-    const val = el.getAttribute("value");
-    // A button's own caption, never a text field's contents. The value
-    // attribute, not the property, so what somebody typed is not in it
-    // even for the kinds of field that are allowed through here.
-    const kind = (el.getAttribute("type") || "").toLowerCase();
-    if (val && (kind === "submit" || kind === "button" || kind === "reset"))
-      return val.trim();
-    return "";
+    return text.replace(/\s+/g, " ");
   };
 
   // The attributes a site's own tests find its controls by. A control can
@@ -471,6 +476,9 @@ _CAPTURE_JS = r"""
   };
 
   const send = (record) => { try { post(record); } catch (e) {} };
+  const secretStep = (action) => send({ action: action,
+    locator: { how: "unresolved", tag: "input" }, tag: "input",
+    label: "Password", at: Date.now() });
 
   // A download run replaces window.print so it can keep the HTML the
   // print view would have rendered, and it does that for every page in
@@ -489,7 +497,9 @@ _CAPTURE_JS = r"""
   } catch (e) {}
 
   document.addEventListener("click", (ev) => {
-    const el = control(clicked(ev));
+    const target = clicked(ev);
+    if (secretInput(target)) { secretStep("click"); return; }
+    const el = control(target);
     if (!el) return;
     const tag = el.tagName.toLowerCase();
     if (tag === "html" || tag === "body") return;   // a click on nothing
@@ -504,6 +514,7 @@ _CAPTURE_JS = r"""
   document.addEventListener("change", (ev) => {
     const el = ev.target;
     if (!el || el.nodeType !== 1) return;
+    if (secretInput(el)) { secretStep("fill"); return; }
     const tag = el.tagName.toLowerCase();
     const loc = locate(el);
     const label = nameOf(el).slice(0, 120);
@@ -1266,12 +1277,20 @@ class Recorder:
         step["effect"]["opened_tab_landed_on"] = self._landed(url)
 
     def _on_new_tab(self, page) -> None:
-        step = self._current()
-        on_host = True
+        if page in self._watched or self._stopping:
+            return
+        on_host = False
         try:
             on_host = self._is_safe_url(page.url or "")
         except Exception:
             pass
+        if not on_host:
+            try:
+                if page.opener() not in self._watched:
+                    return
+            except Exception:
+                return
+        step = self._current()
         if step is not None:
             step["effect"]["new_tab"] = True
             step["effect"]["new_tab_off_host"] = not on_host

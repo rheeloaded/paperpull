@@ -108,3 +108,44 @@ def test_the_same_field_once_drawn_refuses_either_way(browser_page, path):
 def test_a_sign_in_page_refuses(browser_page):
     browser_page.goto(HOST + "/sign-in")
     assert "password field" in (_refusal(browser_page, recorder.DRAWN_PASSWORD_FIELD) or "")
+
+
+def test_naming_a_clicked_input_never_reads_its_value(browser_page):
+    browser_page.set_content("""
+      <input type="password" value="sample">
+      <input autocomplete="section-a CURRENT-PASSWORD" aria-label="Personal">
+      <input autocomplete="new-password" data-testid="personal">
+      <input autocomplete="one-time-code" title="Personal">
+      <input name="loginPassword">
+      <input id="accountPIN">
+      <input name="pass_code">
+      <input type="text" value="sample">
+      <input type="submit" value="sample">
+      <input type="button" value="sample">
+      <input type="reset" value="sample">
+    """)
+    result = browser_page.evaluate(r"""script => {
+      const posts = [], reads = [];
+      window.postStep = step => posts.push(step);
+      const inputs = [...document.querySelectorAll("input")];
+      for (const [index, input] of inputs.entries()) {
+        const getAttribute = input.getAttribute.bind(input);
+        input.getAttribute = name => {
+          if (name === "value") reads.push(index);
+          return getAttribute(name);
+        };
+        for (const name of ["value", "defaultValue"])
+          Object.defineProperty(input, name, {get() { reads.push(index); return "sample"; }});
+      }
+      (0, eval)(script)("postStep");
+      for (const input of inputs) {
+        input.dispatchEvent(new MouseEvent("click", {bubbles: true}));
+        input.dispatchEvent(new Event("change", {bubbles: true}));
+      }
+      return {reads, steps: posts.filter(step => step.action !== "sign_in")};
+    }""", recorder._CAPTURE_JS)
+    assert result["reads"] == []
+    steps = result["steps"]
+    assert [step["action"] for step in steps] == ["click", "fill"] * 11
+    assert [step["label"] for step in steps] == ["Password"] * 14 + [""] * 8
+    assert all(step["locator"] == {"how": "unresolved", "tag": "input"} for step in steps[:14])
