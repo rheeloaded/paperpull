@@ -161,6 +161,16 @@ RATE_LIMIT_MARKERS = ["too many requests", "rate limit", "try again later",
                       "temporarily unavailable", "unusual traffic", "http error 429"]
 
 
+def _decoded(text: str) -> str:
+    """Text decoded until decoding changes nothing, a few times at most."""
+    for _ in range(4):
+        plain = unquote(text)
+        if plain == text:
+            break
+        text = plain
+    return text
+
+
 def looks_signed_out(page) -> bool:
     """True where the page is a sign-in page by its address, shows a
     password field, or cannot say where it is."""
@@ -169,15 +179,16 @@ def looks_signed_out(page) -> bool:
         if not is_safe_url(url):
             return True
         parts = urlsplit(url)
-        # Read as the browser would, so "%2D" is the hyphen it stands for,
-        # and only then cut a fragment's own query away.
-        routes = (unquote(unquote(parts.path)).lower(),
-                  unquote(unquote(parts.fragment)).partition("?")[0].lower())
+        # Read as the browser would, however many times it was encoded, so
+        # "%2D" is the hyphen it stands for, and only then cut each route's
+        # own query away. Both checks below read these same routes.
+        routes = tuple(_decoded(r).partition("?")[0].lower()
+                       for r in (parts.path, parts.fragment))
         if any(m in route for route in routes for m in LOGIN_URL_MARKERS):
             return True
         # A route may name its step without a leading slash, as "#oauth".
         words = {w for route in routes for w in re.split(r"[/?#&=.]+", route)}
-        if words & AUTH_ROUTE_WORDS or sign_in_address(url):
+        if words & AUTH_ROUTE_WORDS or sign_in_address("https://host%s#%s" % routes):
             return True
         return page.locator("input[type='password']").count() > 0
     except Exception:
@@ -189,6 +200,9 @@ def recording_refusal(page) -> Optional[str]:
     if looks_signed_out(page):
         return ("you are not signed in yet. Sign in, open the page with your "
                 "documents on it, and start again")
+    if detect_security_challenge(page):
+        return ("the page is asking you to confirm it is you. Finish that, "
+                "open the page with your documents on it, and start again")
     try:
         if any(page.get_by_role(role, name=SIGN_OUT_NAME).count()
                for role in ("button", "link", "menuitem")):

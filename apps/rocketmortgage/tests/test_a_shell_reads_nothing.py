@@ -528,7 +528,8 @@ def test_sign_in_and_challenge_checks_read_nothing_off_site():
                                  "https://www.rocket.com/#sign%2Din",
                                  "https://www.rocket.com/%6Fauth/start",
                                  "https://www.rocket.com/authentication",
-                                 "https://www.rocket.com/#/mfa/verify"])
+                                 "https://www.rocket.com/#/mfa/verify",
+                                 "https://www.rocket.com/#/%256Dfa/verify"])
 def test_an_authorization_page_is_signed_out(url):
     """Rocket asks for consent on an authorization page, which can show a
     Sign out control beside it. Record never starts there."""
@@ -549,3 +550,14 @@ def test_a_document_page_whose_return_address_names_a_sign_in_is_signed_in():
     """Only the route counts, not a return address carried in its query."""
     assert not site.looks_signed_out(
         Page("https://www.rocket.com/#/documents%3FreturnUrl%3D%2Flogin"))
+
+
+def test_a_twice_encoded_return_address_is_still_only_a_query():
+    assert not site.looks_signed_out(
+        Page("https://www.rocket.com/#/documents%253FreturnUrl%3D%2Flogin"))
+
+
+def test_record_never_starts_while_the_page_asks_for_a_code():
+    """An account page may still show Sign out while it asks for a code."""
+    page = Page("https://www.rocket.com/a", text="Enter the code we sent you")
+    assert site.recording_refusal(page) is not None

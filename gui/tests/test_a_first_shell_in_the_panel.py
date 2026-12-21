@@ -56,7 +56,7 @@ def _rows():
 def test_the_cards_mark_the_six_shells_and_nothing_else():
     assert sorted(s for s, c in CARDS.items() if c.get("shell") is True) == \
         ["cibc", "mbna", "officedepot", "progressive", "rocketmortgage", "samsclub"]
-    assert CARDS["rocketmortgage"]["group"] == "banks"
+    assert CARDS["rocketmortgage"]["group"] == "loans"
 
 
 def test_each_row_says_whether_it_is_a_shell(root):
