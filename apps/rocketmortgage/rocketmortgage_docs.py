@@ -20,6 +20,7 @@ See the STATUS block in rocketmortgage_site.py for what is known.
 """
 from __future__ import annotations
 
+from paperpull_core import api_census
 from paperpull_core import failure
 from paperpull_core import listing
 from paperpull_core import renaming
@@ -217,7 +218,8 @@ class App:
                                         site.looks_signed_out, self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        self.requests
+        if self.stats.get("mode") == "diagnose":
+            self.requests
         return self._work_page
 
     def close(self):
@@ -743,32 +745,40 @@ class App:
     def cmd_diagnose(self):
         self.stats["mode"] = "diagnose"
         words = words_for("Rocket Mortgage", site)
-        page = self.page()
-        info = {"timestamp": now_iso()}
+        # A sign-in can start while the survey is watching. Keep the census
+        # to response metadata for the whole survey.
+        api_census.pause(True)
         try:
-            info["on_site"] = site.is_safe_url(page.url or "")
-            info["signed_out"] = site.looks_signed_out(page)
-            # The account holder's name is never written, even where its
-            # parts are ordinary words on the fixed list.
-            site.set_private_words([self.config.get("owner", "")])
-            info["challenge"] = site.detect_security_challenge(page)
-            info["mapped"] = not getattr(site, "NOT_MAPPED", "")
-            # The page the person left open, read and nothing else. Nothing
-            # is followed or pressed (rocketmortgage_site.survey).
-            info["survey"] = site.survey(page)
+            page = self.page()
+            info = {"timestamp": now_iso()}
             try:
-                info["collected"] = len(site.collect_documents(page))
+                info["on_site"] = site.is_safe_url(page.url or "")
+                info["signed_out"] = site.looks_signed_out(page)
+                # The account holder's name is never written, even where its
+                # parts are ordinary words on the fixed list.
+                site.set_private_words([self.config.get("owner", "")])
+                info["challenge"] = site.detect_security_challenge(page)
+                info["mapped"] = not getattr(site, "NOT_MAPPED", "")
+                # The page the person left open, read and nothing else. Nothing
+                # is followed or pressed (rocketmortgage_site.survey).
+                info["survey"] = site.survey(page)
+                try:
+                    info["collected"] = len(site.collect_documents(page))
+                except Exception as e:
+                    # A count of none, and the error under a key of its own, so a
+                    # report made on a sign-in page reads as one that collected
+                    # nothing (test_diagnose_counts_what_it_collected).
+                    info["collected"] = 0
+                    info["collect_error"] = type(e).__name__
+                # No screenshot. Its pages show balances, and a PNG of one
+                # would sit in Diagnostics where it is easy to attach to a bug
+                # report by accident.
             except Exception as e:
-                # A count of none, and the error under a key of its own, so a
-                # report made on a sign-in page reads as one that collected
-                # nothing (test_diagnose_counts_what_it_collected).
-                info["collected"] = 0
-                info["collect_error"] = type(e).__name__
-            # No screenshot. Its pages show balances, and a PNG of one
-            # would sit in Diagnostics where it is easy to attach to a bug
-            # report by accident.
-        except Exception as e:
-            info["error"] = type(e).__name__
+                info["error"] = type(e).__name__
+        finally:
+            if self._requests is not None:
+                self._requests.stop()
+            api_census.pause(False)
         out = self.paths.diagnostics / "diagnose-documents.json"
         write_shaped(out, info, words)
         print(f"Wrote {out}")
@@ -790,10 +800,15 @@ class App:
     def cmd_record(self):
         """Record the path a person takes to a document, so this app can be
         written to take the same one. Downloads nothing, and captures no
-        keystroke. The whole thing is in the core."""
+        keystroke. The core records once the account page is ready."""
         self.stats["mode"] = "record"
-        from paperpull_core.recorder import record_session
-        if record_session(self.page(), site, self.paths.diagnostics,
+        from paperpull_core.recorder import page_to_watch, record_session
+        page = page_to_watch(self.page(), site.is_safe_url)
+        why = site.recording_refusal(page)
+        if why:
+            print("Not recording, because %s." % why)
+            raise SystemExit(NOTHING_RECORDED)
+        if record_session(page, site, self.paths.diagnostics,
                           provider="Rocket Mortgage",
                           owner=self.config.get("owner", "")) is None:
             raise SystemExit(NOTHING_RECORDED)

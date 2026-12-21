@@ -16,9 +16,10 @@ details. This shell lists and downloads nothing.
 3. Click **Open sign-in window**. It opens [rocket.com](https://www.rocket.com)
    in a separate browser profile. Use the site's own Sign in link, sign in
    yourself and leave the window open.
-4. In PaperPull, open **More**, then **Get help**, and press **Record steps**.
-   Go back to the browser and click your way to one document, then come back
-   and press **Stop recording**. The recording is saved in
+4. Make sure the account page shows a **Sign out** control. Open your account
+   menu if needed. In PaperPull, open **More**, then **Get help**, and press
+   **Record steps**. Go back to the browser and click your way to one document,
+   then come back and press **Stop recording**. The recording is saved in
    `Diagnostics/recording.json`. For the full walkthrough, see
    [Testing a provider](../../docs/testing-a-provider.md).
 5. Read `recording.json` and remove anything that looks personal before
@@ -35,7 +36,8 @@ or Pilot that says the app is still a shell writes no failure file.
 PaperPull tries your own Edge or Chrome first. You enter your password and
 answer any verification prompt yourself. The shell presses nothing and acts
 only on HTTPS pages at `rocket.com`, `rocketmortgage.com` and their
-subdomains. Diagnose surveys the page you leave open.
+subdomains. Diagnose surveys the page you leave open and leaves response
+bodies unread.
 
 ## Commands
 

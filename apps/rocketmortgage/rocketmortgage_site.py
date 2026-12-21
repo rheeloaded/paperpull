@@ -12,10 +12,10 @@ since a recording is what the real app is written from
 (docs/testing-a-provider.md).
 
 What this shell does know is how to tell a sign-in page, by its address or a
-password field. It knows no shape of a signed-in page, so it never says a
-session is signed in. That waits for the recording. Every address it acts on
-is on one of the provider's own domains, and a recording shows which of
-its hosts draw the form.
+password field. Record also looks for a sign-out control before it starts.
+The layout of the account pages waits for the recording. Every address it
+acts on is on one of the provider's own domains, and a recording shows
+which of its hosts draw the form.
 
 SAFETY. A mortgage account, with payments and loan settings.
   Strictly READ-ONLY, and in this shell nothing is pressed at all. No
@@ -30,6 +30,7 @@ from __future__ import annotations
 import logging
 import re
 from typing import List, Optional
+from urllib.parse import urlsplit
 
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here.
@@ -146,10 +147,11 @@ SECURITY_CHALLENGE_MARKERS = [
     "your session has expired", "session timed out", "too many attempts",
 ]
 
-# Lowercased address fragments of a sign-in page. The address of a first
+# Lowercased route fragments of a sign-in page. The address of a first
 # shell's sign-in is not known, so these are the routes sites commonly draw
 # one on. The password field below notices any sign-in form these miss.
 LOGIN_URL_MARKERS = ["/login", "/logon", "/signin", "/sign-in", "/sign_in", "/identity/"]
+SIGN_OUT_NAME = re.compile(r"^(?:sign|log)[ -]?(?:out|off)$", re.I)
 
 RATE_LIMIT_MARKERS = ["too many requests", "rate limit", "try again later",
                       "temporarily unavailable", "unusual traffic", "http error 429"]
@@ -159,19 +161,31 @@ def looks_signed_out(page) -> bool:
     """True where the page is a sign-in page by its address, shows a
     password field, or cannot say where it is."""
     try:
-        url = (page.url or "").lower()
-    except Exception:
-        # A page that cannot say where it is is treated as signed out, the
-        # safe answer.
-        return True
-    if not is_safe_url(url) or any(m in url for m in LOGIN_URL_MARKERS):
-        return True
-    try:
-        if page.locator("input[type='password']").count() > 0:
+        url = page.url or ""
+        if not is_safe_url(url):
             return True
+        parts = urlsplit(url)
+        routes = (parts.path.lower(), parts.fragment.partition("?")[0].lower())
+        if any(m in route for route in routes for m in LOGIN_URL_MARKERS):
+            return True
+        return page.locator("input[type='password']").count() > 0
     except Exception:
         return True
-    return False
+
+
+def recording_refusal(page) -> Optional[str]:
+    """Record needs a sign of an open account before it can start."""
+    if looks_signed_out(page):
+        return ("you are not signed in yet. Sign in, open the page with your "
+                "documents on it, and start again")
+    try:
+        if any(page.get_by_role(role, name=SIGN_OUT_NAME).count()
+               for role in ("button", "link", "menuitem")):
+            return None
+    except Exception:
+        pass
+    return ("this page does not show a sign-out control. Sign in and open "
+            "your account menu so the control is visible, then start again")
 
 
 def detect_security_challenge(page) -> Optional[str]:

@@ -15,6 +15,7 @@ asked of it, and every address and title in it is invented.
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -23,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import storage  # noqa: F401  binds this provider's AppSpec
 import rocketmortgage_docs as app_mod
 import rocketmortgage_site as site
-from paperpull_core import run_reporting
+from paperpull_core import recorder, run_reporting
 from paperpull_core.recorder import Recorder
 from paperpull_core.run_reporting import PREFIX
 
@@ -70,8 +71,9 @@ class Page:
     """A stand-in for a tab. `password` is how many password fields it has,
     `text` what its body says."""
 
-    def __init__(self, url, password=0, text="Overview", title="Banking"):
+    def __init__(self, url, password=0, text="Overview", title="Banking", sign_out=False):
         self.url, self.password, self.text, self._title = url, password, text, title
+        self.sign_out = sign_out
         self.asked = Asked()
 
     def __getattr__(self, name):
@@ -97,6 +99,9 @@ class Page:
         return Locator(self, selector, 1, "Statements")
 
     def get_by_role(self, role, **k):
+        if "name" in k:
+            matched = self.sign_out and role == "button" and k["name"].fullmatch("Sign out")
+            return Locator(self, role, int(bool(matched)))
         return Locator(self, role, 2, "Download PDF" if role == "link" else "Pay now")
 
     def goto(self, url, **k):
@@ -383,13 +388,87 @@ def test_a_sign_in_window_that_never_opened_says_so_to_the_panel(tmp_path, monke
 
 
 def test_a_recording_that_saved_nothing_says_so_to_the_panel(tmp_path, monkeypatch):
-    import paperpull_core.recorder as recorder
-    monkeypatch.setattr(recorder, "record_session", lambda *a, **k: None)
+    recorded = []
+    monkeypatch.setattr(recorder, "record_session", lambda page, *a, **k: recorded.append(page))
     app = _app(tmp_path, "--record")
-    monkeypatch.setattr(app_mod.App, "page", lambda self: Page("https://www.rocket.com/a"))
+    page = Page("https://www.rocket.com/a", sign_out=True)
+    monkeypatch.setattr(app_mod.App, "page", lambda self: page)
     with pytest.raises(SystemExit) as stop:
         app.cmd_record()
     assert stop.value.code == run_reporting.NOTHING_RECORDED
+    assert recorded == [page]
+
+
+class RecordingStarted(Exception):
+    pass
+
+
+@pytest.fixture
+def stop_at_recording_start(monkeypatch):
+    def start(self):
+        raise RecordingStarted
+
+    monkeypatch.setattr(Recorder, "start", start)
+
+
+def test_record_refuses_the_public_front_page(tmp_path, capsys, monkeypatch,
+                                             stop_at_recording_start):
+    page = Page("https://www.rocket.com/")
+    app = _app(tmp_path, "--record")
+    monkeypatch.setattr(app, "browser", lambda: SimpleNamespace(pages=[page]))
+    with pytest.raises(SystemExit) as stop:
+        app.cmd_record()
+    assert stop.value.code == run_reporting.NOTHING_RECORDED
+    assert "Sign in" in capsys.readouterr().out
+    assert not page.asked.did("on")
+
+
+def test_record_allows_a_signed_in_page_with_a_sign_in_url_in_its_query(
+        tmp_path, monkeypatch, stop_at_recording_start):
+    page = Page("https://www.rocket.com/documents?returnUrl=/login", sign_out=True)
+    monkeypatch.setattr(app_mod.App, "page", lambda self: page)
+    with pytest.raises(RecordingStarted):
+        _app(tmp_path, "--record").cmd_record()
+
+
+@pytest.mark.parametrize("start_url", ["https://www.rocket.com/login",
+                                       "https://www.rocket.com/account/summary"])
+def test_diagnose_counts_a_sign_in_response_without_reading_its_body(
+        start_url, tmp_path, monkeypatch):
+    reads = []
+    listeners = []
+
+    def read_body():
+        reads.append(True)
+        return {"session": {}}
+
+    class SignInPage(Page):
+        def on(self, event, listener):
+            if event == "response":
+                listeners.append(listener)
+
+        def remove_listener(self, event, listener):
+            if event == "response":
+                listeners.remove(listener)
+
+        def wait_for_timeout(self, ms):
+            self.url = "https://www.rocket.com/login"
+            response = SimpleNamespace(url="https://www.rocket.com/api/session",
+                                       status=200, headers={"content-type": "application/json"},
+                                       request=SimpleNamespace(method="GET"), json=read_body)
+            for listener in listeners:
+                listener(response)
+
+    page = SignInPage(start_url)
+    app = _app(tmp_path, "--diagnose")
+    monkeypatch.setattr(app, "browser", lambda: SimpleNamespace(pages=[page]))
+    app.cmd_diagnose()
+
+    assert reads == []
+    report = app.requests.report()
+    assert report["counts"]["provider"] == 1
+    assert report["seen"][0]["shape"] == "not read"
+    assert listeners == []
 
 
 def test_diagnose_never_writes_the_account_holders_name(tmp_path, capsys, monkeypatch):

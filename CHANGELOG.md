@@ -17,6 +17,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
   opens Rocket Mortgage's site, presses nothing and lists or downloads
   nothing yet.
 
+### Fixed
+
+- Rocket Mortgage Record steps requires a sign-out control and accepts
+  document pages with a sign-in address in a query parameter. Diagnose
+  leaves response bodies unread.
+
 ## [0.81.0] - 2026-12-20
 
 Santander Bank in the United States is a new app, contributed and run on a

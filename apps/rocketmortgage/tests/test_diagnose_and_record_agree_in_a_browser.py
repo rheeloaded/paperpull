@@ -8,8 +8,8 @@ sign-in, and nothing has shown a signed-in Rocket Mortgage page holding one. So 
 holding a hidden password field is a sign-in page to both commands that read
 the page. Diagnose writes signed_out and reads as a report that read
 nothing, and Record will not start, for the same reason and in the same
-words as on a drawn field. A page with no password field is read and
-recorded by both.
+words as on a drawn field. A simulated account page shows a sign-out
+control. With no password field it can be surveyed and recorded.
 
 The fields are hidden in the ways Playwright's :visible leaves out, and each
 case measures that in the page, so a field the browser draws after all
@@ -47,6 +47,7 @@ PAGE = """<!doctype html>
 <title>Accounts</title>
 <h1>Accounts</h1>
 <a href="/documents">Statements and documents</a>
+<button>Sign out</button>
 %s
 """
 
