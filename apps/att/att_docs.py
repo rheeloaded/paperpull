@@ -289,7 +289,7 @@ class App:
                     p.replace(dest)
                     note = f", the copy was moved to {dest.name} in Manual Review"
             except OSError as e:
-                log.info("could not move the copy for %s: %s", key, e)
+                log.info("could not move the copy: %s", type(e).__name__)
             print(f"  {date} held the {later} bill{note}")
             log.info("cleared wrong-year copy %s (the %s bill)", key, later)
 
@@ -694,7 +694,7 @@ class App:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
+                log.error("Document download failed: %s", type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()

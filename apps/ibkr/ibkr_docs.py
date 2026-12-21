@@ -937,7 +937,7 @@ class App:
             info["stopped"] = {"step": stop.step, "reason": stop.reason, "facts": stop.facts}
             stopped = stop
         except Exception as e:
-            info["error"] = str(e)
+            info["error"] = type(e).__name__
         out = self.paths.diagnostics / "diagnose-documents.json"
         write_shaped(out, info, words)
         if stopped is not None:

@@ -574,7 +574,7 @@ class App:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
+                log.error("Document download failed: %s", type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
@@ -973,7 +973,7 @@ class App:
                                 for c in (ui.get("buttons") or [])[:60]]
             shared_folder.write_bytes(str(self.paths.diagnostics / "diagnose-documents.png"), page.screenshot(full_page=True))
         except Exception as e:
-            info["error"] = str(e)
+            info["error"] = type(e).__name__
         out = self.paths.diagnostics / "diagnose-documents.json"
         write_shaped(out, info, words)
         print(f"Wrote {out}")

@@ -715,7 +715,7 @@ class App:
                 # to review.
                 self.list_changed(stop)
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
+                log.error("Document download failed: %s", type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
@@ -843,7 +843,7 @@ class App:
                 out_path.replace(kept)
         except OSError as e:
             # Never left in the archive under this month's name.
-            log.info("could not move the statement out of the archive: %s", e)
+            log.info("could not move the statement out of the archive: %s", type(e).__name__)
             try:
                 out_path.unlink()
             except OSError:

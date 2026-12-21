@@ -9,6 +9,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **More apps keep exception text out of their logs (#308).** They show the
+  kind of error without including a path, address or page text from it.
+
 ## [0.81.0] - 2026-12-20
 
 Santander Bank in the United States is a new app, contributed and run on a

@@ -314,7 +314,7 @@ def goto_documents(page) -> bool:
                     return True
                 page.wait_for_timeout(500)
         except Exception as e:
-            log.info("documents URL %s failed: %s", url, e)
+            log.info("navigation to documents failed: %s", type(e).__name__)
     return on_documents_page(page)
 
 
@@ -368,7 +368,7 @@ def _retrying(page, call, attempts: int = 2):
             raise
         except Exception as e:
             last = e
-            log.info("page fetch attempt %d failed: %s", i + 1, e)
+            log.info("page fetch attempt %d failed: %s", i + 1, type(e).__name__)
             try:
                 page.wait_for_timeout(2000)
             except Exception:
@@ -605,7 +605,7 @@ def listed_alike(page, account_id: str, charitable: bool, doc_type: str,
         # One account's one day. The id its record keeps is still there to
         # try, and a document that will not come goes to review by itself,
         # so a refusal here costs no other account its documents.
-        log.info("the list of one day could not be read: %s", stop)
+        log.info("the list of one day could not be read: %s", type(stop).__name__)
         return []
     want_title = re.sub(r"\s+", " ", title or "").strip()
     out = []
@@ -744,7 +744,7 @@ def read_page_ui(page) -> Optional[dict]:
     try:
         return page.evaluate(_READ_UI_JS)
     except Exception as e:
-        log.info("page UI read failed: %s", e)
+        log.info("page UI read failed: %s", type(e).__name__)
         return None
 
 

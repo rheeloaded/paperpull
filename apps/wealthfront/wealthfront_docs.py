@@ -649,7 +649,7 @@ class App:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
+                log.error("Document download failed: %s", type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
@@ -729,11 +729,11 @@ class App:
                         page.goto(url)
                     except Exception as nav_err:
                         if "download is starting" not in str(nav_err).lower():
-                            log.info("navigation note: %s", nav_err)
+                            log.info("navigation note: %s", type(nav_err).__name__)
                 receipt_pdf.save_download(dl.value, saving_to())
                 saved = True
             except Exception as e:
-                log.info("Direct URL download did not fire (%s); trying the row button", e)
+                log.info("Direct URL download did not fire (%s); trying the row button", type(e).__name__)
 
         # --- fallback: the row's own Download button ----------------------
         if not saved:
@@ -770,7 +770,7 @@ class App:
                 receipt_pdf.save_download(download, saving_to())
                 saved = True
             except Exception as e:
-                log.warning("Row-button download failed: %s", e)
+                log.warning("Row-button download failed: %s", type(e).__name__)
         if not saved:
             # Both attempts are spent, so anything sitting at out_path is the
             # empty shell save_as created and never filled. It must not be left
@@ -981,7 +981,7 @@ class App:
                 self._record(doc, State.PDF_SAVED)
                 self.stats["new_files"].append(str(extra_path))
             except Exception as e:
-                log.warning("Extra tax file %s failed: %s", href, e)
+                log.warning("Extra tax file failed: %s", type(e).__name__)
                 lacking.append("file %d of %d" % (n, total))
                 # Each name unique_path gave was free, so what is there now is
                 # this attempt's own and nothing names it. It goes, so the

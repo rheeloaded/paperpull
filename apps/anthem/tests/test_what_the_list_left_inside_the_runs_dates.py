@@ -70,7 +70,7 @@ def unreadable(created="2026-03-04"):
 # -- a claim type whose list did not come ------------------------------------
 
 @pytest.mark.parametrize("how, said", [
-    (500, "status 500"), (429, "status 429"), (None, "status None"),
+    (500, "ListingIncomplete"), (429, "ListingIncomplete"), (None, "ListingIncomplete"),
     (RuntimeError("TypeError: " + PAGE_WORDS), "RuntimeError"),
     (TimeoutError("Timeout 30000ms exceeded " + PAGE_WORDS), "TimeoutError"),
 ])
