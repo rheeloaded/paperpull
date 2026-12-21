@@ -33,6 +33,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   PaperPull can tell it cannot remove (#362).
 - If another file takes a name in Manual Review, PaperPull keeps it and puts
   the incoming document under the next free name (#362).
+- **Scalable Capital keeps both failure reasons in one file when three
+  consecutive document refusals stop a run (#170).**
 
 ## [0.81.0] - 2026-12-20
 
