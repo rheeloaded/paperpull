@@ -18,6 +18,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
   before downloading and asks you to save each of them manually from PayPal's
   statements page, keeping any copy you already saved. Copies made after the
   period ended are still saved once, as before.
+- **Stop recording can be pressed again when the panel cannot confirm it was
+  passed on (#382).** The button used to stay on Stopping for good if the
+  stop was refused, could not be written, or got no answer. It now comes back
+  after an answer that is not a confirmation, or after ten seconds, and says
+  the recording may still be running.
 
 ## [0.81.0] - 2026-12-20
 
