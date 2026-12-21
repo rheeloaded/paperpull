@@ -9,6 +9,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- **Rocket Mortgage, a first shell for a tester (#387, thanks @ValoraProperties).**
+  Add it from the panel, sign in with Open sign-in window, then press Record
+  steps (More, then Get help) and make one trip to a document. The shell
+  opens Rocket Mortgage's site, presses nothing and lists or downloads
+  nothing yet.
+
 ## [0.81.0] - 2026-12-20
 
 Santander Bank in the United States is a new app, contributed and run on a
