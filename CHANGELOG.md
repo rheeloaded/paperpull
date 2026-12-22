@@ -40,8 +40,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
 - **More apps keep exception text out of their logs (#308).** They show the
   kind of error without including a path, address or page text from it.
 - Logs, console output and diagnostics mask the configured account holder's
-  name, including in PG&E's printed filenames. Diagnose shapes headings and
-  titles, and failure reports keep their field names and status labels.
+  name, including names with combining marks. This covers PG&E and Citi's
+  printed filenames, report paths and Capital One's refusal logs. Diagnose
+  shapes headings and titles, and failure reports keep their field names,
+  status labels and hidden-dialog clues.
 
 ## [0.81.0] - 2026-12-20
 

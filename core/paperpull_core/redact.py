@@ -113,7 +113,9 @@ def set_owner_words(name) -> None:
     """Register the configured name, including its parts at punctuation.
 
     A Han, kana or Hangul letter can be a name on its own."""
-    parts = re.split(r"[\W_]+", str(name or ""))
+    # Vowel marks and decomposed accents belong to the letters they follow.
+    parts = "".join(ch if ch.isalnum() or unicodedata.category(ch).startswith("M") else " "
+                    for ch in str(name or "")).split()
     _OWNER_WORDS[:] = dict.fromkeys(
         part for part in parts if part.lower() not in _NOT_A_NAME and
         (len(part) >= 2 or part.isalpha() and

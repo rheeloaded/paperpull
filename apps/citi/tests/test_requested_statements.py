@@ -19,6 +19,7 @@ import storage  # noqa: F401  binds this provider's AppSpec
 import citi_docs
 import citi_site as site
 from paperpull_core import listing
+from paperpull_core import storage as core_storage
 from paperpull_core.models import State
 from paperpull_core.testkit import sample_pdf
 
@@ -112,16 +113,18 @@ class Page:
 
 @pytest.fixture
 def make_app(tmp_path, monkeypatch):
-    def build(page, *argv):
+    def build(page, *argv, filename_owner=""):
         cfg = tmp_path / "config.json"
         cfg.write_text(json.dumps({
-            "owner": "Test Person", "output_dir": str(tmp_path / "out"),
+            "owner": filename_owner or "Test Person", "owner_in_filename": bool(filename_owner),
+            "output_dir": str(tmp_path / "out"),
             "profile_dir": str(tmp_path / "profile"), "cdp_url": "",
             "document_types": ["Statement"], "default_start_date": "",
             "min_pdf_bytes": 2000, "max_path_length": 240,
             "delay_min_seconds": 0, "delay_max_seconds": 0, "pilot_count": 5}),
             encoding="utf-8")
         args = citi_docs.build_parser().parse_args(["--config", str(cfg), "--yes", *argv])
+        monkeypatch.setattr(core_storage, "_FILENAME_OWNER", "")
         app = citi_docs.App(args)
         app._work_page = page
         app._dl_dir = None
@@ -130,6 +133,27 @@ def make_app(tmp_path, monkeypatch):
         monkeypatch.setattr(app, "check_session", lambda *_a, **_kw: None)
         return app
     return build
+
+
+@pytest.mark.parametrize("dry_run", [True, False], ids=["dry-run", "saved"])
+def test_the_pilot_keeps_the_owner_out_of_filenames(make_app, capsys, dry_run):
+    page = Page(regular={CARD["accountId"]: _regular("09/22/2026")})
+    flags = ["--dry-run"] if dry_run else []
+    app = make_app(page, "--pilot", *flags, filename_owner="June Price")
+
+    app.cmd_pilot()
+
+    output = capsys.readouterr().out
+    prefix = "DRY RUN - would save:" if dry_run else "Saved:"
+    assert f"{prefix} 2026-09-22 [name] [name] Citi" in output
+    assert "June" not in output and "Price" not in output
+    if dry_run:
+        assert not page.pdf_bodies()
+    else:
+        assert "PDF:    2026-09-22 [name] [name] Citi" in output
+        record, = app.progress.data.values()
+        assert "June Price" in record["pdf_filename"]
+        assert Path(record["pdf_path"]).read_bytes() == PDF
 
 
 def _by_month(app):

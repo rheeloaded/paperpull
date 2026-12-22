@@ -366,6 +366,47 @@ def test_an_identity_verdict_stays_readable_when_the_owner_is_named_refused(tmp_
     assert report["identity"]["outcome"] == "refused"
 
 
+def test_a_refusal_in_failure_extra_keeps_its_outcome(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text('{"owner": "Refused Smith"}', encoding="utf-8")
+    storage.load_config(config)
+    check = identity.Verdict(identity.REFUSED).report()
+
+    out = failure.write_failure(tmp_path, "run", "check the saved statement",
+                                extra={"check": check}, say=lambda *_: None)
+
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert report["extra"]["check"]["outcome"] == "refused"
+
+
+def test_a_postmortem_keeps_its_visibility_in_failure_extra(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text('{"owner": "Hidden Smith"}', encoding="utf-8")
+    storage.load_config(config)
+    page = FakePage(kept=node(on_screen=False, visibility="hidden"))
+
+    out = failure.write_failure(
+        tmp_path, "run", "read the document",
+        extra={"postmortem": failure.postmortem(page, ".document")}, say=lambda *_: None)
+
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert report["extra"]["postmortem"]["kept"]["visibility"] == "hidden"
+
+
+def test_a_modal_class_keeps_the_hidden_dialog_diagnosis(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text('{"owner": "Modal Smith"}', encoding="utf-8")
+    storage.load_config(config)
+    page = FakePage(nodes={".modal": [node(on_screen=False, **{"class": "modal Smith"})]})
+
+    out = failure.write_failure(tmp_path, "run", "open the document", page=page,
+                                selectors={"document": ".modal"}, say=lambda *_: None)
+
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert report["selectors"][0]["nodes"][0]["signal_classes"] == ["modal"]
+    assert any("hidden copy of a dialog" in line for line in failure.summarize(report))
+
+
 def test_a_selector_count_stays_readable_when_the_owner_is_named_counted(tmp_path):
     config = tmp_path / "config.json"
     config.write_text('{"owner": "Counted Smith"}', encoding="utf-8")
@@ -474,6 +515,26 @@ def test_the_file_is_written_where_everything_else_is(tmp_path):
     assert got["step"] == "save the receipt"
     assert got["selectors"][0]["visible"] == 0
     assert "no text from the page" in got["note"]
+
+
+@pytest.mark.parametrize("kind", ["failure", "survey"])
+def test_a_report_announcement_masks_the_owner_in_its_path(tmp_path, kind):
+    config = tmp_path / "config.json"
+    config.write_text('{"owner": "June Price"}', encoding="utf-8")
+    storage.load_config(config)
+    folder = tmp_path / "June Price" / "Diagnostics"
+    lines = []
+
+    if kind == "failure":
+        out = failure.write_failure(folder, "run", "open the list", say=lines.append)
+    else:
+        out = failure.write_survey(folder, say=lines.append)
+
+    path = Path(out)
+    assert path.parent == folder and path.is_file()
+    shown = tmp_path / "[name] [name]" / "Diagnostics" / path.name
+    assert f"    {shown}" in lines
+    assert all("June" not in line and "Price" not in line for line in lines)
 
 
 def test_the_filename_says_which_command_and_when(tmp_path):

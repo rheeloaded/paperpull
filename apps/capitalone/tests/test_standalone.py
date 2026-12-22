@@ -22,6 +22,28 @@ def test_the_document_search_logs_no_name_from_a_refusal(tmp_path, monkeypatch, 
     assert "June" not in caplog.text and "Price" not in caplog.text
 
 
+@pytest.mark.parametrize("request_kind", ["enterprise-search", "pdf-fetch"])
+def test_a_refusal_log_masks_only_the_configured_owner(
+        tmp_path, monkeypatch, caplog, request_kind):
+    config = tmp_path / "config.json"
+    config.write_text('{"owner": "June Price"}', encoding="utf-8")
+    docs.load_config(config)
+    refusal = {"status": 403, "body": None, "text": "<p>Access denied for June Price</p>"}
+    kind = "CARD_YEARLY_STATEMENT"
+
+    with caplog.at_level("INFO", logger=site.log.name):
+        if request_kind == "enterprise-search":
+            monkeypatch.setattr(site, "_fetch_json", lambda *_: refusal)
+            assert site.ease_search(None, "invented-ref", kind) == []
+        else:
+            monkeypatch.setattr(site.intake, "evaluate", lambda *_: refusal)
+            assert site.fetch_pdf(None, kind, "invented-ref", {}) == (403, b"")
+
+    assert "403" in caplog.text
+    assert "<p>Access denied for [name] [name]</p>" in caplog.text
+    assert "June" not in caplog.text and "Price" not in caplog.text
+
+
 def test_diagnose_keeps_the_headings_field_when_the_owner_is_named_headings(
         tmp_path, monkeypatch, capsys):
     config = tmp_path / "config.json"

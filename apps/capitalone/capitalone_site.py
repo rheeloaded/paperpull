@@ -20,6 +20,7 @@ from paperpull_core import intake
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 from paperpull_core.urls import is_safe_url as _host_allows
 from paperpull_core.dates import checked as _checked_date
+from paperpull_core.redact import mask_owner
 from paperpull_core.words import shape_label
 
 ALLOWED_HOSTS = {'verified.capitalone.com', 'myaccounts.capitalone.com'}
@@ -352,7 +353,7 @@ def _fetch_bytes(page, url: str, headers: Dict[str, str]) -> Tuple[int, str, byt
                                                    {"url": url, "headers": headers})) or {}
     data = intake.decode(res.get("b64") or "")
     if res.get("text"):
-        log.info("byte fetch answered %s: %r", res.get("status"), res["text"][:200])
+        log.info("byte fetch answered %s: %r", res.get("status"), mask_owner(res["text"])[:200])
     return int(res.get("status") or 0), res.get("ct") or "", data
 
 
@@ -391,7 +392,7 @@ def ease_search(page, account_ref: str, kind: str,
     body = res.get("body")
     if res.get("status") != 200 or not isinstance(body, dict):
         log.info("enterprise search (%s) answered %s %r", kind,
-                 res.get("status"), (res.get("text") or "")[:120])
+                 res.get("status"), mask_owner(res.get("text") or "")[:120])
         return []
     return [d for d in (body.get("documents") or []) if isinstance(d, dict)]
 

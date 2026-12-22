@@ -86,6 +86,17 @@ def test_the_owners_name_is_shaped_wherever_it_stands():
         "https://a.example/a/aaaa/aaaaa"
 
 
+def test_a_combining_mark_is_part_of_the_owner_name_in_shaped_text(tmp_path):
+    from paperpull_core.storage import load_config
+
+    config = tmp_path / "config.json"
+    config.write_text('{"owner": "May\u0301 Smith"}', encoding="utf-8")
+    load_config(config)
+
+    assert W.shape("May") == "May"
+    assert W.shape("May\u0301 Smith") == "aaa? aaaaa"
+
+
 def test_a_letter_alone_is_kept_and_an_initial_inside_a_name_is_not():
     assert W.shape("p") == "p"
     assert W.shape("%s Q %s" % (SURNAME, STREET)) == "aaaaaaaaaaa a aaaaaaaaaaaa"

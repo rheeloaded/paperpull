@@ -32,24 +32,31 @@ HISTORY = "https://myaccount.pge.com/myaccount/s/bill-and-payment-history"
 _PDF = b"%PDF-1.4 an invented bill"
 
 
-@pytest.mark.parametrize("dry_run, prefix", [(True, "DRY RUN - would save:"), (False, "Saved:")])
-def test_the_owner_is_private_when_a_filename_is_printed(
-        tmp_path, monkeypatch, capsys, dry_run, prefix):
-    cfg = tmp_path / "config.json"
-    cfg.write_text(json.dumps({"owner": "June Price", "owner_in_filename": True,
-                               "output_dir": str(tmp_path / "out")}), encoding="utf-8")
+@pytest.fixture
+def named_bill_app(tmp_path, monkeypatch):
     monkeypatch.setattr(core_storage, "_FILENAME_OWNER", "")
     monkeypatch.setattr(pge_docs.App, "_setup_logging", lambda _: None)
-    app = pge_docs.App(pge_docs.build_parser().parse_args(["--config", str(cfg), "--all"]))
-    monkeypatch.setattr(app, "_on_its_site", lambda: object())
-    monkeypatch.setattr(app, "check_session", lambda _: None)
-    monkeypatch.setattr(app, "_delay", lambda: None)
     monkeypatch.setattr(site, "goto_documents", lambda _: True)
     monkeypatch.setattr(site, "download_bill", lambda _p, _d, path, _c: path.write_bytes(_PDF))
     monkeypatch.setattr(pge_docs.receipt_pdf, "validate_pdf", lambda *_: SimpleNamespace(
         ok=True, size_bytes=len(_PDF), page_count=1))
-    bill = pge_docs.Document(date="2031-04-17", category="Statement", summary="Energy Bill")
 
+    def build(owner, mode):
+        cfg = tmp_path / "config.json"
+        cfg.write_text(json.dumps({"owner": owner, "owner_in_filename": True,
+                                   "output_dir": str(tmp_path / "out")}), encoding="utf-8")
+        app = pge_docs.App(pge_docs.build_parser().parse_args(["--config", str(cfg), mode]))
+        monkeypatch.setattr(app, "_on_its_site", lambda: object())
+        monkeypatch.setattr(app, "check_session", lambda _: None)
+        monkeypatch.setattr(app, "_delay", lambda: None)
+        bill = pge_docs.Document(date="2031-04-17", category="Statement", summary="Energy Bill")
+        return app, bill
+    return build
+
+
+@pytest.mark.parametrize("dry_run, prefix", [(True, "DRY RUN - would save:"), (False, "Saved:")])
+def test_the_owner_is_private_when_a_filename_is_printed(named_bill_app, capsys, dry_run, prefix):
+    app, bill = named_bill_app("June Price", "--all")
     app.process([bill], dry_run=dry_run)
 
     output = capsys.readouterr().out
@@ -58,6 +65,30 @@ def test_the_owner_is_private_when_a_filename_is_printed(
     if not dry_run:
         assert bill.pdf_filename == "2031-04-17 June Price PG&E Energy Bill.pdf"
         assert Path(bill.pdf_path).read_bytes() == _PDF
+
+
+def test_the_pilot_keeps_the_owner_out_of_the_pdf_row(named_bill_app, monkeypatch, capsys):
+    app, bill = named_bill_app("June Price", "--pilot")
+    monkeypatch.setattr(app, "cmd_discover", lambda: None)
+    monkeypatch.setattr(app, "_select", lambda **_: [bill])
+
+    app.cmd_pilot()
+
+    output = capsys.readouterr().out
+    assert "PDF:    2031-04-17 [name] [name] PG&E Energy Bill.pdf" in output
+    assert "June" not in output and "Price" not in output
+    assert app.progress.get(bill.key)["pdf_filename"] == "2031-04-17 June Price PG&E Energy Bill.pdf"
+
+
+def test_a_dry_run_masks_an_owner_name_with_combining_marks(named_bill_app, capsys):
+    owner = "सीता देवी"
+    app, bill = named_bill_app(owner, "--all")
+
+    app.process([bill], dry_run=True)
+
+    output = capsys.readouterr().out
+    assert "DRY RUN - would save: 2031-04-17 [name] [name] PG&E Energy Bill.pdf" in output
+    assert all(part not in output for part in owner.split())
 
 
 # Two bill rows in his round three shape, each link with its own id.

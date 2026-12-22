@@ -60,6 +60,7 @@ import re
 import time
 from typing import Optional
 
+from .run_reporting import nothing_read, report_path_line
 from .words import Fixed, _fixed_fields
 
 # Playwright understands these on top of CSS and the browser does not, so
@@ -173,7 +174,7 @@ def _classes(value) -> list:
     because the word comes from the vocabulary below, and is still a
     sentence about an element that said no such thing."""
     words = str(value or "").lower().split()
-    return sorted({w for w in words if w in SIGNAL_CLASSES})[:6]
+    return [Fixed(w) for w in sorted(set(words) & SIGNAL_CLASSES)[:6]]
 
 
 def _enum(value, allowed, fallback="other") -> str:
@@ -752,7 +753,7 @@ def write_failure(diagnostics_dir, command: str, step: str, reason: str = "",
         say("")
         for line in (told(out) if callable(told) else (
                 "  This run wrote a file about what went wrong:",
-                "    %s" % out,
+                report_path_line(out),
                 "  It holds counts and states and no text from your account, so",
                 "  there is nothing in it from your statements or receipts.")):
             say(line)
@@ -776,7 +777,10 @@ def _only_safe(value, depth: int = 0):
         return round(float(value), 3)
     if isinstance(value, str):
         # Only a word an app could have written in its own source.
-        return value[:60] if _STEP_RE.match(value.lower().strip()) else None
+        if not _STEP_RE.match(value.lower().strip()):
+            return None
+        shortened = value[:60]
+        return Fixed(shortened) if isinstance(value, Fixed) else shortened
     if isinstance(value, dict):
         out = {}
         for k, v in list(value.items())[:20]:
@@ -968,7 +972,7 @@ def write_survey(diagnostics_dir, page=None, selectors=None, provider="",
 
     def told(out):
         return ("  Diagnose wrote a survey that is safe to send:",
-                "    %s" % out,
+                report_path_line(out),
                 "  It holds counts and states and no text from your account.",
                 "  Read it through, then attach it to this provider's issue.",
                 "  The detailed file beside it can go with it. A screenshot,",
@@ -979,7 +983,6 @@ def write_survey(diagnostics_dir, page=None, selectors=None, provider="",
         reason="", page=page, selectors=selectors, provider=provider,
         journal=journal, requests=requests, extra=extra, say=say,
         kind="paperpull-survey", stem="survey", note=SURVEY_NOTE, told=told)
-    from .run_reporting import nothing_read
     from .words import read_nothing_in
     if read_nothing_in(diagnostics_dir):
         raise nothing_read()

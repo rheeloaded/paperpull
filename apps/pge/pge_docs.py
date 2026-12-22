@@ -591,7 +591,7 @@ class App:
             print(f"\n  {rec.get('date', d.date)}  {rec.get('category', d.category)}")
             print(f"    Title:  {rec.get('title', d.title)[:70]}")
             print(f"    State:  {state}   [{rec.get('confidence', '')}]")
-            print(f"    PDF:    {rec.get('pdf_filename', '(none)')}"
+            print(f"    PDF:    {mask_owner(str(rec.get('pdf_filename', '(none)')))}"
                   f"  ({rec.get('pdf_size', '?')} bytes, {rec.get('pdf_pages', '?')} pages)")
             # A Download again that saved nothing kept the saved copy's
             # record as it was, so it is said here (paperpull_core.saved_copy).

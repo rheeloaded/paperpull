@@ -940,6 +940,12 @@ def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
     for a, b in (_greeted(text) + _hex_chains(text) + _id_chains(text, vocab)
                  + _base64_spans(text, vocab)):
         whole[a:b] = b"\x01" * (b - a)
+    # A combining mark can split a name across the shaper's tokens.
+    for word in owner:
+        if not word.isalnum():
+            for match in re.finditer(re.escape(word), text, re.I):
+                a, b = match.span()
+                whole[a:b] = b"\x01" * (b - a)
     out = []
     before = ""        # the token before this one, as the page wrote it
     word_kept = False  # whether the last run of letters and digits was kept
