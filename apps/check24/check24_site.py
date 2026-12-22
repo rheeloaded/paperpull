@@ -53,8 +53,9 @@ What the recording does not show, and how each is handled:
 
 How documents are told apart. A document is known by a hash of its
 contract's key and its own row's type, name, description and datetime_changed.
-When the deep travel route is read, the hash also includes the PDF's id
-from its address, whose other parts can change between visits.
+When travel PDFs share those details, a unique row on the short route keeps
+its id. The other PDFs also use the PDF's id from its address, whose other
+parts can change between visits.
 A row is only ever taken from the answer the contract's page asked for at
 its own address, and its PDF only from that page's own host. Identical
 documents on different routes to one contract are taken once. Identical
@@ -428,9 +429,9 @@ FRESH_SECONDS = 240
 
 PDF_TYPES = ("application/pdf", "application/x-pdf")
 
-# One document this run's list holds: its address, the contract it is of and
-# when that was read.
-_Row = namedtuple("_Row", "address contract read_at")
+# One document this run's list holds, with its address, contract, time read
+# and the identity used to match it when the contract is read again.
+_Row = namedtuple("_Row", "address contract read_at identity", defaults=("",))
 
 # This run's documents by id, or None when no list was read in this run.
 _ROWS: Optional[dict] = None
@@ -1381,20 +1382,24 @@ def _keep_told_apart(found: list, links: dict) -> list:
     # Only a deep travel route has a route key different from its contract key.
     travel = {contract for contract, routes in links.items() if any(route != contract for route in routes)}
     read, repeated, addresses = [], set(), {}
-    for rows in found:
+    pdfs, short_ids = {}, {}
+    for route, rows in found:
         seen = set()
-        for ident, address, document, row in rows:
+        for base, address, document, row in rows:
+            ident = base
             if ident and row.contract in travel:
                 pdf = DOCUMENT_PATH_RE.fullmatch(_path(address))["pdf"]
                 ident = hashlib.sha256((ident + "\x1f" + pdf).encode("ascii")).hexdigest()[:32]
+                pdfs.setdefault(base, set()).add(ident)
+                if route == row.contract:
+                    short_ids.setdefault(base, []).append(ident)
             if ident in seen:
                 repeated.add(ident)
             seen.add(ident)
             addresses.setdefault(address, set()).add(ident)
-            read.append((ident, address, document, row))
+            read.append((base, ident, address, document, row))
     kept = {}
-    for row in read:
-        ident, address, document, _ = row
+    for base, ident, address, document, row in read:
         if document is None:
             continue            # counted where it was read
         if ident in repeated:
@@ -1402,7 +1407,11 @@ def _keep_told_apart(found: list, links: dict) -> list:
         elif len(addresses[address]) > 1:
             _count("rows", "address_shared")
         else:
-            kept.setdefault(ident, row)
+            # A short-route row that already had an id keeps it when the
+            # deep route gives another PDF the same details.
+            if len(pdfs.get(base, ())) > 1 and short_ids.get(base) != [ident]:
+                base = ident
+            kept.setdefault(ident, (base, address, document, row._replace(identity=ident)))
     return list(kept.values())
 
 
@@ -1462,7 +1471,7 @@ def list_documents(page) -> List[dict]:
                 links.setdefault(contract, {})[route] = link, activity.get("date")
                 read_at = time.monotonic()
                 _ADDRESSES.setdefault(contract, set()).update(a for _, a, _ in rows)
-                found.append([(i, a, d, _Row(a, contract, read_at)) for i, a, d in rows])
+                found.append((route, [(i, a, d, _Row(a, contract, read_at)) for i, a, d in rows]))
             if tab.opened:
                 tab.tab.wait_for_timeout(PAUSE_MS)
     skipped = _facts.get("skipped", {})
@@ -1497,12 +1506,13 @@ def shown() -> Optional[set]:
     return None if _ROWS is None else set(_ROWS)
 
 
-def _read_contract_again(page, contract: str) -> list:
+def _read_contract_again(page, contract: str, document_id: str) -> list:
     """One contract's documents, read again, since a document's address may
     not last. The activities are read first. They tell a session that ended
     from one contract's own trouble and give fresh links for the routes
     that were read. A link's query may carry an id of the session. The ids
-    the contract holds now, or a stop."""
+    the contract holds now, or a stop. A failed deep route can leave a
+    partial list if the short route still gives the requested document."""
     known = _CONTRACTS[contract]
     _count("downloads", "contract_read_again")
     with _Tab(page) as tab:
@@ -1518,22 +1528,36 @@ def _read_contract_again(page, contract: str) -> list:
                 if route in known and (route not in routes or link == known[route][0]):
                     routes[route] = link, known[route][1]
             _facts.clear()
-            found, why = [], ""
-            for link, day in (known | routes).values():
-                if found:
+            found, why, deep_why = [], "", ""
+            for route, (link, day) in (known | routes).items():
+                if found or deep_why:
                     tab.tab.wait_for_timeout(PAUSE_MS)
                 why, now, rows = _read_contract(tab, {"date": day}, link)
                 if why or now != contract:
                     why = why or "page_moved"
+                    if (route != contract and contract in known
+                            and why not in ("sign_in_page", "sent_to_a_sign_in",
+                                            "password_field", "code_requested")):
+                        deep_why, why = why, ""
+                        continue
                     break
                 read_at = time.monotonic()
-                found.append([(i, a, d, _Row(a, contract, read_at)) for i, a, d in rows])
+                found.append((route, [(i, a, d, _Row(a, contract, read_at)) for i, a, d in rows]))
             candidates = _keep_told_apart(found, {contract: known})
             whole = not _facts.get("not_whole") and not any(
                 _facts.get("rows", {}).get(k) for k in _ROWS_LEFT)
         finally:
             _facts.clear()
             _facts.update(kept)
+    taken = {a for other, held in _ADDRESSES.items() if other != contract for a in held}
+    fresh = [r for r in candidates if r[1] not in taken]
+    if deep_why:
+        identity = _ROWS[document_id].identity
+        if not why and any(row.identity == identity for _, _, _, row in fresh):
+            _count("downloads", "contract_" + deep_why)
+            whole = False
+        else:
+            why = deep_why
     if why in _SIGN_IN or why == "password_field":
         _count("downloads", "contract_" + why)
         raise SessionExpired("CHECK24 asks for a sign-in on a contract's page. Sign in again in "
@@ -1542,12 +1566,12 @@ def _read_contract_again(page, contract: str) -> list:
         _count("downloads", "contract_" + why)
         raise _stop("A contract's page did not show its documents when it was opened again.",
                     "contract_not_read_again")
-    taken = {a for other, held in _ADDRESSES.items() if other != contract for a in held}
-    _ADDRESSES[contract].update(a for rows in found for _, a, _, _ in rows)
-    fresh = [r for r in candidates if r[1] not in taken]
+    _ADDRESSES[contract].update(a for _, rows in found for _, a, _, _ in rows)
+    # A PDF keeps the id it was listed under even if a matching row is gone.
+    ids = {row.identity: ident for ident, row in _ROWS.items() if row.contract == contract}
     if whole and len(fresh) == len(candidates):
         # Every row of the contract is here, so one that is not is gone.
-        for ident in [i for i, row in _ROWS.items() if row.contract == contract]:
+        for ident in ids.values():
             _ROWS[ident] = _ROWS[ident]._replace(address="")
     else:
         # A list that is not whole says nothing of the rows it does not
@@ -1555,8 +1579,9 @@ def _read_contract_again(page, contract: str) -> list:
         # read the whole list.
         _count("downloads", "contract_not_whole")
         _count("not_whole", "documents")
-    for ident, _, _, row in fresh:
-        if ident in _ROWS:
+    for _, _, _, row in fresh:
+        ident = ids.get(row.identity)
+        if ident:
             _ROWS[ident] = row
         else:
             # A document the list did not have, one put in another's place
@@ -1564,7 +1589,7 @@ def _read_contract_again(page, contract: str) -> list:
             # not read the whole list, and the next one lists it.
             _count("downloads", "not_listed_before")
             _count("not_whole", "documents")
-    return [ident for ident, _, _, _ in fresh]
+    return [ids.get(row.identity, ident) for ident, _, _, row in fresh]
 
 
 # What download_document gives for a document the list does not hold now.
@@ -1657,7 +1682,7 @@ def download_document(page, title, date, path, *, occurrence=0, account="",
         if fresh:
             # Its address is old, or was refused. A sign-in that ended shows
             # on the activities or on the contract's page, and stops the run.
-            list_again(lambda: _read_contract_again(page, row.contract), SessionExpired,
+            list_again(lambda: _read_contract_again(page, row.contract, document_id), SessionExpired,
                        ListStopped)
             before, row = row, _ROWS[document_id]
             if not row.address:
