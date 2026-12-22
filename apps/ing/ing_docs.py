@@ -601,7 +601,8 @@ class App:
         self.discovery.save()
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
-        listing.read_whole(self)
+        listing.read_whole(self, period=("max_10_years" if
+                           self.config.get("read_max_period") is True else "default"))
         self._remember_home()
         self.stats["discovered"] = len(self.discovery.data)
         # With account tabs, how many documents each account's lists had,
@@ -1012,7 +1013,13 @@ class App:
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
-        # Resume reads no list of its own. With nothing listed, or after a
+        # A previous one-year listing was complete for that period, not for
+        # the ten-year list. Do not silently resume from only its saved rows.
+        period = "max_10_years" if self.config.get("read_max_period") is True else "default"
+        if (listing.last_period(self) or "default") != period:
+            print("The ING list period changed; reading its accounts and archive again.")
+            self.cmd_discover()
+        # Otherwise Resume reads no list of its own. With nothing listed, or after a
         # run that stopped before it had the whole list, it says so and stops
         # as a run that stopped, rather than call the run finished
         # (paperpull_core.listing).

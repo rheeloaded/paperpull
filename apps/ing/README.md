@@ -227,10 +227,14 @@ The single-account test does not cover every case.
   `read_max_period: true` to opt into choosing "max. Zeitraum (10 Jahre)"
   in the document-list filter for each account and for both Post-Box and
   archive. The app applies it again whenever it reopens a list, including
-  before a download. If it cannot identify the option or verify the
-  selected account afterwards, it stops rather than filing an incomplete
-  or misattributed list. This local extension has only synthetic tests
-  until the account owner checks it after signing in.
+  before a download. It waits for the Post-Box list request to succeed,
+  reads the resulting rows and checks the account once more. If any of
+  these checks fails, it stops rather than filing an incomplete or
+  misattributed list. A completed listing records its filter period in
+  `last-listing.json`; enabling this option later makes `resume` discover
+  again instead of trusting an earlier one-year list. No saved PDF or
+  discovery record is removed. The automated tests are offline; the
+  filter DOM and its successful list response were checked manually.
 - A list with paging or a "show more" button stops the run, since nothing is
   pressed. A download link inside a menu is not followed.
 - A link that ING sends on to another host fails.

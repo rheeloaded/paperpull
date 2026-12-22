@@ -48,6 +48,26 @@ def test_a_listing_that_starts_again_is_stopped_again_until_it_ends(tmp_path):
     assert listing.last(app) == listing.STOPPED
 
 
+def test_a_whole_listing_remembers_its_period_and_an_old_note_does_not(tmp_path):
+    app = _app(tmp_path)
+    assert listing.last_period(app) == ""
+    listing.started(app)
+    listing.read_whole(app, period="max_10_years")
+    assert listing.last_period(app) == "max_10_years"
+    assert json.loads(app.paths.last_listing.read_text(encoding="utf-8"))["period"] == "max_10_years"
+
+
+def test_a_scoped_listing_keeps_the_previous_whole_period(tmp_path):
+    app = _app(tmp_path)
+    listing.started(app)
+    listing.read_whole(app, period="max_10_years")
+    app.args = SimpleNamespace(year=2025)
+    listing.started(app)
+    assert listing.last_period(app) == "max_10_years"
+    listing.read_whole(app)
+    assert listing.last_period(app) == "max_10_years"
+
+
 @pytest.mark.parametrize("body", ["", "not json", "[]", "null", '{"complete": "yes"}', "{}"])
 def test_a_note_that_cannot_be_read_is_no_note(tmp_path, body):
     app = _app(tmp_path)

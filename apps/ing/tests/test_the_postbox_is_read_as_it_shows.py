@@ -672,16 +672,30 @@ def test_a_document_is_fetched_with_a_plain_get_from_the_tabs_own_host():
 
 
 def test_nothing_on_the_page_is_pressed_typed_into_or_changed():
+    import ast
     src = inspect.getsource(site)
     # The opt-in exception opens only the Post-Box's document-list filter,
     # chooses its ten-year period and applies it. Everything else stays
     # subject to the original no-interaction rule.
     period = inspect.getsource(site._max_period)
-    assert period.count(".click(") == 2
-    assert period.count(".select_option(") == 1
+    calls = [node for node in ast.walk(ast.parse(period)) if isinstance(node, ast.Call)]
+    presses = [(ast.unparse(node.func.value), node.func.attr) for node in calls
+               if isinstance(node.func, ast.Attribute)
+               and node.func.attr in {"click", "select_option", "press", "submit",
+                                      "tap", "fill", "check", "dispatch_event",
+                                      "set_checked", "dblclick", "type"}]
+    assert sorted(presses) == [("apply", "click"), ("chosen", "select_option"),
+                               ("opener", "click")]
+    assert sum(isinstance(node.func, ast.Name)
+               and node.func.id == "is_safe_period_control" for node in calls) == 3
     assert 'name="Filter", exact=True' in period
     assert 'name="Filter anwenden", exact=True' in period
     assert 'label="max. Zeitraum (10 Jahre)"' in period
+    assert 'form.locator(".account-filters")' in period
+    assert 'response.status != 200' in period
+    assert not any(isinstance(node, ast.Constant) and isinstance(node.value, str)
+                   and (".click()" in node.value or "dispatchEvent" in node.value)
+                   for node in ast.walk(ast.parse(period)))
     src = src.replace(period, "")
     for word in (".click(", ".submit(", "dispatchEvent", ".fill(", ".press(", ".tap(",
                  ".dblclick(", ".check(", ".select_option(", ".set_input_files(",

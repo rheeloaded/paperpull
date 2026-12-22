@@ -176,13 +176,16 @@ def started(app) -> None:
         except Exception as e:
             log.info("could not note the account names before a listing: %s", type(e).__name__)
     before = _before(app)
+    previous_period = last_period(app)
     # Only a start that was noted may be put back at the end. A note that
     # could not be written leaves an older listing's on disk.
     try:
         app._listing_before = _NOT_STARTED
+        app._listing_period_before = previous_period
     except Exception:
         pass
-    if _note(app, False, before=before, scoped=scoped(app), **{WHOLE_AT: _whole_at(app)}):
+    if _note(app, False, before=before, scoped=scoped(app), period=previous_period,
+             **{WHOLE_AT: _whole_at(app)}):
         try:
             app._listing_before = before
         except Exception:
@@ -194,7 +197,7 @@ def started(app) -> None:
             log.info("could not take away the old mark of a listing: %s", type(e).__name__)
 
 
-def read_whole(app) -> None:
+def read_whole(app, *, period: str = "") -> None:
     """The app has the whole list, everything the provider listed, or for a
     scoped run everything in its part of the history. That part says
     nothing about the rest, so a scoped listing puts back what the note
@@ -206,14 +209,18 @@ def read_whole(app) -> None:
     _say_new_unaliased(unaliased)
     if not scoped(app):
         at = now_iso()
-        _write(app, {"complete": True, "at": at, WHOLE_AT: at})
+        note = {"complete": True, "at": at, WHOLE_AT: at}
+        if period:
+            note["period"] = period
+        _write(app, note)
         return
     before = getattr(app, "_listing_before", _NOT_STARTED)
     if before is _NOT_STARTED:
         return
     app._listing_before = _NOT_STARTED
     if isinstance(before, bool):
-        _note(app, before, **{WHOLE_AT: _whole_at(app)})
+        _note(app, before, period=getattr(app, "_listing_period_before", ""),
+              **{WHOLE_AT: _whole_at(app)})
         return
     try:
         app.paths.last_listing.unlink(missing_ok=True)
@@ -455,6 +462,20 @@ def last(app) -> str:
     except OSError:
         pass
     return ""
+
+
+def last_period(app) -> str:
+    """The provider's last whole-list period, or empty for older notes."""
+    try:
+        note = json.loads(app.paths.last_listing.read_text(encoding="utf-8"))
+    except (AttributeError, OSError, TypeError, ValueError):
+        return ""
+    if not isinstance(note, dict) or not (
+            note.get("complete") is True
+            or note.get("scoped") is True and note.get("before") is True):
+        return ""
+    value = note.get("period")
+    return value if isinstance(value, str) else ""
 
 
 def _say(text: str) -> None:
