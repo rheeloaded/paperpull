@@ -13,7 +13,6 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import StringIO
 from pathlib import Path
@@ -154,48 +153,83 @@ def test_sign_in_markers_hold_the_wait_even_at_the_ready_address():
     assert not settles(dict(plan, markers=["/docs"]), tab(READY["url"], "PostBox"))
 
 
-@pytest.fixture()
-def ready_browser(monkeypatch):
-    from playwright import sync_api
+_CDP_STAND_IN = (Path(__file__).parent / "fixtures" / "signin_watch_cdp.js").read_text(encoding="utf-8")
 
-    browser = SimpleNamespace(contexts=[SimpleNamespace(pages=[
-        SimpleNamespace(url=READY["url"], locator=lambda selector: SimpleNamespace(count=lambda: 1))
-    ])])
-    chromium = SimpleNamespace(connect_over_cdp=lambda url, *, timeout, no_defaults: browser)
-    monkeypatch.setattr(browser_launcher, "open_local",
-                        lambda url, timeout: StringIO('{"webSocketDebuggerUrl":"ws://127.0.0.1:9238/browser"}'))
-    monkeypatch.setattr(sync_api, "sync_playwright", lambda: nullcontext(SimpleNamespace(chromium=chromium)))
-    return chromium, browser
+
+def _version_reply(url, timeout):
+    assert url == "http://127.0.0.1:9238/json/version"
+    return StringIO('{"webSocketDebuggerUrl":"ws://127.0.0.1:9238/browser"}')
+
+
+@pytest.fixture()
+def ready_browser(monkeypatch, tmp_path):
+    fake = {"endpoint": "ws://127.0.0.1:9238/browser",
+            "tab": tab(READY["url"], "PostBox"), "selector": "table tr", "transcript": str(tmp_path / "cdp")}
+    run = subprocess.run
+
+    def with_stand_in(cmd, **options):
+        assert cmd[1] == "-e"
+        options["env"]["PAPERPULL_TEST_CDP"] = json.dumps(fake)
+        options["stderr"] = subprocess.PIPE
+        result = run([*cmd[:-1], _CDP_STAND_IN + cmd[-1]], **options)
+        assert not result.stderr, result.stderr.decode()
+        return result
+
+    monkeypatch.setattr(browser_launcher, "open_local", _version_reply)
+    monkeypatch.setattr(subprocess, "run", with_stand_in)
+    return fake
 
 
 def test_the_ready_probe_leaves_browser_defaults_alone(ready_browser):
-    chromium, browser = ready_browser
-    defaults = []
-
-    def connect(url, *, timeout, no_defaults=False):
-        defaults.append(no_defaults)
-        return browser
-
-    chromium.connect_over_cdp = connect
     assert watch._shows_ready_page(9238, READY)
-    assert defaults == [True]
+    assert Path(ready_browser["transcript"]).read_text().splitlines() == [
+        "Target.getBrowserContexts", "Target.getTargets", "Target.attachToTarget",
+        "Page.getFrameTree", "Page.createIsolatedWorld", "Runtime.evaluate", "Target.getTargetInfo",
+    ]
+
+
+def _watch_fresh_page(monkeypatch, ready=READY):
+    monkeypatch.setattr(watch, "read_tabs", lambda port: [tab(ready["url"], "PostBox")])
+    monkeypatch.setattr(watch, "_probe_ready_page",
+                        lambda port, ready, python: watch._shows_ready_page(port, ready))
+    w = watch.Watch(dict(BANK, ready=ready))
+    for _ in range(SETTLED - 1):
+        assert w.poll(9238) is False
+    return w
 
 
 def test_a_challenge_after_reading_the_tabs_keeps_the_wait_open(ready_browser, monkeypatch):
-    _, browser = ready_browser
-    page = browser.contexts[0].pages[0]
-    postbox = READY["url"] + "?view=all"
-    monkeypatch.setattr(watch, "read_tabs", lambda port: [tab(postbox, "PostBox")])
-    monkeypatch.setattr(watch, "_probe_ready_page",
-                        lambda port, ready, python: watch._shows_ready_page(port, ready))
-
-    w = watch.Watch(dict(BANK, ready=READY))
-    for _ in range(SETTLED - 1):
-        assert w.poll(9238) is False
-    page.url = READY["url"] + "?challenge=otp"
+    w = _watch_fresh_page(monkeypatch)
+    ready_browser["tab"]["url"] = READY["url"] + "?challenge=otp"
     assert w.poll(9238) is False
-    page.url = postbox
+    ready_browser["tab"]["url"] = READY["url"] + "?view=all"
+    ready_browser["after"] = tab(READY["url"] + "?challenge=otp", "PostBox")
+    assert w.poll(9238) is False
+    del ready_browser["after"]
     assert w.poll(9238) is True
+
+
+def test_a_security_title_at_the_same_address_keeps_the_wait_open(ready_browser, monkeypatch):
+    w = _watch_fresh_page(monkeypatch)
+    # The tab list and target still say PostBox. The inline step keeps the old rows.
+    ready_browser["title"] = "PostBox – Security check"
+    assert w.poll(9238) is False
+    ready_browser["title"] = "PostBox"
+    assert w.poll(9238) is True
+
+
+def test_the_ready_probe_does_not_attach_a_playwright_page(ready_browser, monkeypatch):
+    from playwright import sync_api
+
+    def attaches_pages():
+        pytest.fail("Attaching a page can dismiss its open native dialog")
+
+    monkeypatch.setattr(sync_api, "sync_playwright", attaches_pages)
+    ready_browser["native"] = True
+    assert watch._shows_ready_page(9238, READY) is False
+    assert Path(ready_browser["transcript"]).read_text().splitlines()[-1] == "Runtime.evaluate"
+    ready_browser["native"] = False
+    assert watch._shows_ready_page(9238, READY) is True
 
 
 @pytest.mark.parametrize("provider", ["bank", "comdirect"])
@@ -235,143 +269,68 @@ def test_old_playwright_can_start_from_the_documents_address(provider, providers
 
 
 def test_a_tab_closed_during_the_count_can_be_replaced(ready_browser, monkeypatch):
-    from playwright._impl._errors import TargetClosedError
-
-    _, browser = ready_browser
-    page = browser.contexts[0].pages[0]
-
-    def closed():
-        raise TargetClosedError()
-
-    monkeypatch.setattr(watch, "read_tabs", lambda port: [tab(READY["url"])])
-    monkeypatch.setattr(watch, "_probe_ready_page",
-                        lambda port, ready, python=None: watch._shows_ready_page(port, ready))
-    w = watch.Watch(dict(BANK, ready=READY))
-    for _ in range(SETTLED - 1):
-        assert not w.poll(9238)
-    browser.contexts[0].pages = [SimpleNamespace(
-        url=READY["url"], locator=lambda selector: SimpleNamespace(count=closed))]
+    w = _watch_fresh_page(monkeypatch)
+    ready_browser["error"] = "Session with given id not found."
     assert w.poll(9238) is False
-    browser.contexts[0].pages = [page]
+    del ready_browser["error"]
     assert w.poll(9238) is True
 
 
 def test_a_postbox_reload_during_the_count_keeps_the_wait_open(ready_browser, monkeypatch):
-    from playwright.sync_api import Error
-
-    _, browser = ready_browser
-    ready = dict(READY, dialog_selectors=["table tr", "button"])
-    reloaded = Error("Locator.evaluate_all: Execution context was destroyed, most likely because of a navigation")
-    results = iter([reloaded, 0, 1])
-
-    def evaluate_all(expression, selectors):
-        result = next(results)
-        if isinstance(result, Error):
-            raise result
-        return result
-
-    browser.contexts[0].pages[0].locator = lambda selector: SimpleNamespace(evaluate_all=evaluate_all)
-    monkeypatch.setattr(watch, "read_tabs", lambda port: [tab(ready["url"], "PostBox")])
-    monkeypatch.setattr(watch, "_probe_ready_page",
-                        lambda port, ready, python: watch._shows_ready_page(port, ready))
-    w = watch.Watch(dict(BANK, ready=ready))
-    assert [w.poll(9238) for _ in range(SETTLED + 2)] == [False] * (SETTLED + 1) + [True]
+    w = _watch_fresh_page(monkeypatch, dict(READY, dialog_selectors=["table tr", "button"]))
+    ready_browser["error"] = "Execution context was destroyed, most likely because of a navigation"
+    assert w.poll(9238) is False
+    del ready_browser["error"]
+    ready_browser["empty"] = True
+    assert w.poll(9238) is False
+    ready_browser["empty"] = False
+    assert w.poll(9238) is True
 
 
 def test_an_unexpected_ready_probe_error_is_not_treated_as_no_rows(ready_browser):
-    from playwright.sync_api import Error
-
-    chromium, _ = ready_browser
-
-    def broken_connect(url, **options):
-        raise Error("Unexpected probe error")
-
-    chromium.connect_over_cdp = broken_connect
-    with pytest.raises(Error, match="Unexpected probe error"):
+    ready_browser["error"] = "Unexpected probe error"
+    with pytest.raises(watch.ReadyProbeFailed, match="Could not check the documents page"):
         watch._shows_ready_page(9238, READY)
 
 
 def test_a_reset_during_the_ready_probe_can_be_retried(ready_browser, monkeypatch):
-    from playwright.sync_api import Error
-
-    chromium, browser = ready_browser
-    answers = iter([Error("BrowserType.connect_over_cdp: WebSocket error: read ECONNRESET"), browser])
-
-    def connect(url, *, timeout, no_defaults):
-        answer = next(answers)
-        if isinstance(answer, Error):
-            raise answer
-        return answer
-
-    chromium.connect_over_cdp = connect
-    monkeypatch.setattr(watch, "read_tabs", lambda port: [tab(READY["url"])])
-    monkeypatch.setattr(watch, "_probe_ready_page",
-                        lambda port, ready, python: watch._shows_ready_page(port, ready))
-    w = watch.Watch(dict(BANK, ready=READY))
-    for _ in range(SETTLED - 1):
-        assert w.poll(9238) is False
+    w = _watch_fresh_page(monkeypatch)
+    ready_browser["reset"] = True
     assert w.poll(9238) is False
+    ready_browser["reset"] = False
     assert w.poll(9238) is True
 
 
 @pytest.mark.parametrize("stage", ["connect", "count", "shutdown"])
 def test_the_ready_probe_has_one_time_limit(monkeypatch, tmp_path, stage):
-    from playwright import sync_api
-
-    # Use the same browser stand-in in the probe process and in this process.
     reached = tmp_path / "reached"
+    fake = {"endpoint": "ws://127.0.0.1:9238/browser",
+            "tab": tab(READY["url"], "PostBox"), "selector": "table tr", "stall": stage,
+            "transcript": str(tmp_path / "cdp"), "reached": str(reached)}
     stand_in = """
 from io import StringIO
-from pathlib import Path
-from types import SimpleNamespace
-from time import sleep
-from paperpull_core import browser
-from playwright import sync_api
-
-def stall(stage):
-    if stage == %r:
-        Path(%r).touch()
-        sleep(4)
-
-class Driver:
-    def __enter__(self):
-        return SimpleNamespace(chromium=SimpleNamespace(connect_over_cdp=self.connect))
-
-    def __exit__(self, *args):
-        stall("shutdown")
-
-    def connect(self, url, *, timeout, no_defaults):
-        stall("connect")
-        page = SimpleNamespace(url=%r, locator=lambda selector: SimpleNamespace(count=self.count))
-        return SimpleNamespace(contexts=[SimpleNamespace(pages=[page])])
-
-    def count(self):
-        stall("count")
-        return 1
-
+from paperpull_core import browser, signin_watch
 browser.open_local = lambda url, timeout: StringIO('{"webSocketDebuggerUrl":"ws://127.0.0.1:9238/browser"}')
-sync_api.sync_playwright = Driver
-""" % (stage, str(reached), READY["url"])
-    with monkeypatch.context() as stand_in_patch:
-        # Restore these even when the implementation checks the page in this process.
-        stand_in_patch.setattr(browser_launcher, "open_local", browser_launcher.open_local)
-        stand_in_patch.setattr(sync_api, "sync_playwright", sync_api.sync_playwright)
-        exec(stand_in, {})
-        run = subprocess.run
+signin_watch._READ_READY_CDP_JS = %r + signin_watch._READ_READY_CDP_JS
+""" % _CDP_STAND_IN
+    run = subprocess.run
 
-        def with_stand_in(cmd, **kwargs):
-            cmd = [*cmd[:-1], "import sys; sys.path.insert(0, %r)\n" % str(REPO / "core")
-                   + stand_in + cmd[-1]]
+    def with_stand_in(cmd, **kwargs):
+        if cmd[1] == "-e":
             return run(cmd, **kwargs)
+        cmd = [*cmd[:-1], "import sys; sys.path.insert(0, %r)\n" % str(REPO / "core")
+               + stand_in + cmd[-1]]
+        return run(cmd, **kwargs)
 
-        stand_in_patch.setattr(subprocess, "run", with_stand_in)
-        stand_in_patch.setattr(watch, "READY_PROBE_SECONDS", 1.5, raising=False)
-        stand_in_patch.setattr(watch, "read_tabs", lambda port: [tab(READY["url"])])
-        w = watch.Watch(dict(BANK, ready=READY))
-        for _ in range(SETTLED - 1):
-            assert not w.poll(9238)
-        started = time.monotonic()
-        result = w.poll(9238)
+    monkeypatch.setenv("PAPERPULL_TEST_CDP", json.dumps(fake))
+    monkeypatch.setattr(subprocess, "run", with_stand_in)
+    monkeypatch.setattr(watch, "READY_PROBE_SECONDS", 1.5)
+    monkeypatch.setattr(watch, "read_tabs", lambda port: [tab(READY["url"])])
+    w = watch.Watch(dict(BANK, ready=READY))
+    for _ in range(SETTLED - 1):
+        assert not w.poll(9238)
+    started = time.monotonic()
+    result = w.poll(9238)
     assert reached.exists()
     assert time.monotonic() - started < 3
     assert result is False
@@ -444,23 +403,11 @@ def _plan(site):
 
 
 def test_a_blocking_dialog_keeps_the_postbox_waiting(providers, ready_browser):
-    _, browser = ready_browser
     site = providers["comdirect"]
     ready = site.RUN_READY
-    covered = True
-
-    def count_when_clear(expression, selectors):
-        assert watch.ROW_DIALOG_SHOWN_JS in expression
-        assert selectors == [site.ROWS, site.ROW_MENU]
-        return 0 if covered else 1
-
-    def locator(selector):
-        assert selector == site.ROWS + ":visible"
-        return SimpleNamespace(count=lambda: 1, evaluate_all=count_when_clear)
-
-    browser.contexts[0].pages = [SimpleNamespace(url=ready["url"], locator=locator)]
+    ready_browser.update(tab=tab(ready["url"], "PostBox"), selector=site.ROWS, menu=site.ROW_MENU, covered=True)
     assert watch._shows_ready_page(9238, ready) is False
-    covered = False
+    ready_browser["covered"] = False
     assert watch._shows_ready_page(9238, ready) is True
 
 
@@ -630,6 +577,26 @@ def test_a_real_window_is_watched_through_its_debugging_port(site, tab_in_a_brow
     assert not any(looks())
     page.goto(site + "/accounts")
     assert any(looks())
+
+
+def test_a_native_prompt_stays_open_through_the_ready_probe(tab_in_a_browser, site):
+    ctx, url = tab_in_a_browser
+    port = int(url.rsplit(":", 1)[1])
+    address = site + "/accounts"
+    ready = dict(READY, url=address)
+    page = ctx.new_page()
+    page.goto(address)
+    page.set_content("<title>PostBox</title><table><tr><td>Document</td></tr></table>")
+    assert watch._probe_ready_page(port, ready, sys.executable) is True
+
+    with page.expect_event("dialog") as pending:
+        page.evaluate("() => { setTimeout(() => { window.answer = prompt('Verification'); }, 0); }")
+    dialog = pending.value
+    assert watch._probe_ready_page(port, ready, sys.executable) is False
+    # Only the test's own dialog handler closes the prompt.
+    dialog.dismiss()
+    assert page.evaluate("window.answer") is None
+    assert watch._probe_ready_page(port, ready, sys.executable) is True
 
 
 def test_no_browser_on_the_port_is_no_list():

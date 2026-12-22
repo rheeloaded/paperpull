@@ -56,12 +56,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
 - Rocket Mortgage Record steps requires a sign-out control and accepts
   document pages with a sign-in address in a query parameter. Diagnose
   leaves response bodies unread.
-### Fixed
-
-- The panel waits for comdirect's PostBox to show documents after verification
-  and any blocking dialogs in the page. The wait survives reloads and brief
-  connection resets. Older installs still start automatically from the tab's
-  address and title (#336).
+- The panel waits for comdirect's PostBox to show documents after verification,
+  leaves browser prompts for you, and keeps waiting through brief connection
+  failures. Older installs check the tab's address and title (#336).
 
 ## [0.81.0] - 2026-12-20
 

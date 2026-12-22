@@ -11,6 +11,8 @@ import json
 import subprocess
 import sys
 import time
+from http.client import IncompleteRead
+from io import StringIO
 from pathlib import Path
 
 import pytest
@@ -223,6 +225,45 @@ def test_the_wait_ends_if_the_ready_probe_fails(install, tabs, monkeypatch):
         PLAN, ready={"url": "https://bank.example/docs", "selector": "table tr"})
     tabs.extend([_on("https://bank.example/docs"), None])
     assert _wait()[-1] == ("ended", "cannot_check")
+
+
+def test_a_truncated_browser_version_reply_leaves_the_wait_open(install, tabs, monkeypatch):
+    from paperpull_core import browser, signin_watch
+
+    async def in_order(fn, *args):
+        return fn(*args)
+
+    class TruncatedReply(StringIO):
+        def read(self, *args):
+            raise IncompleteRead(b'{', 100)
+
+    replies = iter([TruncatedReply(), StringIO('{"webSocketDebuggerUrl":"ws://127.0.0.1:9238/browser"}')])
+
+    def version(url, timeout):
+        assert url == "http://127.0.0.1:9238/json/version"
+        return next(replies)
+
+    def run(cmd, **options):
+        if cmd[1] == "-e":
+            return subprocess.CompletedProcess(cmd, 0)
+        # Give the panel the exit status the actual probe would return.
+        try:
+            result = signin_watch._shows_ready_page(9238, ready)
+        except IncompleteRead:
+            return subprocess.CompletedProcess(cmd, 1)
+        return subprocess.CompletedProcess(cmd, 0 if result else signin_watch._NOT_READY)
+
+    monkeypatch.setattr(browser, "open_local", version)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(app_module.to_thread, "run_sync", in_order)
+    monkeypatch.setattr(asyncio, "to_thread", in_order)
+    monkeypatch.setattr(signin_watch, "SETTLED_LOOKS", 1)
+    ready = {"url": "https://bank.example/docs", "selector": "table tr"}
+    app_module._SIGN_IN_PLANS[(APP, "primary")] = dict(PLAN, ready=ready)
+    tabs.extend([_on(ready["url"])] * 2 + [None])
+    events = _wait()
+    assert events[-2:] == [("waiting", ""), ("ended", "signed_in")]
+    assert (APP, "primary") not in app_module._SIGN_IN_PLANS
 
 
 def test_the_deadline_ends_a_wait_during_a_slow_probe(install, monkeypatch):

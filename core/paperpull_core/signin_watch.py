@@ -55,6 +55,7 @@ import os
 import re
 import subprocess
 import sys
+from http.client import IncompleteRead
 from typing import Iterable, List, Optional
 from urllib.parse import urlsplit
 
@@ -276,9 +277,90 @@ ROW_DIALOG_SHOWN_JS = r"""([rows, menu]) => Array.from(document.body.querySelect
 _COUNT_CLEAR_ROWS_JS = ("(rows, selectors) => rows.length && (("
                         + ROW_DIALOG_SHOWN_JS + ")(selectors) ? 0 : rows.length)")
 
+# Use the driver's WebSocket client without creating any Playwright pages.
+# Enabling the Page domain and installing Playwright's handlers can dismiss
+# a native prompt. The session only reads the main frame in an isolated world.
+_READ_READY_CDP_JS = r"""
+const [endpoint, ready, addressWords, titleWords, countClearRows, notReady] =
+  JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const socket = new WebSocket(endpoint);
+socket.addEventListener('error', () => process.exit(notReady));
+socket.addEventListener('close', () => process.exit(notReady));
+setTimeout(() => process.exit(notReady), 3000);
+
+let id = 0;
+function send(method, params = {}, sessionId) {
+  return new Promise((resolve, reject) => {
+    const request = ++id;
+    function reply(event) {
+      const message = JSON.parse(event.data);
+      if (message.id !== request) return;
+      socket.removeEventListener('message', reply);
+      if (message.error) reject(message.error);
+      else resolve(message.result);
+    }
+    socket.addEventListener('message', reply);
+    socket.send(JSON.stringify({id: request, method, params, sessionId}));
+  });
+}
+
+function canRead({url, title}) {
+  if (!/^https?:/.test(url)) return false;
+  const address = new URL(url);
+  address.search = address.hash = '';
+  return address.href === ready.url && !new RegExp(addressWords, 'i').test(url) &&
+    title.trim() && !new RegExp(titleWords, 'i').test(title);
+}
+
+async function showsRows(target) {
+  const {sessionId} = await send('Target.attachToTarget', {targetId: target.targetId, flatten: true});
+  const {frameTree} = await send('Page.getFrameTree', {}, sessionId);
+  const {executionContextId} = await send('Page.createIsolatedWorld',
+    {frameId: frameTree.frame.id, worldName: 'paperpull-sign-in-watch'}, sessionId);
+  // Let the renderer run a page task before reading. While a native prompt
+  // blocks the page, the probe waits for the person or runs out of time.
+  const expression = `new Promise(resolve => setTimeout(resolve, 0)).then(() => {
+    const title = document.title;
+    if (location.href !== ${JSON.stringify(target.url)} || !title.trim() ||
+        new RegExp(${JSON.stringify(titleWords)}, 'i').test(title)) return false;
+    const rows = Array.from(document.querySelectorAll(${JSON.stringify(ready.selector.replace(/:visible$/, ''))}));
+    const visible = ${ready.selector.endsWith(':visible')} ? rows.filter(row => {
+      const box = row.getBoundingClientRect();
+      return box.width > 0 && box.height > 0 && getComputedStyle(row).visibility === 'visible';
+    }) : rows;
+    const selectors = ${JSON.stringify(ready.dialog_selectors || null)};
+    return selectors ? !!(${countClearRows})(visible, selectors) : visible.length > 0;
+  })`;
+  const {result, exceptionDetails} = await send('Runtime.evaluate',
+    {expression, contextId: executionContextId, awaitPromise: true, returnByValue: true}, sessionId);
+  if (exceptionDetails) throw new Error('Could not count rows');
+  return result.value === true;
+}
+
+socket.addEventListener('open', async () => {
+  try {
+    const {browserContextIds} = await send('Target.getBrowserContexts');
+    const {targetInfos} = await send('Target.getTargets');
+    for (const target of targetInfos) {
+      if (target.type !== 'page' || target.subtype || browserContextIds.includes(target.browserContextId)
+          || !canRead(target)) continue;
+      if (!await showsRows(target)) continue;
+      const {targetInfo} = await send('Target.getTargetInfo', {targetId: target.targetId});
+      if (targetInfo.url === target.url && canRead(targetInfo)) process.exit(0);
+    }
+    process.exit(notReady);
+  } catch (error) {
+    // The tab or its document can disappear between any two replies.
+    const gone = /no (?:target|session|frame)|session with given id not found|target closed/i;
+    const navigated = /context.*(?:destroyed|with specified id)|cannot find.*context|inspected target navigated/i;
+    process.exit(gone.test(error.message) || navigated.test(error.message) ? notReady : 1);
+  }
+});
+"""
+
 
 def _probe_ready_page(port, ready: dict, python: str) -> bool:
-    # A stalled renderer can leave Playwright waiting for a reply or for
+    # A stalled renderer can leave the probe waiting for a reply or for
     # shutdown. End the probe process if it runs out of time.
     core = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     try:
@@ -297,9 +379,7 @@ def _probe_ready_page(port, ready: dict, python: str) -> bool:
 
 def _shows_ready_page(port, ready: dict) -> bool:
     """Count matches on the app's page through the local debugging port."""
-    from playwright._impl._errors import TargetClosedError
-    from playwright.sync_api import Error as PlaywrightError
-    from playwright.sync_api import TimeoutError as PlaywrightTimeout, sync_playwright
+    from playwright._impl._driver import compute_driver_executable
     from .browser import open_local
 
     host = "127.0.0.1:%d" % port
@@ -309,36 +389,23 @@ def _shows_ready_page(port, ready: dict) -> bool:
             version = whole_json(json.load(response))
         address = version.get("webSocketDebuggerUrl") if isinstance(version, dict) else None
         endpoint = urlsplit(address if isinstance(address, str) else "")
-    except (OSError, ValueError):
+    except (IncompleteRead, OSError, ValueError):
         return False
     if endpoint.scheme != "ws" or endpoint.netloc != host:
         return False
 
-    try:
-        with sync_playwright() as pw:
-            # Leave the browser's focus, media and download settings alone.
-            browser = pw.chromium.connect_over_cdp(endpoint.geturl(), timeout=3000, no_defaults=True)
-            if not browser.contexts:
-                return False
-            for page in browser.contexts[0].pages:
-                # The tab can move to a sign-in step after the list was read.
-                before = page.url
-                if not _ready_address(before, ready["url"]) or _is_sign_in_address(before, ()):
-                    continue
-                rows = page.locator(ready["selector"])
-                selectors = ready.get("dialog_selectors")
-                count = rows.evaluate_all(_COUNT_CLEAR_ROWS_JS, selectors) if selectors else rows.count()
-                if count > 0 and page.url == before:
-                    return True
-    except (PlaywrightTimeout, TargetClosedError):
-        return False
-    except PlaywrightError as exc:
-        if "WebSocket error: read ECONNRESET" in str(exc):
-            return False
-        # A reload can replace the document while the rows are being counted.
-        if "Execution context was destroyed" not in str(exc):
-            raise
-    return False
+    node, _ = compute_driver_executable()
+    # The socket stays on loopback even when Node is set to use a proxy.
+    probe = subprocess.run(
+        [node, "-e", _READ_READY_CDP_JS],
+        input=json.dumps([endpoint.geturl(), ready, _ADDRESS_WORDS.pattern, _TITLE_WORDS.pattern,
+                          _COUNT_CLEAR_ROWS_JS, _NOT_READY]).encode("utf-8"),
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        env=dict(os.environ, NODE_OPTIONS="", NODE_USE_ENV_PROXY="0"),
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if probe.returncode not in (0, _NOT_READY):
+        raise ReadyProbeFailed("Could not check the documents page.")
+    return probe.returncode == 0
 
 
 def read_tabs(port) -> Optional[List[dict]]:
@@ -385,8 +452,8 @@ def announce(start: str) -> None:
         if ready is not None:
             from playwright.sync_api import BrowserType
 
-            # Older versions change the sign-in browser's settings on attach.
-            # Keep watching the tabs without checking the page itself.
+            # Keep the tab-only watch for older installs. The page probe
+            # uses the WebSocket client shipped with the newer driver.
             if "no_defaults" not in inspect.signature(BrowserType.connect_over_cdp).parameters:
                 ready = None
         plan = plan_for(start, site.URLS, getattr(site, "LOGIN_URL_MARKERS", ()) or (), ready)
