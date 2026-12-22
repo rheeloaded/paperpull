@@ -1,22 +1,79 @@
 """A log that can be shared never holds an exception's own text (#core-log).
 
 An OSError's text names the whole path, which holds the user's home folder and
-account folders; other exceptions carry page text or an address. So a log line
-in the core names the exception's type (or error_kind) and never the exception.
+account folders. Other exceptions carry page text or an address. So a log line
+names the exception's type (or error_kind) and never the exception.
 
-The census reads the source: inside an `except ... as e` it finds each log
-call that is handed `e` bare, `str(e)`, `repr(e)`, `exc_info=` or is
-`log.exception`. No allowlist is needed.
+The census reads the core and the apps for log and print calls that use
+exception text. The apps still being fixed are listed below (#308).
 """
 import ast
 import logging
+from collections import defaultdict
 from pathlib import Path
 
 import pytest
 
 CORE = Path(__file__).resolve().parent.parent / "paperpull_core"
+APPS = Path(__file__).resolve().parents[2] / "apps"
 LOG_METHODS = {"debug", "info", "warning", "warn", "error", "critical", "exception", "log"}
 LOG_NAMES = {"log", "logger", "logging", "_log", "LOG"}
+
+
+# This list may only shrink. Drop an app as soon as the census is clear.
+APPS_STILL_LOGGING_EXCEPTIONS = {
+    "aliexpress",
+    "alpaca",
+    "amazonvisa",
+    "bbva",
+    "bestbuy",
+    "bilt",
+    "bwbank",
+    "cetera",
+    "chasebusiness",
+    "cloudflare",
+    "coinbase",
+    "consorsbank",
+    "direkt1822",
+    "dkb",
+    "fedex",
+    "firsthorizon",
+    "hanseatic",
+    "ing",
+    "irs",
+    "kaiser",
+    "marcus",
+    "marinwater",
+    "mercury",
+    "nelnet",
+    "nwnatural",
+    "optum",
+    "paypal",
+    "poppins",
+    "portlandgeneral",
+    "raisin",
+    "renaultbank",
+    "republicservices",
+    "schwab",
+    "sdge",
+    "shelbycounty",
+    "simmons",
+    "simplisafe",
+    "sonic",
+    "sparkassepc",
+    "spectrum",
+    "starlink",
+    "strike",
+    "stripe",
+    "treasurydirect",
+    "tualatin",
+    "ubiquiti",
+    "united",
+    "ups",
+    "venmo",
+    "verizonmobile",
+    "ziply",
+}
 
 
 def _is_log_call(node):
@@ -249,6 +306,28 @@ def names_offenders():
 
 def test_no_core_log_call_is_handed_an_exception():
     assert offenders() == []
+
+
+@pytest.fixture(scope="module")
+def app_offenders():
+    found = defaultdict(set)
+    # Read only the app's own modules. Tests and their stand-ins live below tests/.
+    for path in sorted(APPS.glob("*/*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for call in _census(tree):
+            found[path.parent.name].add(f"{path.relative_to(APPS)}:{call.lineno}")
+    return found
+
+
+def test_apps_outside_the_list_keep_exception_text_out(app_offenders):
+    unexpected = app_offenders.keys() - APPS_STILL_LOGGING_EXCEPTIONS
+    lines = sorted(line for app in unexpected for line in app_offenders[app])
+    assert not lines, "Use the exception kind on these lines:\n" + "\n".join(lines)
+
+
+def test_every_app_on_the_list_still_has_an_offending_line(app_offenders):
+    stale = sorted(APPS_STILL_LOGGING_EXCEPTIONS - app_offenders.keys())
+    assert not stale, "Drop these apps from the list: " + ", ".join(stale)
 
 
 def test_no_core_log_call_is_handed_a_file_folder_or_address():

@@ -432,7 +432,7 @@ def fetch_history(page, max_pages: int = 200) -> dict:
     try:
         out = page.evaluate(_FETCH_HISTORY_JS, [SEARCH_API, PAGE_SIZE, max_pages]) or {}
     except Exception as e:
-        log.warning("Purchase history API call failed: %s", e)
+        log.warning("Purchase history API call failed: %s", type(e).__name__)
         return {"status": 0, "pages": 0, "last": False, "records": [], "stop": "no answer"}
     if out.get("stop") and out.get("stop") != "limit":
         log.warning("The purchase history API gave %d page(s) and not its last, %s",
@@ -876,7 +876,7 @@ def isolate_receipt(page) -> bool:
     try:
         ok = bool(page.evaluate(_ISOLATE_RECEIPT_JS, [FALLBACK["receipt_area"], FALLBACK["print_button"]]))
     except Exception as e:
-        log.warning("Receipt isolation failed: %s", e)
+        log.warning("Receipt isolation failed: %s", type(e).__name__)
         return False
     if ok:
         page.wait_for_timeout(300)

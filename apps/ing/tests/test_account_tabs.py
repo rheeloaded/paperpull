@@ -801,7 +801,9 @@ def test_a_childs_document_that_fails_leaves_no_name_in_the_log(home, caplog):
         code, said = home.run_all()
     assert home.failed()
     logs = "\n".join(r.getMessage() for r in caplog.records)
-    assert "Failed on" in logs and "@(account tab):" in logs
+    assert "Document download failed: RuntimeError" in logs
+    assert "@(account tab):" not in logs
+    assert all(record.exc_info is None for record in caplog.records)
     assert names_said(logs) == [] and names_said(said) == []
 
 

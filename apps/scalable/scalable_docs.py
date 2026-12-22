@@ -200,6 +200,7 @@ class App:
         # Files refused one after another, each refusal a reload of the
         # person's mailbox tab (REFUSED_IN_A_ROW).
         self._refused_in_a_row = 0
+        self._failure_file = failure.RunFailure()
         self.stats = {
             "mode": "", "started": now_iso(), "ended": "",
             "discovered": 0, "statements": 0, "tax_documents": 0,
@@ -990,14 +991,12 @@ class App:
     def refusals_stop(self) -> None:
         """Stop the run after REFUSED_IN_A_ROW refused files in a row, as one
         that stopped, asking for the recording that would show the file.
-        The first refused file already wrote the run's failure file, so the
-        stop's own reason replaces it, as core not_shown and pressing do."""
-        self.stats.pop("failure_files", None)
+        Add the stop's reason and counts to the run's failure file."""
         self.write_failure("take the document",
                            # REFUSED_IN_A_ROW written as a word, in a step's lowercase
                            # words, since a format's %d would leave as its shape (core words.py).
                            "three documents in a row were refused",
-                           extra=self._list_extra())
+                           extra=self._list_extra(), stopped=True)
         self.progress.save(backup=True)
         text = ("Three documents in a row were refused while the mailbox still reads, so "
                 "this app most likely asks for a document's file differently from the way "
@@ -1102,7 +1101,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
@@ -1287,7 +1287,6 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             print("This downloads ALL read documents in your Scalable Capital mailbox.")
             if self.reads_trades:
@@ -1297,6 +1296,7 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
+        self.stats["mode"] = mode_name
         self.cmd_discover()
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
@@ -1415,14 +1415,18 @@ class App:
         return self._journal
 
     def write_failure(self, step: str, reason: str, text: str = "",
-                      postmortem: dict = None, extra: dict = None) -> None:
+                      postmortem: dict = None, extra: dict = None, *,
+                      stopped: bool = False) -> None:
         """What the page looked like when this went wrong, to a file.
 
         Written without anybody having to know to ask for it. One per run,
         taken while the page is still sitting on the thing that broke.
         `extra` holds only our own words, counts and yes or no."""
+        updating = False
         if self.stats.get("failure_files"):
-            return
+            if not stopped:
+                return
+            updating = True
         extra = dict(extra or {})
         if postmortem:
             extra["postmortem"] = postmortem
@@ -1440,7 +1444,8 @@ class App:
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal,
             requests=self._requests,
-            provider='Scalable Capital', text=text, extra=extra)
+            provider='Scalable Capital', text=text, extra=extra,
+            run_file=self._failure_file)
         if not path:
             return
         self.stats["failure_files"] = 1
@@ -1454,8 +1459,9 @@ class App:
             print("  What it noticed:")
             for line in said[:6]:
                 print("    - %s" % line)
-        print("  Read it through, then attach it to a new issue on GitHub.")
-        print("  It is the one thing that saves a round of guessing.")
+        if not updating:
+            print("  Read it through, then attach it to a new issue on GitHub.")
+            print("  It is the one thing that saves a round of guessing.")
 
     def write_survey(self, stopped=None) -> None:
         """The survey Diagnose is safe to send, on the same list of what may
