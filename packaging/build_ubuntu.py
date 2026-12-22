@@ -207,6 +207,35 @@ def control(stage: Path, version: str, libraries: str) -> dict:
     return fields
 
 
+def needed(path: Path) -> list[str]:
+    out = subprocess.run(["readelf", "-d", "-W", str(path)], check=True,
+                         capture_output=True, text=True).stdout
+    return re.findall(r"\(NEEDED\)\s+Shared library: \[([^\]]+)\]", out)
+
+
+def analyzable(stage: Path, elf: list[Path]) -> list[Path]:
+    """Leave out a stub such as python-build-standalone's libpython3.so.
+
+    It names libpython3.12.so.1.0 by a literal $ORIGIN path, which
+    dpkg-shlibdeps cannot follow. Leave it out only when that path stays
+    inside the stage and another analyzed file already needs every system
+    library it needs, so the dependency list loses nothing.
+    """
+    needs = {path: needed(path) for path in elf}
+    stubs = [path for path, names in needs.items() if any("$ORIGIN" in n for n in names)]
+    keep = [path for path in elf if path not in stubs]
+    covered = {n for path in keep for n in needs[path]}
+    for stub in stubs:
+        for name in needs[stub]:
+            if "$ORIGIN" in name:
+                target = Path(name.replace("$ORIGIN", str(stub.parent))).resolve()
+                if not target.is_relative_to(stage.resolve()) or not target.is_file():
+                    raise ValueError("A staged library needs a file outside the package.")
+            elif name not in covered:
+                raise ValueError("A staged library needs a system library nothing else accounts for.")
+    return keep
+
+
 def libraries(stage: Path, work: Path) -> str:
     elf = []
     for path in sorted(stage.rglob("*")):
@@ -216,6 +245,7 @@ def libraries(stage: Path, work: Path) -> str:
                     elf.append(path)
     if not elf:
         raise ValueError("The staged runtime contains no ELF executables.")
+    elf = analyzable(stage, elf)
     # Treat private libraries as part of the same package. System libraries
     # still need dpkg symbols or shlibs records and unresolved ELF loads fail.
     put(work / "debian/control",

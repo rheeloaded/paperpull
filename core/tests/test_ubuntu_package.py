@@ -149,3 +149,29 @@ def test_ubuntu_payload_still_refuses_browser_files_beside_the_runtime(tmp_path,
     build.normalize(tmp_path, 1_700_000_000)
     with pytest.raises(ValueError, match="private or forbidden"):
         build.audit(tmp_path)
+
+
+def _stub_runtime(tmp_path, monkeypatch, stub_needs, main_needs):
+    stage = (tmp_path / "debian/paperpull").resolve()
+    lib = stage / "usr/lib/paperpull/python/lib"
+    main, stub = lib / "libpython3.12.so.1.0", lib / "libpython3.so"
+    build.put(main, "invented")
+    build.put(stub, "invented")
+    needs = {main: main_needs, stub: stub_needs}
+    monkeypatch.setattr(build, "needed", lambda path: needs[path])
+    return stage, main, stub
+
+
+def test_ubuntu_leaves_out_a_stub_whose_origin_link_stays_in_the_package(tmp_path, monkeypatch):
+    stage, main, stub = _stub_runtime(
+        tmp_path, monkeypatch, ["$ORIGIN/../lib/libpython3.12.so.1.0", "libc.so.6"],
+        ["libc.so.6", "libm.so.6"])
+    assert build.analyzable(stage, [main, stub]) == [main]
+
+
+@pytest.mark.parametrize("stub_needs", [["$ORIGIN/../../../../../../usr/lib/libssl.so.3"],
+                                        ["$ORIGIN/../lib/libpython3.12.so.1.0", "libssl.so.3"]])
+def test_ubuntu_refuses_a_stub_that_would_hide_a_dependency(tmp_path, monkeypatch, stub_needs):
+    stage, main, stub = _stub_runtime(tmp_path, monkeypatch, stub_needs, ["libc.so.6"])
+    with pytest.raises(ValueError):
+        build.analyzable(stage, [main, stub])
