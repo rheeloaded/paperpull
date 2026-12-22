@@ -9,6 +9,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- **Rocket Mortgage, a first shell for a tester (#387, thanks @ValoraProperties).**
+  Add it from the panel, sign in with Open sign-in window, then press Record
+  steps (More, then Get help) and make one trip to a document. The shell
+  opens Rocket Mortgage's site, presses nothing and lists or downloads
+  nothing yet.
+
 ### Fixed
 
 - AT&T keeps pending bills after a failed history read. PG&E and State Farm
@@ -46,6 +54,19 @@ All notable changes to PaperPull are recorded here. Versioning follows
   summary and list of saved files.
 - **More apps keep exception text out of their logs (#308).** They show the
   kind of error without including a path, address or page text from it.
+- Downloads and Rename reserve deleted files' names for their documents,
+  including companion files and copies in Manual Review. New index rows keep
+  their data after a header edit in Excel. On case-insensitive drives,
+  Rename can change capitalization even when files trade names.
+- NetBenefits restores a deleted combined statement under its recorded name
+  when you use Download again from another plan it covers.
+- Rocket Mortgage Record steps requires a sign-out control and accepts
+  document pages with a sign-in address in a query parameter. Diagnose
+  leaves response bodies unread.
+- macOS sign-in launchers print a follow-up command you can run from any folder,
+  even if you opened a symlinked app folder. It uses the same Python as sign-in
+  when the app's own Python lacks execute permission or the checkout still has
+  a Windows environment.
 
 ## [0.81.0] - 2026-12-20
 

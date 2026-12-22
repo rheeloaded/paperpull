@@ -23,13 +23,31 @@ if [ ! -x "$PY" ]; then
     fi
 fi
 
+# Print a command for a new terminal, using the Python that opened sign-in.
+next_command() {
+    local folder root
+    folder="$(pwd -P)"
+    root="${folder%/*/*}"
+    # The dispatcher can pick an app's Python by existence alone even when
+    # sign-in chose shared Python.
+    if [ "$folder" = "$root/apps/$1" ] && [ -f "$root/paperpull.py" ] &&
+            [[ "$PY" = .venv/bin/python || ( ! -e .venv/bin/python && ! -e .venv/bin/python3 ) ]]; then
+        printf '%q %q --root %q %s %s' "$folder/$PY" "$root/paperpull.py" "$root/apps" "$1" "$2"
+    else
+        printf 'cd %q && %q %q --%s' "$folder" "$PY" "$3" "$2"
+    fi
+    if [ -n "$CFG" ]; then
+        printf ' --config %q' "${CFG#--config }"
+    fi
+}
+
 echo '============================================================'
 echo 'Raisin Documents - sign in'
 echo '============================================================'
 echo 'Your own Edge or Chrome will open, with a separate profile. Then:'
 echo '1. Sign in to www.raisin.com yourself and open your dashboard'
 echo '2. LEAVE THAT BROWSER WINDOW OPEN - do not close it'
-echo '3. Then run:  ./paperpull raisin pilot   (a sample of the newest documents)'
+printf '%s\n' '3. Then run:' "  $(next_command raisin pilot 'raisin_docs.py')" '(a sample of the newest documents)'
 echo 'READ-ONLY: this tool only downloads your Raisin deposit documents. It NEVER'
 
 "$PY" raisin_docs.py --open-browser $CFG

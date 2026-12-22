@@ -843,6 +843,8 @@ EXPORTS = {"tools/export_purchases.py::write_csv", "tools/export_transactions.py
 NOT_A_RECORD = {
     "core/paperpull_core/storage.py::_ensure_header":
         "writes the header row alone, the app's own column names",
+    "core/paperpull_core/storage.py::_append_columns":
+        "reads the header row alone, keeping the existing document index columns in order",
     "apps/kroger/storage.py::_header":
         "reads the header row alone, to tell the order history's column names (#247)",
     "tools/make_sample.py::statements":
@@ -868,8 +870,8 @@ MUST_FIND = {
     # An append writes the rows a ledger could not take before, then its
     # own (CsvFile._write_in).
     "core/paperpull_core/storage.py::_write_in": {"writes"},
-    "core/paperpull_core/storage.py::read_all": {"reads"},
-    "core/paperpull_core/storage.py::rewrite": {"writes"},
+    "core/paperpull_core/storage.py::_read_rows": {"reads"},
+    "core/paperpull_core/storage.py::_replace_rows": {"writes"},
     "tools/export_purchases.py::load_purchases": {"reads"},
     "tools/export_transactions.py::_index_rows": {"reads"},
     "tools/export_purchases.py::write_csv": {"writes"},

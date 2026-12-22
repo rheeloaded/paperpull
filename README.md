@@ -92,12 +92,14 @@ waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/2
 [#290](https://github.com/rheeloaded/paperpull/issues/290),
 [#173](https://github.com/rheeloaded/paperpull/issues/173),
 [#294](https://github.com/rheeloaded/paperpull/issues/294), Trade Republic and Raisin have no issue yet), and CIBC,
-MBNA, Progressive, Office Depot and Sam's Club are first shells waiting for a tester to Record a trip to a document
+MBNA, Progressive, Office Depot, Sam's Club and Rocket Mortgage are first
+shells waiting for a tester to Record a trip to a document
 ([#204](https://github.com/rheeloaded/paperpull/issues/204),
 [#205](https://github.com/rheeloaded/paperpull/issues/205),
 [#369](https://github.com/rheeloaded/paperpull/issues/369),
 [#370](https://github.com/rheeloaded/paperpull/issues/370),
-[#371](https://github.com/rheeloaded/paperpull/issues/371)):
+[#371](https://github.com/rheeloaded/paperpull/issues/371),
+[#387](https://github.com/rheeloaded/paperpull/issues/387)):
 
 <details>
 <summary>Every provider, with what it saves and how</summary>
@@ -189,6 +191,7 @@ MBNA, Progressive, Office Depot and Sam's Club are first shells waiting for a te
 | [`renaultbank`](apps/renaultbank) | Renault Bank direkt | Germany | Statements, tax documents, confirmations and other Postfach and archive documents, and the PDF attachments of messages | **Contributed by [@MelleD](https://github.com/MelleD), run on the contributor's own account** ([#212](https://github.com/rheeloaded/paperpull/pull/212)). The Postfach's own API from inside the page, nothing clicked. An archive document and a message attachment were saved, and a whole run has not been reported yet. Requested in [#172](https://github.com/rheeloaded/paperpull/issues/172) |
 | [`republicservices`](apps/republicservices) | Republic Services (trash and recycling) | United States | Monthly invoices | **Untested, built from [@crazyhorse90210](https://github.com/crazyhorse90210)'s recording without an account. Have one? [Help test it](apps/republicservices/README.md#help-test-it-no-programming-needed)** Reads the invoices the open invoices page shows, and presses only each invoice's own number link, taking the PDF from the tab it opens and checking it against every listed invoice. Requested in [#286](https://github.com/rheeloaded/paperpull/issues/286) |
 | [`robinhood`](apps/robinhood) | Robinhood | United States | Account statements, tax docs | "View More" pagination |
+| [`rocketmortgage`](apps/rocketmortgage) | Rocket Mortgage | United States | None yet | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/rocketmortgage/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in so Record can follow one trip to a document. Requested in [#387](https://github.com/rheeloaded/paperpull/issues/387) |
 | [`samsclub`](apps/samsclub) | Sam's Club | United States | Receipts | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/samsclub/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in and nothing more, so Record can follow one trip to one receipt. Requested in [#371](https://github.com/rheeloaded/paperpull/issues/371) |
 | [`santander`](apps/santander) | Santander 1Plus Visa Card (Openbank) | Germany | Card statements and other Postbox PDFs | **Untested beyond the contributor's own account.** Contributed by [@MelleD](https://github.com/MelleD) ([#279](https://github.com/rheeloaded/paperpull/pull/279)). A download may mark an unread document read at the bank. Each row's own download button in Postbox, Alle Dokumente, taken once its date, title and card match the list. Requested in [#177](https://github.com/rheeloaded/paperpull/issues/177) |
 | [`santanderus`](apps/santanderus) | Santander Bank | United States | Mortgage statements and tax forms, checking and savings statements | **Run in full on the contributor's own account.** Opens both statements pages by address and presses only each statement's own ID or PDF icon and the list's page arrows. One account so far. For the German Santander card, use `santander` |
@@ -467,10 +470,11 @@ such as `~/Documents/Amex`, is in your home folder. That holds wherever
 the run is started from, so a run started in another folder works in the
 app's folder, as the panel's runs do.
 
-`paperpull` is `paperpull.bat` on Windows and `./paperpull` on macOS and
-Linux, or `python paperpull.py` anywhere. In the installed Mac app it is
-`/Applications/PaperPull.app/Contents/Resources/paperpull`, and in the
-installed Windows app it is `paperpull.bat` in the folder PaperPull was
+From the checkout's root folder, `paperpull` is `paperpull.bat` on Windows,
+`./paperpull` on macOS and Linux, or `python paperpull.py` on any platform.
+The installed Mac app provides
+`/Applications/PaperPull.app/Contents/Resources/paperpull`. The installed
+Windows app provides `paperpull.bat` in the folder PaperPull was
 installed to, `%LOCALAPPDATA%\PaperPull` unless you chose another. Both work
 on the same installs the panel does. It finds the app by folder name,
 slug or provider, runs it on the right Python, and passes anything else
@@ -1083,9 +1087,9 @@ Every contribution keeps the **read-only, local, no-credentials** design, see
 
 ## Status & roadmap
 
-- ✅ All **one hundred twenty-four** apps pass their tests, the one hundred two that are
+- ✅ All **one hundred twenty-five** apps pass their tests, the one hundred two that are
   supported, the seventeen still waiting for a tester and the CIBC, MBNA,
-  Progressive, Office Depot and Sam's Club shells, 65,957 of them
+  Progressive, Office Depot, Sam's Club and Rocket Mortgage shells, 66,458 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).
