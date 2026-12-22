@@ -123,8 +123,11 @@ def sign_in_plan(line, mark):
     plan = {k: data[k] for k in ("start", "markers", "inside", "hosts", "dedicated", "start_is_inside")}
     if "ready" in data:
         ready = data["ready"]
-        if not isinstance(ready, dict) or not all(isinstance(ready.get(k), str) and ready[k]
-                                                  for k in ("url", "selector")):
+        if not isinstance(ready, dict) or not isinstance(ready.get("url"), str) or not ready["url"]:
+            return None
+        # Older installs send a null selector and still require the ready page.
+        if "selector" not in ready or not (ready["selector"] is None
+                                          or (isinstance(ready["selector"], str) and ready["selector"])):
             return None
         plan["ready"] = {k: ready[k] for k in ("url", "selector")}
         if "dialog_selectors" in ready:

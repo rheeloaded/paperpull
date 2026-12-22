@@ -209,10 +209,12 @@ def test_a_challenge_after_reading_the_tabs_keeps_the_wait_open(ready_browser, m
     assert w.poll(9238) is True
 
 
-def test_a_security_title_at_the_same_address_keeps_the_wait_open(ready_browser, monkeypatch):
+@pytest.mark.parametrize("challenge", ["Security check", "TAN eingeben", "TAN-Eingabe",
+                                       "photoTAN", "pushTAN", "Freigabe"])
+def test_a_security_title_at_the_same_address_keeps_the_wait_open(ready_browser, monkeypatch, challenge):
     w = _watch_fresh_page(monkeypatch)
     # The tab list and target still say PostBox. The inline step keeps the old rows.
-    ready_browser["title"] = "PostBox – Security check"
+    ready_browser["title"] = f"PostBox – {challenge}"
     assert w.poll(9238) is False
     ready_browser["title"] = "PostBox"
     assert w.poll(9238) is True
@@ -233,7 +235,7 @@ def test_the_ready_probe_does_not_attach_a_playwright_page(ready_browser, monkey
 
 
 @pytest.mark.parametrize("provider", ["bank", "comdirect"])
-def test_old_playwright_can_start_from_the_documents_address(provider, providers, monkeypatch, capsys):
+def test_old_playwright_waits_for_the_documents_address(provider, providers, monkeypatch, capsys):
     from playwright.sync_api import BrowserType
 
     def old_connect(self, url, *, timeout):
@@ -258,12 +260,14 @@ def test_old_playwright_can_start_from_the_documents_address(provider, providers
     said = capsys.readouterr().out
     assert said.startswith(watch.PLAN_PREFIX + mark + " ")
     plan = json.loads(said.split(" ", 2)[2])
-    assert plan == _plan(site)
 
     current = tab(start, "Sign in")
     monkeypatch.setattr(watch, "read_tabs", lambda port: [current])
     w = watch.Watch(plan)
     assert w.poll(9238) is False
+    overview = site.RUN_READY["url"].rsplit("/", 1)[0] + "/overview"
+    current.update(tab(overview, "Finanzübersicht"))
+    assert [w.poll(9238) for _ in range(SETTLED)] == [False] * SETTLED
     current.update(tab(site.RUN_READY["url"], "Documents"))
     assert [w.poll(9238) for _ in range(SETTLED)] == [False] * (SETTLED - 1) + [True]
 

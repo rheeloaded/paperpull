@@ -141,6 +141,8 @@ def test_a_marked_line_is_kept_and_an_unmarked_one_is_not():
     assert run_result.sign_in_plan("PAPERPULL_SIGN_IN_PLAN %s {}" % mark, mark) is None
     missing_selector = dict(PLAN, ready={"url": "https://bank.example/docs"})
     assert run_result.sign_in_plan("PAPERPULL_SIGN_IN_PLAN %s %s" % (mark, json.dumps(missing_selector)), mark) is None
+    tab_only = dict(PLAN, ready={"url": "https://bank.example/docs", "selector": None})
+    assert run_result.sign_in_plan("PAPERPULL_SIGN_IN_PLAN %s %s" % (mark, json.dumps(tab_only)), mark) == tab_only
 
 
 def test_the_window_is_watched_until_the_sign_in_is_done(install, tabs):

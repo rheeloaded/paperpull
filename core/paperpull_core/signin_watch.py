@@ -93,7 +93,8 @@ _TITLE_WORDS = re.compile(
     r"|security (?:code|check)|one[- ]?time|passcode|authenticat|confirm your identity"
     r"|confirm it.s you|verify it.s you|challenge|captcha|forgot|reset your password|create (?:an )?account"
     r"|enroll|session (?:has )?expired|timed out|access denied|just a moment|attention required"
-    r"|are you (?:a robot|human)|pardon our interruption")
+    r"|are you (?:a robot|human)|pardon our interruption"
+    r"|\btan[- ](?:eingeben|eingabe)\b|\b(?:phototan|pushtan|freigabe)\b")
 
 
 def _parts(url):
@@ -247,7 +248,8 @@ class Watch:
         if tabs is None:
             return None
         ready = self.plan.get("ready")
-        return self.look(tabs) and (ready is None or _probe_ready_page(port, ready, self.python))
+        return self.look(tabs) and (ready is None or ready["selector"] is None
+                                    or _probe_ready_page(port, ready, self.python))
 
 
 class ReadyProbeFailed(RuntimeError):
@@ -452,10 +454,10 @@ def announce(start: str) -> None:
         if ready is not None:
             from playwright.sync_api import BrowserType
 
-            # Keep the tab-only watch for older installs. The page probe
-            # uses the WebSocket client shipped with the newer driver.
+            # The page probe uses the WebSocket client shipped with the
+            # newer driver. On older installs still require the app's page.
             if "no_defaults" not in inspect.signature(BrowserType.connect_over_cdp).parameters:
-                ready = None
+                ready = {"url": ready["url"], "selector": None, "instruction": ready.get("instruction")}
         plan = plan_for(start, site.URLS, getattr(site, "LOGIN_URL_MARKERS", ()) or (), ready)
         if plan is not None:
             print(marked(PLAN_PREFIX, plan), flush=True)
