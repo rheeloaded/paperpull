@@ -8481,7 +8481,9 @@ def _ubuntu_stop_children() -> None:
 @app.post("/api/ubuntu/quit", dependencies=[Depends(_same_origin_only), Depends(_desktop_only)])
 async def api_ubuntu_quit():
     global _UPDATE_RESTARTING
-    if not _ubuntu() or _ubuntu_quit is None:
+    # Only the Ubuntu host sets this. It can still quit after the installed
+    # files, including the Ubuntu marker, have been removed.
+    if _ubuntu_quit is None:
         raise HTTPException(404)
     if _what_an_exit_would_cut():
         raise HTTPException(409, "Finish or stop the current work, then quit PaperPull.")

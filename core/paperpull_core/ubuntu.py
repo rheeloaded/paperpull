@@ -100,15 +100,37 @@ def _listeners(proc: Path, port: int) -> set[str]:
     return inodes
 
 
-def listener_pid(profile: Path, port: int, proc: Path = Path("/proc")) -> int | None:
-    """Match an actual listening socket to Chrome and its exact account arguments."""
+def _switches(cmdline: bytes) -> list[bytes]:
+    args = cmdline.rstrip(b"\0").split(b"\0")
+    if len(args) > 1:
+        return args[1:args.index(b"--")] if b"--" in args else args[1:]
+
+    # Chrome can rewrite its title as one argument. PaperPull passes the
+    # port switch right after the profile. Keep everything between them in
+    # the path, which can itself contain spaces followed by dashes.
+    title, end, _ = args[0].rpartition(b" -- ")
+    before, profile_flag, rest = (title if end else args[0]).partition(b" --user-data-dir=")
+    if not profile_flag or before.endswith(b" --") or b" -- " in before:
+        return []
+    profile, port_flag, after = rest.rpartition(b" --remote-debugging-port=")
+    switches = re.split(rb" (?=--)", before)[1:]
+    switches.append(profile_flag[1:] + (profile if port_flag else rest))
+    if port_flag:
+        switches.extend(re.split(rb" (?=--)", port_flag[1:] + after))
+    return switches
+
+
+def listener_pid(profile: Path, port: int, proc: Path = Path("/proc"), *,
+                 launch_pid: int | None = None) -> int | None:
+    """Match the listening socket to Chrome for this profile."""
     try:
         want = _listeners(proc, port)
         if not want:
             return None
-        flags = [os.fsencode(f"--user-data-dir={profile.resolve()}"),
-                 f"--remote-debugging-port={port}".encode()]
-        for process in proc.iterdir():
+        if launch_pid is None:
+            flags = [os.fsencode(f"--user-data-dir={profile.resolve()}"),
+                     f"--remote-debugging-port={port}".encode()]
+        for process in sorted(proc.iterdir()):
             if not process.name.isdecimal():
                 continue
             try:
@@ -116,19 +138,25 @@ def listener_pid(profile: Path, port: int, proc: Path = Path("/proc")) -> int | 
                     continue
                 if (process / "exe").readlink() != CHROME_BINARY:
                     continue
-                args = (process / "cmdline").read_bytes().split(b"\0")
-                switches = (args[1:args.index(b"--")] if b"--" in args else args[1:])
-                if any([a for a in switches if a.startswith(flag.split(b"=")[0])] != [flag]
-                       for flag in flags):
-                    continue
+                pid = int(process.name)
+                if launch_pid is not None:
+                    # The launcher starts Chrome in a fresh session with the
+                    # requested profile. Its descendants inherit that session.
+                    if os.getsid(pid) != launch_pid:
+                        continue
+                else:
+                    switches = _switches((process / "cmdline").read_bytes())
+                    if any([a for a in switches if a.startswith(flag.split(b"=")[0])] != [flag]
+                           for flag in flags):
+                        continue
                 held = set()
-                for fd in (process / "fd").iterdir():
+                for fd in sorted((process / "fd").iterdir()):
                     try:
                         held.add(str(fd.readlink()))
                     except FileNotFoundError:
                         continue
                 if want <= held:
-                    return int(process.name)
+                    return pid
             except OSError:
                 continue
     except (OSError, ValueError, IndexError, RuntimeError):
@@ -136,10 +164,10 @@ def listener_pid(profile: Path, port: int, proc: Path = Path("/proc")) -> int | 
     return None
 
 
-def cdp_session(profile: Path, port: int) -> str | None:
+def cdp_session(profile: Path, port: int, *, launch_pid: int | None = None) -> str | None:
     """Return the browser's local WebSocket URL after proving listener ownership."""
     from .browser import open_local
-    pid = listener_pid(profile, port)
+    pid = listener_pid(profile, port, launch_pid=launch_pid)
     if pid is None:
         return None
     try:
@@ -150,7 +178,8 @@ def cdp_session(profile: Path, port: int) -> str | None:
         if (info.get("Browser", "").startswith("Chrome/") and parsed.scheme == "ws"
                 and parsed.netloc == f"127.0.0.1:{port}"
                 and re.fullmatch(r"/devtools/browser/[a-zA-Z0-9-]+", parsed.path)
-                and not parsed.query and not parsed.fragment and listener_pid(profile, port) == pid):
+                and not parsed.query and not parsed.fragment
+                and listener_pid(profile, port, launch_pid=launch_pid) == pid):
             return url
     except (OSError, ValueError, TypeError, AttributeError):
         pass

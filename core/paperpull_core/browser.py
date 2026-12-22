@@ -2050,7 +2050,7 @@ def _launch(exe: str, name: str, profile_dir, port: str,
             import time
             deadline = time.monotonic() + 20
             while time.monotonic() < deadline:
-                if ubuntu.cdp_session(profile_path, int(port)):
+                if ubuntu.cdp_session(profile_path, int(port), launch_pid=proc.pid):
                     print(profile_note(name))
                     print("Close the PaperPull sign-in window when you finish.")
                     return name

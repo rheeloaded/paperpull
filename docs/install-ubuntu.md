@@ -22,14 +22,14 @@ should say `amd64`.
 
 ## Set up sign-in
 
-Choose a provider and press **Open sign-in window**. Sign in yourself,
+On the accounts list, press **Sign in** beside a provider. Sign in yourself,
 including any second step. PaperPull opens a separate Google Chrome stable
 window for that account.
 
 If Chrome is missing, press **Open Google's Chrome download page**. Choose
 Google's 64-bit Debian/Ubuntu package and approve its installation in
-Ubuntu. Return to PaperPull, press **Check again**, then **Open sign-in
-window**. Firefox can show the panel. Provider sign-in requires Google's
+Ubuntu. Return to PaperPull, press **Check again**, then **Sign in** beside
+the provider. Firefox can show the panel. Provider sign-in requires Google's
 installed Chrome stable. PaperPull leaves browser installation to you.
 Close the PaperPull sign-in window when you finish.
 
@@ -58,9 +58,9 @@ the new `paperpull_<version>_amd64.deb`, open it in the same installer
 in Settings is optional and links to the release. Your settings and files
 carry forward.
 
-To uninstall, quit PaperPull and remove it in Ubuntu's installed
-applications list (**to verify on the clean VM**). Reinstalling can reuse
-your files and sign-ins. To erase them yourself, use Files to remove the
+Quit PaperPull first, from its panel. To uninstall, remove it in Ubuntu's
+installed applications list (**to verify on the clean VM**). Reinstalling
+can reuse your files and sign-ins. To erase them yourself, use Files to remove the
 `paperpull-deb` configuration, data and state folders above and any
 `paperpull-deb` cache folder in `~/.cache`. Remove your chosen documents
 folder only if you also want to erase those documents.
@@ -69,6 +69,8 @@ folder only if you also want to erase those documents.
 
 - If the panel does not open, follow the desktop message. Opening
   PaperPull again from **Show Apps** can bring back a tab you closed.
+- If Ubuntu asks about a keyring when the sign-in window opens, Ubuntu is
+  protecting your saved sign-ins. Enter your Ubuntu login password to unlock it.
 - If Chrome cannot start its sandbox, update or reinstall Chrome from
   Google. If its debugging port is disabled, close the PaperPull Chrome
   window and try again. On a managed computer, ask your administrator

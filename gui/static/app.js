@@ -504,8 +504,8 @@ function renderHome() {
       '</section>';
   } else if (n && !groups.needs.length && !groups.ok.length) {
     html += '<section class="card summary" aria-label="Summary">' +
-      '<div class="text"><p class="big">Next, sign in to your first provider</p><p class="muted">Open one below and press ' +
-      'Open sign-in window. You sign in yourself, and PaperPull then saves what that provider keeps online.</p></div></section>';
+      '<div class="text"><p class="big">Next, sign in to your first provider</p><p class="muted">Press Sign in beside a provider below. ' +
+      'You sign in yourself, and PaperPull then saves what that provider keeps online.</p></div></section>';
   } else if (n && !groups.needs.length) {
     html += '<section class="card summary" aria-label="Summary">' +
       '<div class="text"><p class="big">Everything is up to date</p><p class="muted">Nothing is past its usual date. ' +
@@ -953,17 +953,18 @@ function postRun(body, url) {
 // stay to keep the person where they are, sink, an element its output also
 // goes to, onDone, told the exit code, queue, for a run of a round, and
 // then, for a sign-in, the run its page offers next.
-async function checkUbuntuChrome(resume) {
+async function checkUbuntuChrome(resume, button) {
   const dialog = $('dlg-ubuntu-chrome');
   try {
     const chrome = await getJSON('/api/ubuntu/chrome');
     if (chrome.installed) {
       if (dialog.open) dialog.close();
       if (resume) resume();
-      else notice('Google Chrome is ready. Press Open sign-in window to continue.', 'ok');
+      else notice('Google Chrome is ready. Press ' + dialog.dataset.signinButton + ' to continue.', 'ok');
       return;
     }
     $('chrome-help').textContent = chrome.help;
+    if (resume) dialog.dataset.signinButton = button;
     if (!dialog.open) dialog.showModal();
   } catch (e) { notice(e.message, 'warn'); }
 }
@@ -972,6 +973,7 @@ async function ubuntuQuit() {
     await postJSON('/api/ubuntu/quit', {});
     const terms = $('dlg-terms');
     if (terms.open) {
+      terms.querySelectorAll('button').forEach(button => { button.disabled = true; });
       $('tm-say').textContent = 'PaperPull has quit. You can close this tab.';
       $('tm-say').hidden = false;
     } else notice('PaperPull has quit. You can close this tab.', 'ok');
@@ -984,7 +986,7 @@ function startRun(r, action, opts) {
     return false;
   }
   if (UBUNTU && action === 'login' && !opts.chromeChecked) {
-    checkUbuntuChrome(() => startRun(r, action, {...opts, chromeChecked: true}));
+    checkUbuntuChrome(() => startRun(r, action, {...opts, chromeChecked: true}), opts.signinButton);
     return false;
   }
   const app = r.app, account = r.account;
@@ -3372,7 +3374,9 @@ const DO = {
     // after it, for the sign-in's own page to offer next (signinThen).
     const then = el.dataset.then && RUN.state === 'done' && RUN.app === r.app && RUN.account === r.account
       ? signinThen(RUN) : null;
-    startRun(r, el.dataset.action, Object.assign(scope ? {scope} : {}, then ? {then} : {}));
+    const opts = Object.assign(scope ? {scope} : {}, then ? {then} : {});
+    if (UBUNTU && el.dataset.action === 'login') opts.signinButton = el.textContent.trim();
+    startRun(r, el.dataset.action, opts);
   },
   'restore': el => { const r = rowByKey(el.dataset.key); closeMenus(); if (r) openRestore(r); },
   'rename': el => { const r = rowByKey(el.dataset.key); closeMenus(); if (r) openRename(r); },
@@ -3481,7 +3485,7 @@ const DO = {
   // The same sign-in window as Get help's, opened with no watcher and no Get new documents after it.
   // Nothing the launcher prints is shown here, only the outcome's own words and, when the launcher says
   // it reused a browser already on the port, a plain warning about that.
-  'pm-signin': () => {
+  'pm-signin': el => {
     if (SERVER || !PM_ROW) return;
     const showing = PM_SHOWING, key = keyOf(PM_ROW);
     const said = () => {
@@ -3511,11 +3515,11 @@ const DO = {
           "in that browser for this account's sign-in page, or close it and try again."
         : 'The sign-in window opened.') + warn;
     };
-    if (startRun(PM_ROW, 'login', {stay: true, watch: false, onDone: said})) {
+    if (startRun(PM_ROW, 'login', {stay: true, watch: false, onDone: said, signinButton: el.textContent.trim()})) {
       $('pm-signsay').textContent = 'Opening the sign-in window. Wait here until it is open.';
     }
   },
-  'sp-signin': () => {
+  'sp-signin': el => {
     if (SERVER) return;
     const said = () => {
       const o = RUN.outcome || {};
@@ -3523,7 +3527,7 @@ const DO = {
         'your documents, then make the report.' : [o.title || 'The sign-in window did not open', o.say].filter(Boolean).join('. ');
       $('sp-log').hidden = Boolean(o.opened);
     };
-    if (startRun(DLG_ROW, 'login', {stay: true, sink: 'sp-log', watch: false, onDone: said})) {
+    if (startRun(DLG_ROW, 'login', {stay: true, sink: 'sp-log', watch: false, onDone: said, signinButton: el.textContent.trim()})) {
       $('sp-signsay').textContent = 'Opening the sign-in window. Wait here until it is open.';
     }
   },

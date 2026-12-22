@@ -15,6 +15,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- On Ubuntu, PaperPull can connect to Chrome when an account's folder name
+  contains spaces, shows the sign-in button to press, and can quit from an
+  open panel after the package is removed.
 - **PayPal no longer skips the later of two reports with the same dates
   (#384).** A report made before its period ended can hold less than one made
   after, and both carry the same dates. When two ready reports share their

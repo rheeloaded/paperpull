@@ -1,5 +1,7 @@
 """Ubuntu package behavior with invented settings, processes and listeners."""
 import asyncio
+from io import BytesIO
+import json
 import os
 import shutil
 import signal
@@ -20,6 +22,7 @@ import app as panel
 import ubuntu_host as host
 import updater
 from fastapi import HTTPException
+from fastapi.dependencies import utils as dependencies
 from paperpull_core import browser, ubuntu
 
 
@@ -74,8 +77,10 @@ def test_ubuntu_panel_requires_chrome_and_can_recheck_without_downloading(packag
     assert answer == {"installed": False, "page": "https://www.google.com/chrome/",
                       "help": ubuntu.MISSING_CHROME}
     markup = panel.index()
-    for label in ("Open Google's Chrome download page", "Check again", "Cancel", "const UBUNTU = true;"):
-        assert label in markup
+    dialog = markup.split('<dialog id="dlg-ubuntu-chrome"', 1)[1].split("</dialog>", 1)[0]
+    for label in ("Google Chrome is needed", "Open Google's Chrome download page", "Check again", "Cancel"):
+        assert f">{label}<" in dialog
+    assert "const UBUNTU = true;" in markup
     monkeypatch.setattr(ubuntu, "chrome", lambda: "/usr/bin/google-chrome-stable")
     assert panel.api_ubuntu_chrome()["installed"] is True
 
@@ -111,19 +116,20 @@ def test_only_installed_stable_chrome_is_selected_in_the_package(tmp_path, monke
     ("No usable sandbox", ubuntu.SANDBOX), ("Remote debugging is disabled", ubuntu.NO_DEBUGGING)])
 def test_ubuntu_chrome_reports_distinct_startup_failures(tmp_path, monkeypatch, capsys, output, message):
     monkeypatch.setattr(ubuntu, "installed", lambda root=None: True)
-    monkeypatch.setattr(ubuntu, "cdp_session", lambda profile, port: None)
+    monkeypatch.setattr(ubuntu, "cdp_session", lambda profile, port, **kwargs: None)
     monkeypatch.setattr(browser, "_read_quietly", lambda said: output)
     def launch(cmd, **kwargs):
         assert "--remote-debugging-address=127.0.0.1" in cmd
         assert not any(browser.turns_sandbox_off(arg) for arg in cmd[1:])
-        return SimpleNamespace(poll=lambda: 1)
+        return SimpleNamespace(pid=123, poll=lambda: 1)
     monkeypatch.setattr(browser.subprocess, "Popen", launch)
     assert browser._launch("/usr/bin/google-chrome-stable", browser.CHROME,
                            tmp_path / "profile", "9430", "https://example.invalid/") is None
     assert capsys.readouterr().out.strip() == message
 
 
-def test_cdp_listener_requires_the_correct_socket_and_exact_profile_and_port(tmp_path):
+@pytest.fixture
+def chrome_listener(tmp_path, monkeypatch):
     proc = tmp_path / "proc"
     (proc / "net").mkdir(parents=True)
     ip4 = proc / "net/tcp"
@@ -132,24 +138,95 @@ def test_cdp_listener_requires_the_correct_socket_and_exact_profile_and_port(tmp
     ip4.write_text("header\n" + row)
     owner = proc / "123"
     (owner / "fd").mkdir(parents=True)
+    monkeypatch.setattr(ubuntu, "CHROME_BINARY", tmp_path / "chrome")
     (owner / "exe").symlink_to(ubuntu.CHROME_BINARY)
+    (owner / "fd/4").symlink_to("socket:[470]")
+    return proc, owner, row
+
+
+@pytest.mark.parametrize("separator", ["\0", " "], ids=["argv", "rewritten"])
+def test_cdp_listener_requires_the_correct_socket_and_exact_profile_and_port(
+        tmp_path, monkeypatch, chrome_listener, separator):
+    proc, owner, row = chrome_listener
+    ip4 = proc / "net/tcp"
     profile = tmp_path / "Échantillon Profile"
     cmdline = owner / "cmdline"
     args = [str(ubuntu.CHROME_BINARY), f"--user-data-dir={profile}",
             "--remote-debugging-port=9430", "--", "https://example.invalid/"]
-    cmdline.write_bytes(os.fsencode("\0".join(args) + "\0"))
+    cmdline.write_bytes(os.fsencode(separator.join(args) + "\0"))
     link = owner / "fd/4"
-    link.symlink_to("socket:[471]")
-    assert ubuntu.listener_pid(profile, 9430, proc) is None
-    link.unlink()
-    link.symlink_to("socket:[470]")
     assert ubuntu.listener_pid(profile, 9430, proc) == 123
-    assert ubuntu.listener_pid(profile.with_name(profile.name + " extra"), 9430, proc) is None
+    cmdline.write_bytes(os.fsencode(separator.join([args[0], args[2], args[1]])))
+    assert ubuntu.listener_pid(profile, 9430, proc) == 123
+    for suffix in (" 2", " --extra"):
+        sibling = profile.with_name(profile.name + suffix)
+        cmdline.write_bytes(os.fsencode(separator.join([args[0], f"--user-data-dir={sibling}", *args[2:]]) + "\0"))
+        assert ubuntu.listener_pid(profile, 9430, proc) is None
+        assert ubuntu.listener_pid(sibling, 9430, proc) == 123
+    cmdline.write_bytes(os.fsencode(separator.join(args) + "\0"))
+
+    other = proc / "456"
+    (other / "fd").mkdir(parents=True)
+    (other / "exe").symlink_to(ubuntu.CHROME_BINARY)
+    link.unlink()
+    (other / "fd/4").symlink_to("socket:[470]")
+    (other / "cmdline").write_bytes(os.fsencode(separator.join(
+        [args[0], f"--user-data-dir={sibling}", *args[2:]]) + "\0"))
+    assert ubuntu.listener_pid(profile, 9430, proc) is None
+    link.symlink_to("socket:[470]")
+    (other / "fd/4").unlink()
+    exe = owner / "exe"
+    exe.unlink()
+    exe.symlink_to(tmp_path / "not-chrome")
+    assert ubuntu.listener_pid(profile, 9430, proc) is None
+    exe.unlink()
+    exe.symlink_to(ubuntu.CHROME_BINARY)
+    uid = os.getuid()
+    with monkeypatch.context() as wrong_uid:
+        wrong_uid.setattr(os, "getuid", lambda: uid + 1)
+        ip4.write_text("header\n" + row.replace(f" {uid} ", f" {uid + 1} "))
+        assert ubuntu.listener_pid(profile, 9430, proc) is None
     ip4.write_text("header\n" + row.replace("0100007F", "00000000"))
     assert ubuntu.listener_pid(profile, 9430, proc) is None
     ip4.write_text("header\n" + row)
-    cmdline.write_bytes(os.fsencode("\0".join(args[:2] + ["--", args[2]]) + "\0"))
+    cmdline.write_bytes(os.fsencode(separator.join(args[:2] + ["--", args[2]]) + "\0"))
     assert ubuntu.listener_pid(profile, 9430, proc) is None
+    cmdline.write_bytes(os.fsencode(separator.join([args[0], "--", *args[1:]]) + "\0"))
+    assert ubuntu.listener_pid(profile, 9430, proc) is None
+
+
+def test_new_chrome_must_hold_the_socket_in_the_session_paperpull_started(
+        tmp_path, monkeypatch, chrome_listener):
+    proc, owner, _ = chrome_listener
+    profile = tmp_path / "A Space"
+    (owner / "cmdline").write_bytes(b"chrome\0")
+    monkeypatch.setattr(ubuntu.os, "getsid", lambda pid: 100)
+    assert ubuntu.listener_pid(profile, 9430, proc, launch_pid=100) == 123
+    (owner / "cmdline").write_bytes(os.fsencode(
+        f"chrome\0--user-data-dir={profile}\0--remote-debugging-port=9430\0"))
+    assert ubuntu.listener_pid(profile, 9430, proc, launch_pid=200) is None
+
+
+def test_chrome_startup_checks_its_own_launch(tmp_path, monkeypatch, chrome_listener):
+    proc, owner, _ = chrome_listener
+    profile = tmp_path / "A Space"
+    addr = "ws://127.0.0.1:9430/devtools/browser/test"
+    answer = json.dumps({"Browser": "Chrome/159", "webSocketDebuggerUrl": addr}).encode()
+    monkeypatch.setattr(browser, "open_local", lambda *args, **kwargs: BytesIO(answer))
+    monkeypatch.setattr(ubuntu, "installed", lambda root=None: True)
+    monkeypatch.setattr(ubuntu.os, "getsid", lambda pid: pid)
+    listener_pid = ubuntu.listener_pid
+    monkeypatch.setattr(ubuntu, "listener_pid",
+                        lambda profile, port, **kwargs: listener_pid(profile, port, proc, **kwargs))
+
+    def launch(cmd, **kwargs):
+        assert kwargs["start_new_session"]
+        assert f"--user-data-dir={profile}" in cmd
+        return SimpleNamespace(pid=int(owner.name), poll=lambda: 1)
+
+    monkeypatch.setattr(browser.subprocess, "Popen", launch)
+    assert browser._launch(str(ubuntu.CHROME), browser.CHROME, profile, "9430",
+                           "https://example.invalid/") == browser.CHROME
 
 
 def test_ubuntu_sign_in_and_runs_refuse_another_accounts_listener(package, tmp_path, monkeypatch):
@@ -196,18 +273,71 @@ def test_quit_is_same_origin_and_refuses_active_work_even_before_terms(package, 
     busy = {("provider", "primary"): {"action": "rename_apply"}}
     monkeypatch.setattr(panel, "_RUNS", busy)
     monkeypatch.setattr(panel, "_UPDATE_RESTARTING", False)
-    with pytest.raises(HTTPException) as stopped:
-        asyncio.run(panel.api_ubuntu_quit())
-    assert stopped.value.status_code == 409
-    busy.clear()
+
+    async def run_here(fn, **kwargs):
+        return fn(**kwargs)
+
+    monkeypatch.setattr(dependencies, "run_in_threadpool", run_here)
+
+    async def post(site="same-origin"):
+        messages = []
+        async def receive():
+            return {"type": "http.disconnect"}
+        async def send(message):
+            messages.append(message)
+        scope = {"type": "http", "scheme": "http", "method": "POST", "path": "/api/ubuntu/quit",
+                 "headers": [(b"host", b"127.0.0.1:8765"), (b"sec-fetch-site", site.encode())],
+                 "query_string": b""}
+        await asyncio.wait_for(panel.app(scope, receive, send), 2)
+        return messages[0]["status"], json.loads(messages[1]["body"])
+
     async def quit_panel():
         asked = []
         monkeypatch.setattr(panel, "_ubuntu_quit", lambda: asked.append(True))
-        assert await panel.api_ubuntu_quit() == {"closing": True}
+        assert (await post("cross-site"))[0] == 403
+        assert (await post())[0] == 409
+        busy.clear()
+        (package / ubuntu.MARKER).unlink()
+        assert await post() == (200, {"closing": True})
         await asyncio.sleep(0.3)
         assert asked == [True]
     asyncio.run(quit_panel())
     assert panel._UPDATE_RESTARTING
+    monkeypatch.setattr(panel, "_ubuntu_quit", None)
+    assert asyncio.run(post())[0] == 404
+
+
+def test_first_sign_in_instructions_name_the_accounts_list_button(package):
+    markup = panel.index()
+    assert "'Open one below and press '" not in markup
+    assert "Press Sign in beside a provider below." in markup
+    assert "Next, press Sign in beside " in markup
+    assert "label: 'Sign in', run: 'login'" in markup
+
+
+def test_chrome_ready_banner_uses_the_button_that_opened_the_dialog(package):
+    markup = panel.index()
+    assert "'Google Chrome is ready. Press ' + dialog.dataset.signinButton + ' to continue.'" in markup
+    assert "dialog.dataset.signinButton = button" in markup
+    assert "checkUbuntuChrome(() => startRun(r, action, {...opts, chromeChecked: true}), opts.signinButton)" in markup
+    assert "opts.signinButton = el.textContent.trim()" in markup
+    assert markup.count("signinButton: el.textContent.trim()") == 2
+
+
+def test_quitting_disables_the_terms_buttons_when_the_panel_confirms(package):
+    markup = panel.index()
+    quit_panel = markup.split("async function ubuntuQuit()", 1)[1].split("function startRun(", 1)[0]
+    assert quit_panel.index("await postJSON('/api/ubuntu/quit', {})") < quit_panel.index(
+        "terms.querySelectorAll('button').forEach(button => { button.disabled = true; })") < quit_panel.index(
+        "PaperPull has quit. You can close this tab.")
+
+
+def test_install_guide_explains_quitting_before_removal_and_unlocking_the_keyring():
+    guide = (REPO / "docs/install-ubuntu.md").read_text()
+    removal, troubleshooting = guide.split("## If something goes wrong", 1)
+    assert "Quit PaperPull first, from its panel." in removal.split("## Upgrade or remove PaperPull", 1)[1]
+    assert "Ubuntu is protecting your saved sign-ins." in " ".join(troubleshooting.split())
+    assert "Enter your Ubuntu login password to unlock it." in troubleshooting
 
 
 def test_ubuntu_host_reserves_a_different_loopback_port_when_occupied(monkeypatch):
