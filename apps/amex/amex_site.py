@@ -504,22 +504,29 @@ def goto_documents(page) -> bool:
                     pressing.click(page, cb, css=_SWITCHER_COMBOBOX_SEL,
                                    what="the card switcher",
                                    words=_words(), step="open the card switcher")
-                    opt = _wait_to_show(page, _SWITCHER_OPTION_SEL)
-                    if opt is not None:
-                        tid = opt.get_attribute("data-testid") or opt.get_attribute("data-test-id") or ""
-                        opt_css = _by_test_id("=", tid) if tid else _SWITCHER_OPTION_SEL
-                        pressing.click(page, opt, css=opt_css,
-                                       what="the card option",
-                                       words=_words(), step="select card on overview")
-                        if not _arrived(page, "/dashboard", LINK_WAIT_MS):
-                            log.info("selected card on overview and dashboard did not come")
-                            raise pressing.no_answer(
-                                "open the dashboard", "the dashboard did not open",
-                                "The card was selected on the overview page and the dashboard did not open.")
-                    else:
+                    if _wait_to_show(page, _SWITCHER_OPTION_SEL) is None:
                         raise pressing.no_answer(
                             "open the card switcher", "the card options did not show",
                             "The card switcher on the overview page was opened and its options did not show.")
+                    for i, opt in enumerate(_shown_options(page)):
+                        card = _option_card(opt, i)
+                        if card["digits"]:
+                            break
+                    else:
+                        _close_switcher(page, cb)
+                        raise pressing.no_answer(
+                            "open the dashboard", "no numbered card showed",
+                            "The card switcher on the overview page showed no numbered card.")
+                    tid = card["tid"]
+                    opt_css = _by_test_id("=", tid) if tid else _SWITCHER_OPTION_SEL
+                    pressing.click(page, opt, css=opt_css,
+                                   what="the card option",
+                                   words=_words(), step="select card on overview")
+                    if not _arrived(page, "/dashboard", LINK_WAIT_MS):
+                        log.info("selected card on overview and dashboard did not come")
+                        raise pressing.no_answer(
+                            "open the dashboard", "the dashboard did not open",
+                            "The card was selected on the overview page and the dashboard did not open.")
             pressed = ""
             if "/activity" not in (page.url or ""):
                 link, want = _english_link(page), "/activity"
@@ -764,9 +771,7 @@ def _option_card(opt, index: int) -> dict:
     return {"index": index, "tid": tid, "label": label, "digits": digits, "name": name}
 
 
-# Keep this for the page after its switcher closes. A Resume from an older
-# list may first read the options while taking a document, then stay on the
-# same card for the next document without opening the switcher again.
+# Keep this for PDF validation after the switcher closes.
 _NUMBERLESS_SWITCHERS: dict = {}
 
 
@@ -819,13 +824,14 @@ def list_cards(page) -> List[dict]:
     cards = [card for card, shows in read if shows]
     # A hidden numbered option that names another card may be in a collapsed
     # group. It goes first, so the run stops before reading any card if it
-    # cannot be chosen. Keep an unreadable option for Discover to report.
-    known = {c["label"] for c in cards if c["digits"]}
+    # cannot be chosen. A hidden copy shares both the option id and label.
+    known = {(c["tid"], c["label"]) for c in cards if c["tid"]}
     others = []
     for card, shows in read:
-        label = card["label"] if card["digits"] else ""
-        if not shows and label not in known:
-            known.add(label)
+        key = card["tid"], card["label"]
+        if not shows and key not in known:
+            if card["tid"]:
+                known.add(key)
             others.append(card)
     cards = others + cards
     _close_switcher(page, cb)
@@ -1300,15 +1306,19 @@ def names_card(text: str, account: str, require_number_label: bool = False) -> b
     """Whether a PDF's text names the card of `account`, by the digits it
     ends in. A statement prints them after "Account Ending" on its first
     page, and a year-end summary beside its sections, as 127 statements and a
-    summary of one account did. More digits may come before them, as the
-    number on the card has, and none may come after."""
+    summary of one account did. When the label is required, use the whole
+    last digit group of the number it introduces."""
     digits = card_digits(account)
+    if not digits:
+        return False
     # A list from an account without a number can come late. Its PDF may
     # contain the same digits as a reference somewhere else on the page.
-    prefix = (r"\b(?:account ending|card number|list of card)\s*:?\s*[\dx*• \t-]*"
-              if require_number_label else "")
-    return bool(digits) and re.search(prefix + re.escape(digits) + r"(?!\d)",
-                                     text or "", re.I) is not None
+    if require_number_label:
+        endings = re.findall(r"\b(?:account ending|card number|list of card)\s*:?\s*"
+                             r"(?:[\dx*•]+[ \t]*-[ \t]*|[x*•]+[ \t]+)*[x*•]*(\d+)",
+                             text or "", re.I)
+        return digits in endings
+    return re.search(re.escape(digits) + r"(?!\d)", text or "") is not None
 
 
 def ensure_card(page, account: str) -> bool:
@@ -1318,13 +1328,12 @@ def ensure_card(page, account: str) -> bool:
     digits = card_digits(account)
     if not digits:
         return False
-    current_digits = _current_card_digits(page)
-    if current_digits and current_digits == digits:
-        return True
-    cards = list_cards(page) or []
-    for c in cards:
+    # Resume can start on a card whose ending is shared with another. The
+    # switcher must establish that the ending is unique before using it.
+    close_file_type_dialog(page, quiet=True)
+    for c in list_cards(page) or []:
         if c.get("digits") == digits:
-            return select_card(page, c)
+            return _current_card_digits(page) == digits or select_card(page, c)
     log.info("card %s was not found in the switcher", account)
     print(f"Card {account} was not found in the switcher.")
     return False

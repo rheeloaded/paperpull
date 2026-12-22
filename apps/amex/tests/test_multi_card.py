@@ -734,6 +734,8 @@ def test_ensure_card_digits_extraction(monkeypatch):
     rather than mixing in product numbers like 2% (#134)."""
     fake_page = SimpleNamespace()
     monkeypatch.setattr(site, "_current_card_digits", lambda p: "12345")
+    monkeypatch.setattr(site, "close_file_type_dialog", lambda p, quiet=False: None)
+    monkeypatch.setattr(site, "list_cards", lambda p: [{"digits": "12345"}])
     assert site.ensure_card(fake_page, "Blue Cash 2% Everyday (12345)") is True
 
 

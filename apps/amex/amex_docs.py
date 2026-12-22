@@ -471,7 +471,7 @@ class App:
             cards = []
         self._card_count = len(cards)
         total_controls = 0
-        if len(cards) > 1 or (cards and filed):
+        if len(cards) > 1 or (cards and (filed or not cards[0]["digits"])):
             # A run that stopped at a switch, scoped or not, can leave the
             # switcher ahead of the list on show, and no note says so for
             # certain. So no card is read on the switcher's word, and each is
@@ -515,8 +515,8 @@ class App:
                 for r in docs:
                     n_new += self._record_rawdoc(r, page.url)
         else:
-            # When there is only one card (or no switcher), keep account empty ("")
-            # so a one-card archive keeps its keys, file names and summaries as they are.
+            # With a single card that has a number, or no switcher, keep account empty
+            # so a one-card archive keeps its keys, file names and summaries.
             docs = site.collect_download_docs(page, account="")
             if not docs and not site.has_no_statements(page):
                 log.info("no statements found and page did not say so")
