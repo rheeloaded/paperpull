@@ -4,7 +4,7 @@
 'use strict';
 // PaperPull Server, where the panel is in a browser on another computer.
 const SERVER = __SERVER__;
-const UBUNTU = __UBUNTU__;
+const UBUNTU = '__UBUNTU__' === 'true';
 // Whether the terms of use are still to be accepted, and which version
 // (gui/app.py). Read as text, so a page served with the placeholders left
 // as they are does not ask.
@@ -3538,7 +3538,7 @@ const DO = {
           "in that browser for this account's sign-in page, or close it and try again."
         : 'The sign-in window opened.') + warn;
     };
-    if (startRun(PM_ROW, 'login', {stay: true, watch: false, onDone: said, signinButton: el.textContent.trim()})) {
+    if (startRun(PM_ROW, 'login', {stay: true, watch: false, onDone: said, signinButton: (el || $('pm-signin')).textContent.trim()})) {
       $('pm-signsay').textContent = 'Opening the sign-in window. Wait here until it is open.';
     }
   },
@@ -3550,7 +3550,7 @@ const DO = {
         'your documents, then make the report.' : [o.title || 'The sign-in window did not open', o.say].filter(Boolean).join('. ');
       $('sp-log').hidden = Boolean(o.opened);
     };
-    if (startRun(DLG_ROW, 'login', {stay: true, sink: 'sp-log', watch: false, onDone: said, signinButton: el.textContent.trim()})) {
+    if (startRun(DLG_ROW, 'login', {stay: true, sink: 'sp-log', watch: false, onDone: said, signinButton: (el || $('sp-signrow')).textContent.trim()})) {
       $('sp-signsay').textContent = 'Opening the sign-in window. Wait here until it is open.';
     }
   },

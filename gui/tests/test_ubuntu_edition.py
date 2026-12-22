@@ -83,7 +83,7 @@ def test_ubuntu_panel_requires_chrome_and_can_recheck_without_downloading(packag
     dialog = markup.split('<dialog id="dlg-ubuntu-chrome"', 1)[1].split("</dialog>", 1)[0]
     for label in ("Google Chrome is needed", "Open Google's Chrome download page", "Check again", "Cancel"):
         assert f">{label}<" in dialog
-    assert "const UBUNTU = true;" in markup
+    assert "const UBUNTU = 'true' === 'true';" in markup
     monkeypatch.setattr(ubuntu, "chrome", lambda: "/usr/bin/google-chrome-stable")
     assert panel.api_ubuntu_chrome()["installed"] is True
 
@@ -394,7 +394,8 @@ def test_chrome_ready_banner_uses_the_button_that_opened_the_dialog(package):
     assert "dialog.dataset.signinButton = button" in markup
     assert "checkUbuntuChrome(() => startRun(r, action, {...opts, chromeChecked: true}), opts.signinButton)" in markup
     assert "opts.signinButton = el.textContent.trim()" in markup
-    assert markup.count("signinButton: el.textContent.trim()") == 2
+    assert "signinButton: (el || $('pm-signin')).textContent.trim()" in markup
+    assert "signinButton: (el || $('sp-signrow')).textContent.trim()" in markup
 
 
 def test_quitting_disables_the_terms_buttons_when_the_panel_confirms(package):
