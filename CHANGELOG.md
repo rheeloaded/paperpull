@@ -9,6 +9,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- **Rocket Mortgage, a first shell for a tester (#387, thanks @ValoraProperties).**
+  Add it from the panel, sign in with Open sign-in window, then press Record
+  steps (More, then Get help) and make one trip to a document. The shell
+  opens Rocket Mortgage's site, presses nothing and lists or downloads
+  nothing yet.
+
 ### Fixed
 
 - **PayPal no longer skips the later of two reports with the same dates
@@ -18,6 +26,36 @@ All notable changes to PaperPull are recorded here. Versioning follows
   before downloading and asks you to save each of them manually from PayPal's
   statements page, keeping any copy you already saved. Copies made after the
   period ended are still saved once, as before.
+- **Stop recording can be pressed again when the panel cannot confirm it was
+  passed on (#382).** The button used to stay on Stopping for good if the
+  stop was refused, could not be written, or got no answer. It now comes back
+  after an answer that is not a confirmation, or after ten seconds, and says
+  the recording may still be running.
+- Cross-drive moves to Manual Review preserve file metadata on macOS and
+  publish complete files on shares that only support plain rename. PayPal
+  leaves a replacement statement alone and records the original review copy
+  when one was saved (#362).
+- On shares that refuse new folders, only complete copies appear under their
+  Manual Review names. PayPal keeps the original if the share cannot publish
+  the copy safely. Moves across drives also stop before copying a file that
+  PaperPull can tell it cannot remove (#362).
+- If another file takes a name in Manual Review, PaperPull keeps it and puts
+  the incoming document under the next free name (#362).
+- **Scalable Capital keeps both failure reasons in one file when three
+  consecutive document refusals stop a run (#170).**
+- Declining or leaving the Run All prompt unanswered keeps the previous run's
+  summary and list of saved files.
+- **More apps keep exception text out of their logs (#308).** They show the
+  kind of error without including a path, address or page text from it.
+- Downloads and Rename reserve deleted files' names for their documents,
+  including companion files and copies in Manual Review. New index rows keep
+  their data after a header edit in Excel. On case-insensitive drives,
+  Rename can change capitalization even when files trade names.
+- NetBenefits restores a deleted combined statement under its recorded name
+  when you use Download again from another plan it covers.
+- Rocket Mortgage Record steps requires a sign-out control and accepts
+  document pages with a sign-in address in a query parameter. Diagnose
+  leaves response bodies unread.
 
 - **PayPal keeps your statement records and files when it cannot check the
   reports list (#346, #307).** Downloads can continue when the list arrives

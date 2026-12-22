@@ -963,7 +963,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
@@ -1019,7 +1020,8 @@ class App:
             print("     run asks for the CSV alone.")
             return False
         pdf = Path(doc.pdf_path)
-        target = unique_path(pdf.parent, as_csv(pdf.name), self.config["max_path_length"])
+        target = unique_path(pdf.parent, as_csv(pdf.name), self.config["max_path_length"],
+                             owner=doc.key)
         write_bytes(target, data)
         doc.csv_path, doc.csv_ok = str(target), True
         # Listed with its PDF, so a Rename or a move takes both.
@@ -1039,7 +1041,8 @@ class App:
                             self.config["max_path_length"])
         if named.name != filename:
             self.stats["duplicate_filenames"] += 1
-        target = unique_path(named.parent, as_csv(named.name), self.config["max_path_length"])
+        target = unique_path(named.parent, as_csv(named.name), self.config["max_path_length"],
+                             owner=doc.key)
         data = site.statement_bytes(page, doc.year, None, "csv")
         why = site.csv_problem(data, doc.year, None) if data else "nothing came back"
         if why:
@@ -1155,7 +1158,6 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             scope = ", ".join(self.config.get("document_types", []))
             print(f"This downloads ALL available Strike documents ({scope}).")
@@ -1163,6 +1165,7 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
+        self.stats["mode"] = mode_name
         self.cmd_discover()
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")

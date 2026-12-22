@@ -93,6 +93,7 @@
     "renaultbank": {"gets": "Statements, tax documents, confirmations and message attachments", "group": "banks", "note": "Tested on one account so far"},
     "republicservices": {"gets": "Monthly trash and recycling invoices", "group": "bills", "tested": false, "note": "Not run on an account yet. Reads the invoices the open page shows"},
     "robinhood": {"gets": "Statements for individual, retirement and crypto accounts and tax forms", "group": "investing"},
+    "rocketmortgage": {"gets": "No downloads yet", "group": "loans", "tested": false, "shell": true, "note": "Not built yet, it opens the site for you to sign in and nothing more"},
     "samsclub": {"gets": "Receipts", "group": "shopping", "tested": false, "shell": true, "note": "Not built yet, it opens the site for you to sign in and nothing more"},
     "santander": {"gets": "Card statements and other account documents", "group": "banks", "tested": false, "note": "Open Postbox, Alle Dokumente. A download may mark an unread document read"},
     "santanderus": {"gets": "Mortgage, checking and savings statements, tax forms", "group": "banks"},

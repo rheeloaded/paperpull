@@ -513,7 +513,7 @@ def goto_orders(page, page_no: int = 1, fresh: bool = False) -> bool:
             else:
                 page.reload(wait_until="domcontentloaded", timeout=60000)
         except Exception as e:
-            log.warning("Could not open Orders & Purchases: %s", e)
+            log.warning("Could not open Orders & Purchases: %s", type(e).__name__)
         try:
             page.wait_for_selector(FALLBACK["tab"], timeout=ORDERS_WAIT_MS)
             settle(page)
@@ -624,7 +624,7 @@ def open_tab(page, name: str) -> bool:
             return True
         tab.click(timeout=15000)
     except Exception as e:
-        log.warning("Could not open the %s tab: %s", name, e)
+        log.warning("Could not open the tab: %s", type(e).__name__)
         _note("result", "could not open the tab", error=e)
         return False
     settle(page)
@@ -656,7 +656,7 @@ def range_options(page) -> List[str]:
         return [o.strip() for o in
                 sel.locator("option:not([disabled])").all_inner_texts()[:60] if o.strip()]
     except Exception as e:
-        log.warning("Could not read the date range options: %s", e)
+        log.warning("Could not read the date range options: %s", type(e).__name__)
         return []
 
 
@@ -693,7 +693,7 @@ def select_range(page, option: str) -> bool:
             return False
         sel.select_option(label=option, timeout=RANGE_CHOICE_MS)
     except Exception as e:
-        log.warning("Could not choose the range %r: %s", option, e)
+        log.warning("Could not choose the range: %s", type(e).__name__)
         _note("result", "could not choose the range", error=e)
         return False
     settle(page)
@@ -820,7 +820,7 @@ def read_rows(page, wait_ms: int = 20000) -> List[dict]:
         rows = page.evaluate(_READ_ROWS_JS,
                              [RECEIPT_CONTROL_TEXT, FALLBACK["order_link"]]) or []
     except Exception as e:
-        log.warning("Could not read the rows on this tab: %s", e)
+        log.warning("Could not read the rows on this tab: %s", type(e).__name__)
         return []
     rows = [r for r in rows if isinstance(r, dict)]
     _note("op", "read_rows", "read the rows", rows=len(rows))
@@ -1014,7 +1014,7 @@ def visible_receipt(page) -> Optional[dict]:
     try:
         got = page.evaluate(_FIND_RECEIPT_JS, FALLBACK["receipt_area"])
     except Exception as e:
-        log.debug("Could not look for the receipt: %s", e)
+        log.debug("Could not look for the receipt: %s", type(e).__name__)
         return None
     return got if isinstance(got, dict) else None
 
@@ -1206,7 +1206,7 @@ def print_view_url(page, wait_ms: int = 0) -> str:
             return ""
         href = link.get_attribute("href") or ""
     except Exception as e:
-        log.warning("Could not read the Print Invoice link: %s", e)
+        log.warning("Could not read the Print Invoice link: %s", type(e).__name__)
         return ""
     if href.startswith("/"):
         href = BASE + href
@@ -1763,7 +1763,7 @@ def isolate_receipt(page) -> bool:
         ok = bool(page.evaluate(_ISOLATE_RECEIPT_JS,
                                 [FALLBACK["receipt_area"], PRINT_CONTROL_TEXT]))
     except Exception as e:
-        log.warning("Receipt isolation failed: %s", e)
+        log.warning("Receipt isolation failed: %s", type(e).__name__)
         return False
     if ok:
         page.wait_for_timeout(300)

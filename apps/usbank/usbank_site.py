@@ -341,7 +341,7 @@ def click_documents_nav(page) -> bool:
                     except Exception:
                         pass
         except Exception as e:
-            log.info("documents nav (%s) failed: %s", role, e)
+            log.info("documents navigation failed: %s", type(e).__name__)
     return False
 
 
@@ -369,7 +369,7 @@ def goto_documents(page) -> bool:
                 log.info("documents area reached at %s", page.url)
                 return True
         except Exception as e:
-            log.info("documents URL %s failed: %s", url, e)
+            log.info("navigation to documents failed: %s", type(e).__name__)
     return on_documents_page(page)
 
 
@@ -524,7 +524,7 @@ def collect_documents(page, or_raise: bool = False) -> List[RawDoc]:
     except Exception as e:
         if or_raise:
             raise RowUnread("the page's rows would not answer") from e
-        log.info("row scrape failed: %s", e)
+        log.info("row scrape failed: %s", type(e).__name__)
         rows = []
     for i, r in enumerate(rows):
         title = _html.unescape(r.get("title", "")).strip() or "Statement"
@@ -686,7 +686,7 @@ def _select_option(page, sel, label: str) -> bool:
         dismiss_timeout(page)
         return True
     except Exception as e:
-        log.info("could not select %r: %s", label, str(e).split("\n")[0])
+        log.info("could not select the option: %s", type(e).__name__)
         return False
 
 
@@ -980,7 +980,7 @@ def _reopen(page) -> bool:
             dismiss_timeout(page)
             _wait_for_list(page)
     except Exception as e:
-        log.info("could not open the statements page again: %s", str(e).split("\n")[0])
+        log.info("could not open the statements page again: %s", type(e).__name__)
     return _choice_unsure(page) is False
 
 
@@ -1150,7 +1150,7 @@ def account_options(page) -> Read:
     try:
         labels = _picker_labels(page, btn.first)
     except Exception as e:
-        log.info("account options failed: %s", e)
+        log.info("account options failed: %s", type(e).__name__)
         try:
             page.keyboard.press("Escape")
         except Exception:
@@ -1223,7 +1223,7 @@ def select_account(page, label: str) -> bool:
         _note_choice(page, False)
         return True
     except Exception as e:
-        log.info("could not select account %r: %s", label[:40], e)
+        log.info("could not select the account: %s", type(e).__name__)
         if _choice_unsure(page) is True:
             return _not_taken(page, label, "the choice stopped on the way")
         return False
@@ -1264,7 +1264,7 @@ def _select_plain_account(page, sel, label: str) -> bool:
     try:
         sel.select_option(timeout=8000, **by)
     except Exception as e:
-        log.info("could not select account %r: %s", label[:40], str(e).split("\n")[0])
+        log.info("could not select the account: %s", type(e).__name__)
         return _not_taken(page, label, "the picker would not take the choice")
     if not _wait_for_redraw(page, before):
         return _not_taken(page, label, "the statement list did not draw again")
@@ -1337,7 +1337,7 @@ def period_options(page) -> Read:
     try:
         labels = _picker_labels(page, btn, wanted=_YEAR_OPTION_RE.fullmatch)
     except Exception as e:
-        log.info("period options failed: %s", e)
+        log.info("period options failed: %s", type(e).__name__)
         try:
             page.keyboard.press("Escape")
         except Exception:
@@ -1387,7 +1387,7 @@ def select_period(page, year: str, offered: bool = False) -> bool:
                      current_period(page), year)
         return True
     except Exception as e:
-        log.info("could not select year %s: %s", year, e)
+        log.info("could not select the year: %s", type(e).__name__)
         try:
             page.keyboard.press("Escape")
         except Exception:
@@ -1526,7 +1526,7 @@ def read_rows(page, account: str = "") -> Read:
     try:
         rows = list(_statement_rows(page, seen))
     except RowUnread as e:
-        log.info("the statement list could not be read whole, %s", e)
+        log.info("the statement list could not be read whole, %s", type(e).__name__)
         raise
     for row, heading in rows:
         _button, aria = _row_download_button(row)
@@ -2020,7 +2020,7 @@ def row_search(page, date: str, account: str = "") -> Search:
                 found.append((button, aria))
     except RowUnread as e:
         _counted(counts, seen)
-        log.info("pressed nothing for %s, %s", date, e)
+        log.info("pressed nothing for the statement: %s", type(e).__name__)
         return Search(reason="the statement list would not answer", counts=counts)
     _counted(counts, seen)
     if not counts["sections"]:
@@ -2063,8 +2063,7 @@ def _press_and_capture(page, ctx, link, label: str, date: str, out_path: Path) -
                 log.info("captured via download event (%s)", label[:60])
                 return True
         except Exception as e:
-            log.info("no download event for %s (%s); trying the View window",
-                     date, str(e).splitlines()[0][:60])
+            log.info("no download event (%s); trying the View window", type(e).__name__)
 
 
         new_page = None
@@ -2094,7 +2093,7 @@ def _press_and_capture(page, ctx, link, label: str, date: str, out_path: Path) -
                 if ok:
                     log.info("captured via new window (%s)", url[:70])
         except Exception as e:
-            log.info("window capture failed for %s: %s", date, e)
+            log.info("window capture failed: %s", type(e).__name__)
         return ok
     finally:
         # However the press ended. A window the look above never took, one
@@ -2178,7 +2177,7 @@ def probe_statements_api(page) -> dict:
         else:
             rows.extend(read_rows(page))
     except Exception as e:
-        log.info("probe_statements_api: %s", e)
+        log.info("probe_statements_api: %s", type(e).__name__)
     finally:
         try:
             page.remove_listener("response", on_resp)
@@ -2251,7 +2250,7 @@ def probe_api(page, seconds: int = 25) -> List[dict]:
             select_period(page, p)
         page.wait_for_timeout(int(seconds * 100))
     except Exception as e:
-        log.info("probe_api: %s", e)
+        log.info("probe_api: %s", type(e).__name__)
     finally:
         try:
             page.remove_listener("response", on_resp)

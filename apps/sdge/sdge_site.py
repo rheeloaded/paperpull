@@ -953,7 +953,7 @@ def goto_documents(page) -> bool:
         _open(page)
         return True
     except (SessionExpired, ListStopped) as e:
-        log.info("Billing History did not open: %s", e)
+        log.info("Billing History did not open: %s", type(e).__name__)
         return False
 
 
@@ -964,7 +964,7 @@ def bill_list_opens(page) -> bool:
         collect_download_docs(page)
         return True
     except (SessionExpired, ListStopped) as e:
-        log.info("Billing History could not be read: %s", e)
+        log.info("Billing History could not be read: %s", type(e).__name__)
         return False
 
 
@@ -1077,7 +1077,7 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
         _open(page)
         found = [d for d in _bills(page) if d.document_id == inv and d.date_text == (iso_date or "")]
     except ListStopped as stop:
-        log.info("the bill list stopped while looking for the bill dated %s: %s", iso_date, stop)
+        log.info("the bill list stopped while looking for the bill: %s", type(stop).__name__)
         raise
     if len(found) != 1:
         log.info("%d rows match the recorded invoice id and date %s, none taken", len(found), iso_date)
