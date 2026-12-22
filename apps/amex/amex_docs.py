@@ -192,7 +192,8 @@ class App:
             "discovered": 0, "statements": 0, "tax_documents": 0,
             "insurance_documents": 0,
             "other": 0, "skipped_completed": 0, "skipped_out_of_scope": 0,
-            "manual_review": 0, "failed": 0, "duplicate_filenames": 0,
+            "skipped_without_number": 0, "manual_review": 0,
+            "failed": 0, "duplicate_filenames": 0,
             "validation_failures": 0, "dates": [], "new_files": [],
         }
 
@@ -477,6 +478,13 @@ class App:
             # reached through a real switch and its waits, the one on show last.
             cards = site.card_on_show_last(page, cards)
             for card in cards:
+                if not card["digits"]:
+                    # The PDF must name its card by number before it can be filed.
+                    log.info("a card without a number was passed over")
+                    self._cards_left.append("a card without a number")
+                    self.stats["skipped_without_number"] += 1
+                    self.stats["manual_review"] += 1
+                    continue
                 switched = site.select_card(page, card)
                 if card.get("turned_off"):
                     self._leave_card(card["label"])
@@ -518,7 +526,8 @@ class App:
             for r in docs:
                 n_new += self._record_rawdoc(r, page.url)
 
-        if total_controls == 0 and not site.has_no_statements(page):
+        if total_controls == 0 and not self.stats.get("skipped_without_number") \
+                and not site.has_no_statements(page):
             log.info("no download buttons were ever seen")
             print("\n!! No statement download controls were found. Discovery was not completed.")
             raise SystemExit(0)
@@ -761,13 +770,13 @@ class App:
                 accounts = {d.get("account") for d in self.discovery.data.values() if d.get("account")}
                 card_count = len(accounts) if accounts else 1
                 self._card_count = card_count
-            if card_count > 1:
-                log.info("record has no account but multiple cards are in switcher")
+            if card_count > 1 or self.stats.get("skipped_without_number"):
+                log.info("an unassigned record was left for review")
                 self._record(doc, State.NEEDS_MANUAL_REVIEW,
-                             notes="Record has no account and multiple cards exist in switcher")
+                             notes="Record has no account and multiple cards may exist in the switcher")
                 self._write_row(doc, "Needs Account", "Needs Manual Review")
                 self.stats["manual_review"] += 1
-                print("  Record has no card account on a multi-card account - marked for manual review.")
+                print("  Record has no card account in an archive filed by card - marked for manual review.")
                 return
         else:
             if not site.ensure_card(page, doc.account):
@@ -1244,6 +1253,7 @@ class App:
             f"Other documents:           {s['other']}",
             f"Skipped (already done):    {s['skipped_completed']}",
             f"Skipped (out of scope):    {s['skipped_out_of_scope']}",
+            f"Cards skipped without a number: {s.get('skipped_without_number', 0)}",
             f"Needs manual review:       {s['manual_review']}",
             f"Failed:                    {s['failed']}",
             f"Duplicate filenames (#'d): {s['duplicate_filenames']}",

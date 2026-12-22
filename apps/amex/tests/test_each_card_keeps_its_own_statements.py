@@ -28,6 +28,7 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import pytest
@@ -680,6 +681,79 @@ def test_a_turned_off_card_costs_nothing_but_itself(attached, serve, tmp_path, c
     assert panel_reads(out)["list_not_read"] == 1
 
 
+@pytest.mark.parametrize("numbered,missing", [([A, B], 1), ([A, B], 2), ([], 2)],
+                         ids=["one-line-of-credit", "same-name", "only-same-name"])
+def test_a_card_without_a_number_costs_nothing_but_itself(tmp_path, capsys, caplog,
+                                                       monkeypatch, numbered, missing):
+    credit = dict(A, name="Line of Credit", digits="")
+    entries = numbered + [credit] * missing
+    cards = [dict(index=i, tid=f"option-{i}", name=c["name"], digits=c["digits"],
+                  label=f"{c['name']} ({c['digits']})" if c["digits"] else c["name"])
+             for i, c in enumerate(entries)]
+    options = SimpleNamespace(count=lambda: len(cards), nth=lambda i: i)
+    page = SimpleNamespace(url="https://global.americanexpress.com/activity/statements",
+                           locator=lambda css: options)
+    switcher = SimpleNamespace(get_attribute=lambda name: "true")
+    monkeypatch.setattr(site, "_wait_to_show", lambda page, css: switcher)
+    monkeypatch.setattr(site, "_close_switcher", lambda page, cb: None)
+    monkeypatch.setattr(site, "_option_card", lambda option, i: cards[option])
+    monkeypatch.setattr(site, "_shows", lambda option: True)
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "close_file_type_dialog", lambda page, quiet=False: None)
+    monkeypatch.setattr(site, "kept_on_show", lambda page: set())
+    monkeypatch.setattr(site, "has_no_statements", lambda page: False)
+    monkeypatch.setattr(app_mod.App, "page", lambda self: page)
+    monkeypatch.setattr(app_mod.App, "_on_its_site", lambda self: page)
+    monkeypatch.setattr(app_mod.App, "check_session", lambda self, page: None)
+
+    selected = credit
+
+    def select(page, card):
+        nonlocal selected
+        assert card["digits"], "a card without a number was chosen"
+        selected = entries[card["index"]]
+        return True
+
+    def collect(page, account=""):
+        date = selected["dates"][0]
+        return [site.RawDoc(title=f"Monthly Statement - {date}", date_text=date,
+                            kind="statement", account=account)]
+
+    def download(page, category, date, path):
+        assert selected["digits"] and date in selected["dates"]
+        path.write_bytes(testkit.text_pdf([f"LIST OF CARD {selected['digits']}"]))
+        return True
+
+    monkeypatch.setattr(site, "select_card", select)
+    monkeypatch.setattr(site, "_current_card_digits", lambda page: selected["digits"])
+    monkeypatch.setattr(site, "collect_download_docs", collect)
+    monkeypatch.setattr(site, "download_document", download)
+
+    cfg = config(tmp_path, "")
+    expected = {(f"{c['name']} ({c['digits']})", c["dates"][0]) for c in numbered}
+    with caplog.at_level("INFO", logger="amex_docs"):
+        for flags in [("--discover",), ("--all", "--yes")]:
+            caplog.clear()
+            _, out = run_all(cfg, capsys, *flags)
+            listed = records(tmp_path, "discovery.json")
+            assert {(r["account"], r["date"]) for r in listed.values()} == expected
+            assert len(listed) == len(numbered)
+            assert out.count("!! Not read: a card without a number.") >= missing
+            assert "Line of Credit" not in out and "Line of Credit" not in caplog.text
+            assert caplog.messages.count("a card without a number was passed over") == missing
+            result = panel_reads(out)
+            assert (result["stopped"], result["manual_review"]) == (0, missing)
+            assert noted_whole(tmp_path) is False
+
+    kept = saved(tmp_path)
+    assert kept.keys() == listed.keys()
+    for rec in kept.values():
+        assert rec["state"] == State.COMPLETED.value
+        assert rec["card"] == digits_of(rec["account"]) and rec["account"] in rec["name"]
+    assert f"Cards skipped without a number: {missing}" in (
+        tmp_path / "out" / "run-summary.txt").read_text(encoding="utf-8")
+
+
 def test_a_pilot_does_not_call_a_list_with_a_card_left_out_clean(attached, serve, tmp_path, capsys,
                                                                  monkeypatch):
     monkeypatch.setattr(pressing, "PRESS_MS", 1000)
@@ -976,16 +1050,21 @@ def test_a_hidden_option_naming_another_card_stops_and_nothing_is_called_whole(
     assert not [p for p in amex.pressed if p.startswith("option/")], amex.pressed
 
 
-def test_a_hidden_option_whose_digits_cannot_be_read_counts_as_another_card(attached, serve, tmp_path,
-                                                                            capsys):
+def test_a_hidden_option_without_digits_leaves_the_numbered_card_read(attached, serve, tmp_path,
+                                                                      capsys):
     amex = serve(cards=[SOLO], hidden_options=[dict(name="Business Card", digits="")])
     their_tab(attached, amex)
     code, out = run_all(config(tmp_path, attached), capsys)
 
-    assert "at least one card has no account number" in folded(out)
-    assert panel_reads(out)["stopped"] == 1
+    assert "!! Not read: a card without a number." in out
+    assert "Business Card" not in out
+    result = panel_reads(out)
+    assert (result["stopped"], result["manual_review"], result["new_files"]) == (0, 1, 2)
     assert noted_whole(tmp_path) is False
-    assert saved(tmp_path) == {} and amex.downloads == []
+    assert set(amex.downloads) == {"77777/st-2030-11-07.pdf", "77777/ye-2030.pdf"}
+    for rec in saved(tmp_path).values():
+        assert rec["state"] == State.COMPLETED.value
+        assert rec["account"] == "Solo Card (77777)" and rec["card"] == "77777"
 
 
 def read_failure(tmp_path):

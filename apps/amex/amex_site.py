@@ -807,10 +807,9 @@ def list_cards(page) -> List[dict]:
     opts = page.locator(_SWITCHER_OPTION_SEL)
     read = [(_option_card(opts.nth(i), i), _shows(opts.nth(i))) for i in range(_safe_count(opts))]
     cards = [card for card, shows in read if shows]
-    # A hidden option goes only as the copy of an option that shows. One that
-    # names another card, or whose digits cannot be read, may be a card in a
-    # collapsed group. select_card cannot press it, so it goes first, and the
-    # run stops there with nothing read and the list not noted whole.
+    # A hidden numbered option that names another card may be in a collapsed
+    # group. It goes first, so the run stops before reading any card if it
+    # cannot be chosen. Keep an unreadable option for Discover to report.
     known = {c["digits"] for c in cards if c["digits"]}
     others = []
     for card, shows in read:
@@ -819,12 +818,8 @@ def list_cards(page) -> List[dict]:
             others.append(card)
     cards = others + cards
     _close_switcher(page, cb)
-    if len(cards) > 1 and any(not c["digits"] for c in cards):
-        raise pressing.Stop(
-            "read the card switcher", "a card has no account number",
-            ["More than one card was found in the switcher, but at least one card has no account number to identify it.",
-             pressing.AGAIN])
-    if len(set(c["label"] for c in cards)) < len(cards):
+    labels = [c["label"] for c in cards if c["digits"]]
+    if len(set(labels)) < len(labels):
         raise pressing.Stop(
             "read the card switcher", "two cards share a label",
             ["Two cards in the switcher share the same label, so their statements cannot be told apart.",
@@ -884,6 +879,10 @@ def _current_card_digits(page) -> str:
     num_el = container.locator(_SWITCHER_NUM_SEL)
     if num_el.count() and num_el.first.is_visible():
         return re.sub(r"\D", "", num_el.first.inner_text())
+    # A product name may contain digits of its own.
+    name_el = container.locator(_SWITCHER_NAME_SEL)
+    if name_el.count() and name_el.first.is_visible():
+        return ""
     txt = container.inner_text()
     m = re.findall(r"\b\d{4,5}\b", txt)
     if m:
