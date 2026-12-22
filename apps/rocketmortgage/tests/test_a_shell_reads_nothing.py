@@ -646,3 +646,23 @@ def test_record_never_reads_another_sites_frame():
 def test_a_hidden_code_field_is_asked_for_only_while_it_shows():
     parts = site._CODE_FIELDS.split(", ")
     assert parts and all(p.endswith(":visible") for p in parts)
+
+
+def test_record_never_starts_while_the_page_asks_where_to_send_a_code():
+    page = Page("https://www.rocket.com/a", sign_out=True,
+                text="How would you like to receive your code? Text Call")
+    assert site.recording_refusal(page) is not None
+
+
+def test_record_never_starts_beside_a_sign_in_frame_of_rockets_own():
+    page = _framed(Page("https://www.rocket.com/signin", text="Email address Continue"))
+    assert site.recording_refusal(page) is not None
+
+
+def test_record_never_reads_a_blank_frame_inside_another_sites_frame():
+    widget = Page("https://widget.example.com/chat", text="")
+    child = Page("about:srcdoc", text="Enter the code we sent you")
+    child.parent_frame = widget
+    page = _framed(child)
+    assert site.recording_refusal(page) is None
+    assert child.asked == []

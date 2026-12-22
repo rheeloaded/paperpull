@@ -230,6 +230,7 @@ _VERIFICATION_WORDS = re.compile(
     r"sms|text|email)\s+(pass)?code\b|\benter\s+(the|your|a)\s+([\w-]+\s+)?code\b|"
     r"\b(texted|sent|emailed|called)\s+(you\s+)?a\s+code\b|"
     r"\bcode\s+(we|was)\s+(just\s+)?sent\b|\bpasscode\b|"
+    r"\b(receive|get|send|deliver|text|call)\s+(you\s+|me\s+)?(your|the|a)\s+([\w-]+\s+)?code\b|"
     r"\bverify\s+(it'?s|it\s+is)\s+you\b", re.I)
 # A field for a code, as pages commonly mark one, and only while it shows.
 _CODE_FIELDS = ", ".join("input[%s]:visible" % a for a in (
@@ -255,6 +256,18 @@ def _verification_in_view(page) -> bool:
         return True
     for frame in frames:
         url = str(getattr(frame, "url", "") or "")
+        # A frame with no address of its own belongs to its parent's site.
+        owner, seen = frame, 0
+        while url.startswith(("about:", "data:")) and seen < 32:
+            owner = getattr(owner, "parent_frame", None)
+            if owner is None:
+                break
+            url, seen = str(getattr(owner, "url", "") or ""), seen + 1
+        # The page's own address is judged before this, with its own message.
+        top = frame is page or frame is getattr(page, "main_frame", None)
+        if (not top and url and not url.startswith(("about:", "data:"))
+                and is_safe_url(url) and looks_signed_out(url)):
+            return True
         if url and not url.startswith(("about:", "data:")) and not is_safe_url(url):
             if _CHECK_FRAME_WORDS.search(url):
                 return True
