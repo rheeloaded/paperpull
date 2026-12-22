@@ -1597,14 +1597,17 @@ def test_a_statement_taken_again_the_same_as_the_record_kept_before_is_kept(app,
 
 
 def test_a_record_whose_file_was_deleted_holds_nothing_against_the_file_now_under_its_name(app, monkeypatch):
-    """Files are deleted once imported elsewhere, and the next statement of
-    that name takes it. The record kept before still names it."""
+    """Files are deleted once imported elsewhere. The old record keeps its
+    name and the next statement of that name is told apart by account."""
     gone = _saved_before(app, RETIREMENT, "%s ETRADE Account Statement.pdf" % DAY)
     gone.unlink()
     app.listing(_raw(BROKERAGE, FIRST, "g1"), _raw(RETIREMENT, FIRST, "g2"))
     take, _failures = _taking(app, monkeypatch, {FIRST: testkit.text_pdf(_statement("Invented"))})
     rec = take(_doc_of(app, FIRST))
-    assert rec["downloaded_ok"] is True and rec["pdf_path"] == str(gone), rec
+    expected = gone.with_name(gone.stem + " 1111.pdf")
+    assert rec["downloaded_ok"] is True and rec["pdf_path"] == str(expected), rec
+    assert app.progress.data[_key(RETIREMENT, "1111")]["pdf_path"] == str(gone)
+    assert not gone.exists()
 
 
 def test_a_second_accounts_file_says_whose_it_is_when_the_pattern_leaves_the_account_out(app, monkeypatch):

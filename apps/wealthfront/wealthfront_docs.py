@@ -934,13 +934,14 @@ class App:
                 stem = f"{first.stem} ({n} of {total})"
                 max_len = self.config["max_path_length"]
                 if as_named:
-                    extra_path = unique_path(first.parent, stem + ext, max_len)
+                    extra_path = unique_path(first.parent, stem + ext, max_len, owner=doc.key)
                     written.append(extra_path)
                     receipt_pdf.save_download(download, extra_path)
                 else:
                     # Saved first where nothing opens it, and filed only once
                     # its bytes say what it is.
-                    held = unique_path(self.paths.manual_review, _held_name(stem, ext), max_len)
+                    held = unique_path(self.paths.manual_review, _held_name(stem, ext), max_len,
+                                       owner=doc.key)
                     written.append(held)
                     receipt_pdf.save_download(download, held)
                     # A ZIP goes in under a PDF's name too, since open_zip
@@ -961,7 +962,7 @@ class App:
                         written.clear()
                         self._record(doc, State.PDF_SAVED)
                         continue
-                    extra_path = unique_path(first.parent, stem + ".pdf", max_len)
+                    extra_path = unique_path(first.parent, stem + ".pdf", max_len, owner=doc.key)
                     written.append(extra_path)
                     shared_folder.move(held, extra_path)
                 if receipt_pdf.is_zip(extra_path) and (not as_named or ext not in (".zip", ".xlsx")):
