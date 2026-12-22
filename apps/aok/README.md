@@ -63,9 +63,11 @@ How it stops rather than guess:
   through the last page when the answer gives the page size and both totals
   and the first call names the page field. Every page must agree with those
   counts and match a second read in the same order. The two reads share
-  one minute for the page requests. A single answer must show that all
-  entries are there. When the app cannot read the whole list, it stops
-  before recording any entries.
+  one minute for the page requests. Before asking for an attachment, the
+  app checks its page again and stops if it changed, including when a
+  message has become unread. A single answer must show that all entries
+  are there. When the app cannot read the whole list, it stops before
+  recording any entries.
 - **Unread.** Opening a message at AOK may mark it read, so this version
   never opens one. A message is taken only when its list entry carries a
   read mark the app knows by name (`readAt` as a real, plausible date,
@@ -80,9 +82,10 @@ How it stops rather than guess:
 - **One list.** A Postfach that makes more than one list call, the inbox
   and the sent items say, stops the list as `several_lists`. A page that
   makes none stops as `list_not_heard`. A list call that started and has not answered after a short wait stops the list too, and the calls are counted again before anything is kept.
-- **A page that moved.** A tab that is not the Postfach, shows a dialog, or
-  does not end where it began when loaded again stops the run. While the list
-  is read, the tab's own page loads are held to plain GETs on `meine.aok.de`
+- **A page that moved.** A tab that is not the Postfach, shows a dialog
+  even inside an embedded frame, or does not end where it began when
+  loaded again stops the run. While the list is read, the tab's own page
+  loads are held to plain GETs on `meine.aok.de`
   or `api.aok.de`, with no redirect followed, and a form that would be sent
   again is never loaded again. Only the app's own requests are held to those
   two hosts. What AOK's own page does inside itself, its frames, background

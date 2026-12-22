@@ -132,6 +132,7 @@ class Page:
         # holds when counted after it.
         self.status, self.counts = status, counts
         self.listeners, self.asked = [], []
+        self.main_frame, self.frames = self, [self]
         self.session = Session()
         self.context = type("Context", (), {})()
         self.context.request = Request(served or {})
@@ -2246,6 +2247,59 @@ def test_run_all_stops_when_the_postfach_shifts_between_pages(tmp_path, monkeypa
     assert not list((tmp_path / "out").rglob("*.pdf"))
 
 
+@pytest.mark.parametrize("source", [0, 1])
+def test_run_all_stops_when_a_verified_page_becomes_unread(source, tmp_path, monkeypatch):
+    base = LIST_URL.replace("size=50", "page=0")
+    urls = [base[:-1] + str(n) for n in range(3)]
+    entries = _issue_303_entries(100, 3)
+    entries[source] = entry(1, attachments=[attachment(1)])
+    bodies = [_issue_303_page(n, [item], total=3, size=1)
+              for n, item in enumerate(entries)]
+    pdf_url = site.API_BASE + "/attachments/" + A[1]
+    served = {url: Resp(url, body) for url, body in zip(urls, bodies)}
+    served[pdf_url] = Resp(pdf_url, PDF, kind="application/pdf")
+    page = Page(answers=[Resp(urls[0], bodies[0])], served=served)
+    get = page.context.request.get
+
+    def mark_unread(url, **kwargs):
+        response = get(url, **kwargs)
+        # Another session marks the message unread as verification reaches the last page.
+        if len(page.context.request.gets) == 5:
+            changed = dict(bodies[source], content=[dict(entries[source], readAt=None)])
+            served[urls[source]] = Resp(urls[source], changed)
+        return response
+
+    monkeypatch.setattr(page.context.request, "get", mark_unread)
+    with pytest.raises(SystemExit):
+        _docs_app(tmp_path, monkeypatch, page, "--all", "--yes")
+    report, written = the_failure_file(tmp_path)
+    assert report["extra"]["list_changed"] is True
+    assert A[1] not in written and E[1] not in written
+    assert [url for url, _ in page.context.request.gets] == urls[1:] + urls + [urls[source]]
+    assert site.shown_read() is None
+    assert not list((tmp_path / "out").rglob("*.pdf"))
+
+
+def test_a_paged_attachment_is_downloaded_after_its_source_page_is_checked(tmp_path):
+    first_url = LIST_URL.replace("size=50", "page=0")
+    next_url = first_url[:-1] + "1"
+    first = _issue_303_page(0, _issue_303_entries(100, 1), pages=2, total=2, size=1)
+    next_ = _issue_303_page(1, [entry(1, attachments=[attachment(1)])], pages=2, total=2, size=1)
+    pdf_url = site.API_BASE + "/attachments/" + A[1]
+    page = Page(answers=[Resp(first_url, first)], served={
+        first_url: Resp(first_url, first), next_url: Resp(next_url, next_),
+        pdf_url: Resp(pdf_url, PDF, kind="application/pdf"),
+    })
+
+    row, = site.list_documents(page)
+    out = tmp_path / "attachment.pdf"
+    assert site.download_document(page, row["title"], row["date"], out, document_id=row["id"])
+    assert [url for url, _ in page.context.request.gets] == [
+        next_url, first_url, next_url, next_url, pdf_url,
+    ]
+    assert out.read_bytes() == PDF
+
+
 @pytest.mark.parametrize("query", ["scope=sent", "exampleMode=%69nbox", "sort=createdAt%5Bdesc%5D"])
 def test_a_numbered_list_with_an_unexplained_parameter_is_never_replayed(query):
     first_url = LIST_URL.replace("size=50", "page=0&" + query)
@@ -2299,6 +2353,26 @@ def test_a_dialog_that_opens_during_the_last_get_stops_the_list(opens_on, monkey
     monkeypatch.setattr(page.context.request, "get", opens_dialog)
     stops(page, "dialog_shown")
     assert [url for url, _ in page.context.request.gets] == [next_url, first_url, next_url][:opens_on]
+    assert site.shown_read() is None
+    assert page.asked == [("reload", "domcontentloaded")]
+
+
+def test_a_dialog_in_a_frame_that_opens_during_the_last_get_stops_the_list():
+    from types import SimpleNamespace
+
+    first_url = LIST_URL.replace("size=50", "page=0")
+    next_url = first_url[:-1] + "1"
+    first = _issue_303_page(0, _issue_303_entries(100, 10), pages=2, total=11)
+    later = _issue_303_page(1, [entry(1, attachments=[attachment(1)])], pages=2, total=11)
+    page = Page(answers=[Resp(first_url, first)],
+                served={first_url: Resp(first_url, first), next_url: Resp(next_url, later)})
+    frame = SimpleNamespace(evaluate=lambda js: len(page.context.request.gets) == 3,
+                            frame_element=lambda: SimpleNamespace(is_visible=lambda: True),
+                            parent_frame=page.main_frame)
+    page.frames.append(frame)
+
+    stops(page, "dialog_shown")
+    assert [url for url, _ in page.context.request.gets] == [next_url, first_url, next_url]
     assert site.shown_read() is None
     assert page.asked == [("reload", "domcontentloaded")]
 

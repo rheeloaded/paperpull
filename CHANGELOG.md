@@ -19,9 +19,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
-- AOK Run All checks numbered Postfach pages twice before downloading and
-  stops if the list changes, the query is unexplained, a dialog appears, or
-  paging takes too long (#303), thanks @OberstK
+- AOK Run All checks numbered Postfach pages twice and checks each
+  attachment's page again before downloading. It stops if the list changes,
+  a dialog appears even inside a frame, or paging cannot finish safely
+  (#303, thanks @OberstK).
 - **PayPal no longer skips the later of two reports with the same dates
   (#384).** A report made before its period ended can hold less than one made
   after, and both carry the same dates. When two ready reports share their
