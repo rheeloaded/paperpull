@@ -764,6 +764,16 @@ def _option_card(opt, index: int) -> dict:
     return {"index": index, "tid": tid, "label": label, "digits": digits, "name": name}
 
 
+# Keep this for the page after its switcher closes. A Resume from an older
+# list may first read the options while taking a document, then stay on the
+# same card for the next document without opening the switcher again.
+_NUMBERLESS_SWITCHERS: dict = {}
+
+
+def has_numberless_option(page) -> bool:
+    return id(page) in _NUMBERLESS_SWITCHERS
+
+
 def list_cards(page) -> List[dict]:
     """List every card/account available in the switcher.
 
@@ -810,11 +820,12 @@ def list_cards(page) -> List[dict]:
     # A hidden numbered option that names another card may be in a collapsed
     # group. It goes first, so the run stops before reading any card if it
     # cannot be chosen. Keep an unreadable option for Discover to report.
-    known = {c["digits"] for c in cards if c["digits"]}
+    known = {c["label"] for c in cards if c["digits"]}
     others = []
     for card, shows in read:
-        if not shows and card["digits"] not in known:
-            known.add(card["digits"])
+        label = card["label"] if card["digits"] else ""
+        if not shows and label not in known:
+            known.add(label)
             others.append(card)
     cards = others + cards
     _close_switcher(page, cb)
@@ -824,6 +835,14 @@ def list_cards(page) -> List[dict]:
             "read the card switcher", "two cards share a label",
             ["Two cards in the switcher share the same label, so their statements cannot be told apart.",
              pressing.AGAIN])
+    digits = [c["digits"] for c in cards if c["digits"]]
+    if len(set(digits)) < len(digits):
+        raise pressing.Stop(
+            "read the card switcher", "two cards share an account ending",
+            ["Two cards in the switcher share the same account ending, so their statements "
+             "cannot be told apart.", pressing.AGAIN])
+    if len(digits) < len(cards):
+        _NUMBERLESS_SWITCHERS[id(page)] = page
     return cards
 
 
@@ -879,16 +898,14 @@ def _current_card_digits(page) -> str:
     num_el = container.locator(_SWITCHER_NUM_SEL)
     if num_el.count() and num_el.first.is_visible():
         return re.sub(r"\D", "", num_el.first.inner_text())
-    # A product name may contain digits of its own.
+    # A masked number may sit outside the tagged name. With plain text, bare
+    # digits at the end of a product name do not identify a card.
+    txt = container.inner_text().strip()
     name_el = container.locator(_SWITCHER_NAME_SEL)
     if name_el.count() and name_el.first.is_visible():
-        return ""
-    txt = container.inner_text()
-    m = re.findall(r"\b\d{4,5}\b", txt)
-    if m:
-        return m[-1]
-    digits = re.sub(r"\D", "", txt)
-    return digits[-5:] if len(digits) >= 5 else digits
+        txt = txt.removeprefix(name_el.first.inner_text().strip()).strip()
+    match = re.search(r"(?:^|[•*xX]{2,}\s*)(\d{4,5})$", txt)
+    return match.group(1) if match else ""
 
 
 def current_card_label(page) -> str:
@@ -1093,13 +1110,13 @@ def stayed_from_the_card_before(page, category: str, date: str) -> bool:
     return named is None or name_of(category, date) in named
 
 
-def _switch_stopped(card: dict, reason: str, facts: Optional[dict] = None) -> pressing.NoAnswer:
+def _switch_stopped(reason: str, facts: Optional[dict] = None) -> pressing.NoAnswer:
     """A card option was pressed and the card's list could not be told to have
     come, so the switcher may be ahead of the list on show. A Resume reads no
     list and would take the switcher's word for whose list it is, so this
     leaves the list unread, and the panel offers a run that lists (#124)."""
     return pressing.NoAnswer("switch card", reason, [
-        f"The switcher was set to {card.get('label', 'card')} and the card's statements did not open.",
+        "A card option was pressed and the card's statements did not open.",
         "Nothing more was pressed, and the run stops here rather than take a document "
         "from a list that may be another card's."], facts, after_a_press=True, list_unread=True)
 
@@ -1149,10 +1166,17 @@ def select_card(page, card: dict) -> bool:
     if digits and current_digits == digits:
         return True
 
-    # What is on show is held across the switch, so it has to have come.
+    # Wait for the old list so it can be held across the switch. A selected
+    # account without a number can have no list at all. Confirm it against
+    # the options before pressing a numbered card.
+    old_buttons = page.locator(_DOWNLOAD_BUTTONS)
+    numberless = ""
     if not _list_comes(page):
-        log.info("the card on show drew no list to hold")
-        raise _nothing_to_hold("The card on show drew no list")
+        if digits and not current_digits and old_buttons.count() == 0:
+            numberless = current_card_label(page)
+        if not numberless:
+            log.info("the card on show drew no list to hold")
+            raise _nothing_to_hold("The card on show drew no list")
 
     pressing.click(page, cb, css=_SWITCHER_COMBOBOX_SEL,
                    what="the card switcher",
@@ -1186,14 +1210,17 @@ def select_card(page, card: dict) -> bool:
     # Every Download is on the page twice, a copy for a wide window and a
     # hidden one for a narrow window, and either can come first. What shows of
     # the old list is held, and the old list has gone once all of it has.
-    old_buttons = page.locator(_DOWNLOAD_BUTTONS)
     held = _shown_downloads(old_buttons)
     old_empty = _get_no_statements_element(page) if not held else None
     old_empty_handle = old_empty.element_handle() if old_empty else None
-    if not held and old_empty_handle is None:
-        log.info("nothing of the card on show shows")
-        _close_switcher(page, cb)
-        raise _nothing_to_hold("Nothing of the card on show shows")
+    unheld = not held and old_empty_handle is None
+    if unheld:
+        options = [_option_card(option, i) for i, option in enumerate(_shown_options(page))] \
+            if numberless and not old_buttons.count() else []
+        if not any(c["label"] == numberless and not c["digits"] for c in options):
+            log.info("nothing of the card on show shows")
+            _close_switcher(page, cb)
+            raise _nothing_to_hold("Nothing of the card on show shows")
 
     try:
         pressing.click(page, opt, css=opt_css,
@@ -1218,8 +1245,8 @@ def select_card(page, card: dict) -> bool:
             break
 
     if not switched:
-        log.info("switched card option but selected card display did not update to digits %s", digits)
-        raise _switch_stopped(card, "the card did not switch")
+        log.info("the card option was pressed but the selected card display did not update")
+        raise _switch_stopped("the card did not switch")
 
     # Wait until the previous card's statement buttons are gone / hidden. The
     # address says nothing here, since it never changes on this page, and nor
@@ -1232,7 +1259,7 @@ def select_card(page, card: dict) -> bool:
         years = _kept_years(held, stayed)
         if years is None or not _new_rows_come(page, years):
             log.info("switched card option but old statements list never cleared")
-            raise _switch_stopped(card, "the statements did not switch", _what_stayed(held, stayed))
+            raise _switch_stopped("the statements did not switch", _what_stayed(held, stayed))
         log.info("the year-end rows of %d years stayed through the switch, so they are left out",
                  len(years))
 
@@ -1241,11 +1268,14 @@ def select_card(page, card: dict) -> bool:
     if old_empty_handle is not None and _still_showing(page, [old_empty_handle]) \
             and _safe_count(old_buttons) == 0:
         log.info("switched card option but old empty-statements message never cleared")
-        raise _switch_stopped(card, "the statements did not switch")
+        raise _switch_stopped("the statements did not switch")
 
     # Wait for either a new Download that shows or a no-statements message.
-    _list_comes(page)
+    list_came = _list_comes(page)
     expand_sections(page)
+    if unheld and not list_came \
+            and not _shows(_first_visible(old_buttons)) and not has_no_statements(page):
+        raise _switch_stopped("the statements did not switch")
     # A row of the old list hidden during the switch and shown again, by its
     # section opening say, is as much the card before's as one that stayed.
     back = [handle for handle, _ in held if handle not in stayed and _handle_shows(handle)]
@@ -1254,7 +1284,7 @@ def select_card(page, card: dict) -> bool:
         years = _kept_years(held, on_show)
         if years is None or not _new_rows_come(page, years):
             log.info("a row of the old list showed again after the switch")
-            raise _switch_stopped(card, "the statements did not switch", _what_stayed(held, on_show))
+            raise _switch_stopped("the statements did not switch", _what_stayed(held, on_show))
         stayed = on_show
     _note_kept(page, stayed)
     return True
@@ -1266,14 +1296,19 @@ def card_digits(account: str) -> str:
     return m.group(1) if m else re.sub(r"\D", "", account or "")
 
 
-def names_card(text: str, account: str) -> bool:
+def names_card(text: str, account: str, require_number_label: bool = False) -> bool:
     """Whether a PDF's text names the card of `account`, by the digits it
     ends in. A statement prints them after "Account Ending" on its first
     page, and a year-end summary beside its sections, as 127 statements and a
     summary of one account did. More digits may come before them, as the
     number on the card has, and none may come after."""
     digits = card_digits(account)
-    return bool(digits) and re.search(re.escape(digits) + r"(?!\d)", text or "") is not None
+    # A list from an account without a number can come late. Its PDF may
+    # contain the same digits as a reference somewhere else on the page.
+    prefix = (r"\b(?:account ending|card number|list of card)\s*:?\s*[\dx*• \t-]*"
+              if require_number_label else "")
+    return bool(digits) and re.search(prefix + re.escape(digits) + r"(?!\d)",
+                                     text or "", re.I) is not None
 
 
 def ensure_card(page, account: str) -> bool:

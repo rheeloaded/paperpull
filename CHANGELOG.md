@@ -11,8 +11,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
-- American Express Discover and Run All keep going with the other cards when
-  a card without an account number is skipped (#400), thanks @chasedeluca
+- American Express Discover and Run All skip accounts without a number and
+  continue with numbered cards, even when starting on an account with no
+  statement list. If two cards share an account ending, the run stops before
+  listing or downloading statements (#400), thanks @chasedeluca
 - **PayPal no longer skips the later of two reports with the same dates
   (#384).** A report made before its period ended can hold less than one made
   after, and both carry the same dates. When two ready reports share their

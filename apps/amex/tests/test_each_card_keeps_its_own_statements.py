@@ -754,6 +754,193 @@ def test_a_card_without_a_number_costs_nothing_but_itself(tmp_path, capsys, capl
         tmp_path / "out" / "run-summary.txt").read_text(encoding="utf-8")
 
 
+class Nodes(list):
+    count = list.__len__
+    nth = list.__getitem__
+
+    @property
+    def first(self):
+        return self[0]
+
+    def inner_text(self):
+        return self.first.inner_text()
+
+
+@pytest.fixture
+def switcher_run(tmp_path, capsys, monkeypatch):
+    """Drive Run All and Resume with local switcher reads and PDF captures."""
+    def run(cards, *, plain=False, untagged=False, stalled=False, redraw_old=False,
+            hidden_list=False, resume=False):
+        def node(text="", *, tid="", fields=None):
+            return SimpleNamespace(
+                inner_text=lambda: text, is_visible=lambda: True,
+                get_attribute=lambda attr: tid if attr == "data-testid" else None,
+                locator=lambda css: (fields or {}).get(css, Nodes()))
+
+        def display(card, *, plain=False, untagged=False, tid=""):
+            name, digits = card["name"], card["digits"]
+            number = "••••" + digits if digits else ""
+            fields = {}
+            if not plain:
+                fields[site._SWITCHER_NAME_SEL] = Nodes([node(name)])
+            if number and not untagged:
+                fields[site._SWITCHER_NUM_SEL] = Nodes([node(number)])
+            return node(f"{name} {number}".strip(), tid=tid, fields=fields)
+
+        def rows(card):
+            buttons = Nodes(node(tid=f"myca/common/Table/recent-statements/{date}/download-button")
+                            for date in card["dates"])
+            for button in buttons:
+                button.element_handle = lambda button=button: button
+            return buttons
+
+        selected = listed = 0
+        buttons = rows(cards[0])
+        opened = False
+        pressed = []
+        captures = []
+        switcher = node()
+        switcher.get_attribute = lambda attr: str(opened).lower()
+        options = Nodes(display(c, tid=f"simple_switcher_product_option_{i}")
+                        for i, c in enumerate(cards))
+        for card, option in zip(cards, options):
+            if card.get("hidden"):
+                option.is_visible = lambda: False
+
+        def find(css):
+            if css == site._SWITCHER_COMBOBOX_SEL:
+                return Nodes([switcher])
+            if css == site._SWITCHER_OPTION_SEL:
+                return options if opened else Nodes()
+            if css == site._SWITCHER_SELECTED_DISPLAY_SEL:
+                return Nodes([display(cards[selected], plain=plain and selected == 0,
+                                      untagged=untagged and selected != 0)])
+            if css == site._DOWNLOAD_BUTTONS:
+                return buttons
+            return Nodes(o for o in options if opened and
+                         css == site._by_test_id("=", o.get_attribute("data-testid")))
+
+        def press(page, control, **kwargs):
+            nonlocal opened, selected, listed, buttons
+            if control is switcher:
+                opened = not opened
+                return
+            assert opened
+            chosen = options.index(control)
+            pressed.append(chosen)
+            opened = False
+            if not stalled:
+                selected = chosen
+                listed = 0 if redraw_old else chosen
+                for button in buttons:
+                    button.is_visible = lambda: False
+                buttons = rows(cards[listed])
+                if hidden_list:
+                    for button in buttons:
+                        button.is_visible = lambda: False
+
+        def download(page, category, date, path):
+            card = cards[listed]
+            assert date in card["dates"]
+            captures.append(listed)
+            path.write_bytes(testkit.text_pdf([
+                card.get("pdf", f"Account Ending 1-{card['digits']}")]))
+            return True
+
+        page = SimpleNamespace(url="https://global.americanexpress.com/activity/statements",
+                               locator=find, wait_for_timeout=lambda ms: None)
+        monkeypatch.setattr(pressing, "click", press)
+        monkeypatch.setattr(site, "goto_documents", lambda page: True)
+        monkeypatch.setattr(site, "expand_sections", lambda page: None)
+        monkeypatch.setattr(site, "close_file_type_dialog", lambda page, quiet=False: None)
+        monkeypatch.setattr(site, "download_document", download)
+        monkeypatch.setattr(app_mod.App, "page", lambda self: page)
+        monkeypatch.setattr(app_mod.App, "_on_its_site", lambda self: page)
+        monkeypatch.setattr(app_mod.App, "check_session", lambda self, page: None)
+        cfg = config(tmp_path, "")
+        if resume:
+            docs = [app_mod.Document(title="Monthly Statement", category="Statement",
+                                     date=date, account=f"{B['name']} ({B['digits']})")
+                    for date in cards[1]["dates"]]
+            (tmp_path / "out" / "discovery.json").write_text(json.dumps({
+                doc.key: dict(doc.to_dict(), state=State.DISCOVERED.value) for doc in docs}),
+                encoding="utf-8")
+        try:
+            _, out = run_all(cfg, capsys, *(("--resume",) if resume else ()))
+        finally:
+            getattr(site, "_NUMBERLESS_SWITCHERS", {}).pop(id(page), None)
+        return out, pressed, captures
+
+    return run
+
+
+@pytest.mark.parametrize("hidden", [False, True], ids=["shown", "hidden-option"])
+def test_cards_with_distinct_names_and_the_same_ending_stop_discover(switcher_run, tmp_path,
+                                                                      hidden):
+    credit = dict(name="Line of Credit", digits="", dates=[])
+    out, pressed, captures = switcher_run([A, dict(B, digits=A["digits"], hidden=hidden), credit])
+    assert panel_reads(out)["stopped"] == 1, out
+    assert "share the same account ending" in out
+    assert not pressed and not captures
+    assert records(tmp_path, "discovery.json") == {}
+    assert saved(tmp_path) == {}
+
+
+def test_plain_credit_line_text_is_not_a_selected_card_number(switcher_run, tmp_path):
+    credit = dict(A, name="Line of Credit 22222", digits="", pdf="Reference 22222")
+    out, pressed, captures = switcher_run([credit, B], plain=True)
+    assert pressed == [1] and captures == [1], out
+    kept = saved(tmp_path)
+    assert [(r["account"], r["date"], r["state"]) for r in kept.values()] == [
+        ("Bravo Card (22222)", "2030-11-22", State.COMPLETED.value)]
+
+
+def test_a_numberless_account_without_a_list_can_switch_to_a_numbered_card(switcher_run, tmp_path):
+    credit = dict(name="Line of Credit", digits="", dates=[])
+    out, pressed, captures = switcher_run([credit, B])
+    assert pressed == [1] and captures == [1], out
+    assert panel_reads(out)["new_files"] == 1, out
+    assert noted_whole(tmp_path) is False
+
+
+def test_switch_from_a_blank_credit_line_waits_for_a_visible_list(switcher_run, tmp_path):
+    credit = dict(name="Line of Credit", digits="", dates=[])
+    out, pressed, captures = switcher_run([credit, B], hidden_list=True)
+    assert pressed == [1] and not captures, out
+    assert panel_reads(out)["list_not_read"] == 1, out
+    assert records(tmp_path, "discovery.json") == {}
+
+
+def test_switch_to_a_tagged_name_with_an_untagged_masked_number(switcher_run):
+    out, pressed, captures = switcher_run([A, B], untagged=True)
+    assert pressed[:2] == [1, 0] and sorted(captures) == [0, 1], out
+    assert panel_reads(out)["new_files"] == 2, out
+
+
+@pytest.mark.parametrize("resume", [False, True], ids=["run-all", "resume-an-older-list"])
+def test_a_redrawn_credit_line_pdf_needs_more_than_a_matching_reference(switcher_run, tmp_path,
+                                                                        resume):
+    card = dict(B, dates=["2030-11-22", "2030-10-22"])
+    credit = dict(card, name="Line of Credit", digits="", pdf="Reference 22222")
+    out, pressed, captures = switcher_run([credit, card], redraw_old=True, resume=resume)
+    assert pressed == [1] and captures == [0, 0], out
+    assert panel_reads(out)["new_files"] == 0, out
+    assert [r["state"] for r in saved(tmp_path).values()] == [State.NEEDS_MANUAL_REVIEW.value] * 2
+
+
+def test_a_switch_timeout_keeps_the_card_ending_out_of_the_log(switcher_run, tmp_path, caplog):
+    credit = dict(name="Line of Credit", digits="", dates=[])
+    with caplog.at_level("INFO", logger=site.log.name):
+        out, pressed, captures = switcher_run([A, B, credit], stalled=True)
+    assert pressed == [1] and not captures, out
+    assert panel_reads(out)["stopped"] == 1, out
+    report, written = read_failure(tmp_path)
+    assert report["reason"] == "the card did not switch"
+    assert any("selected card display did not update" in msg for msg in caplog.messages)
+    for text in (caplog.text, written, out):
+        assert "22222" not in text and "Bravo Card" not in text
+
+
 def test_a_pilot_does_not_call_a_list_with_a_card_left_out_clean(attached, serve, tmp_path, capsys,
                                                                  monkeypatch):
     monkeypatch.setattr(pressing, "PRESS_MS", 1000)

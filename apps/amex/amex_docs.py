@@ -859,7 +859,9 @@ class App:
         # list came, so on a sign-in filed by card the PDF itself has to name
         # its card. One that does not is kept for a person to look at, and
         # nothing is called done. With one card no record names a card.
-        if doc.account and not site.names_card(receipt_pdf.pdf_text(out_path), doc.account):
+        if doc.account and not site.names_card(
+                receipt_pdf.pdf_text(out_path), doc.account,
+                require_number_label=site.has_numberless_option(page)):
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
