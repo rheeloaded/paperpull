@@ -531,24 +531,26 @@ def test_login_outside_a_checkout_asks_for_its_own_setup(launcher, tmp_path):
 
 
 @pytest.mark.parametrize("layout", ["checkout", "standalone", "nested-standalone", "symlinked",
-                                    "python3-only"])
+                                    "python3-only",
+                                    pytest.param("non-executable-python", marks=pytest.mark.skipif(
+                                        WINDOWS, reason="requires Unix execute permissions"))])
 def test_login_prints_a_followup_command_that_runs_from_another_folder(layout, tmp_path):
     bash = _bash()
     if not bash:
         pytest.skip("no bash to run a .command with")
     app, script = "santander", "santander_docs.py"
     parent = tmp_path / "PaperPull's folders"
-    shared = layout == "python3-only"
+    shared = layout in ("python3-only", "non-executable-python")
     folder = _checkout_with(parent, app, "login.command", script, shared=shared, own=not shared)
     root = folder.parents[1]
     venv = folder / ".venv"
     stubs = None
     if shared:
-        # The dispatcher's other Python cannot run the app.
-        python3 = venv / "bin" / "python3"
-        python3.parent.mkdir(parents=True)
-        python3.write_text("#!/bin/sh\nexit 5\n", encoding="utf-8", newline="\n")
-        python3.chmod(0o755)
+        # The dispatcher would choose this Python, which cannot run the app.
+        python = venv / "bin" / ("python3" if layout == "python3-only" else "python")
+        python.parent.mkdir(parents=True)
+        python.write_text("#!/bin/sh\nexit 5\n", encoding="utf-8", newline="\n")
+        python.chmod(0o755 if layout == "python3-only" else 0o644)
         venv = root / "gui" / ".venv"
         stubs = _stubs(tmp_path)
     shutil.copy2(REPO / "paperpull.py", root)
@@ -582,6 +584,8 @@ def test_login_prints_a_followup_command_that_runs_from_another_folder(layout, t
     command = lines[lines.index("4. Then run:") + 1].strip()
 
     env = dict(os.environ, APPS_ROOT=str(tmp_path / "other apps"))
+    if stubs is not None:
+        env["PYTHONPATH"] = str(stubs)
     r = subprocess.run([bash, "-c", command], cwd=tmp_path, env=env,
                        capture_output=True, text=True)
     assert r.returncode == 4, r.stdout + r.stderr

@@ -64,9 +64,10 @@ next_command() {
     local folder root
     folder="$(pwd -P)"
     root="${folder%/*/*}"
-    # The dispatcher can pick an app's python3 even when sign-in chose shared Python.
+    # The dispatcher can pick an app's Python by existence alone even when
+    # sign-in chose shared Python.
     if [ "$folder" = "$root/apps/$1" ] && [ -f "$root/paperpull.py" ] &&
-            { [ "$PY" = .venv/bin/python ] || [ ! -e .venv/bin/python3 ]; }; then
+            [[ "$PY" = .venv/bin/python || ( ! -e .venv/bin/python && ! -e .venv/bin/python3 ) ]]; then
         printf '%q %q --root %q %s %s' "$folder/$PY" "$root/paperpull.py" "$root/apps" "$1" "$2"
     else
         printf 'cd %q && %q %q --%s' "$folder" "$PY" "$3" "$2"

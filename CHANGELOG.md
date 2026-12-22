@@ -13,6 +13,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 - macOS sign-in launchers print a follow-up command you can run from any folder
   using the same PaperPull install, even if you opened a symlinked app folder.
+  The command still works when sign-in used shared Python because the app's
+  own Python lacked execute permission.
 
 ## [0.81.0] - 2026-12-20
 

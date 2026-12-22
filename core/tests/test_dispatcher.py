@@ -7,6 +7,7 @@ the same commands, since the point of #23 was to stop having two answers.
 """
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -418,6 +419,12 @@ BANNER_DISPATCHER = re.compile(r"""(?<![\w./$-])(?:
 
 
 def _has_relative_dispatcher(line):
+    # Read the literal banner arguments without running any shell expansions.
+    words = shlex.split(line, comments=True)
+    if words[0] == "echo":
+        line = " ".join(words[1:])
+    elif words[1:2] == [r"%s\n"]:
+        line = "\n".join(words[2:])
     return any(match.group("relative") for match in BANNER_DISPATCHER.finditer(line))
 
 
@@ -428,11 +435,16 @@ def test_the_banner_census_finds_a_parent_relative_dispatcher(path):
     assert not _has_relative_dispatcher("""echo 'Then run "/opt/PaperPull/paperpull" santander pilot'""")
 
 
+def test_the_banner_census_finds_a_parent_relative_dispatcher_inside_escaped_quotes():
+    assert _has_relative_dispatcher(r'echo "Then run \"../../paperpull\" santander pilot"')
+
+
 @pytest.mark.parametrize("banner", [
     """echo 'Then run "/Applications/PaperPull Beta.app/Contents/Resources/paperpull" santander pilot'""",
     '''echo "Then run '/Applications/PaperPull Beta.app/Contents/Resources/paperpull' santander pilot"''',
     r"echo 'Then run /Applications/PaperPull\ Beta.app/Contents/Resources/paperpull santander pilot'",
-], ids=["double-quoted", "single-quoted", "escaped"])
+    r'''printf '%s\n' "Then run /opt/PaperPull\\ Beta.app/bin/paperpull santander pilot"''',
+], ids=["double-quoted", "single-quoted", "escaped", "printf-escaped"])
 def test_the_banner_census_allows_an_absolute_dispatcher_with_spaces(banner):
     assert not _has_relative_dispatcher(banner)
 
