@@ -11,10 +11,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
-- Record steps keeps ordinary filters, clicks and requests on the Chase
-  dashboards and other pages readable. It leaves typed text, security answers,
-  sign-in selections, keypad labels and sign-in request details out of reports
-  and leaves unrelated tabs alone (#399).
+- Record steps keeps ordinary filters, clicks and requests readable on Chase
+  dashboards and pages with PIN preferences or letter ranges. It leaves typed
+  text, security answers, sign-in selections, keypad labels and sign-in request
+  details out of reports, including when a page asks only for a PIN or OTP.
+  Unrelated tabs stay out of reports (#399).
 - **PayPal no longer skips the later of two reports with the same dates
   (#384).** A report made before its period ended can hold less than one made
   after, and both carry the same dates. When two ready reports share their

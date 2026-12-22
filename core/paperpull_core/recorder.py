@@ -154,6 +154,7 @@ _SECRET_KEY = re.compile(_secret_pattern(_SECRET_WORDS + "|" + _AMBIGUOUS_SECRET
 _SIGN_IN_KEY = re.compile(_secret_pattern(_SECRET_WORDS + r"|account[\s_-]*pin|client[\s_-]*secrets?"), re.I)
 _SECRET_FIELD = _secret_pattern(_SECRET_WORDS + r"|account[\s_-]*(?:pin|secrets?)|client[\s_-]*secrets?")
 _HIDDEN_SECRET = (r"^(?:(?:log|sign)[\s_-]*in[\s_-]*)?(?:" + _SECRET_WORDS +
+                  r"|[a-z][a-z0-9]*[\s_-]+pass[\s_-]*(?:word|code|phrase)"
                   r"|pin|otp(?:[\s_-]*code)?|secret|account[\s_-]*(?:pin|secret)|client[\s_-]*secret)$")
 # In a request, a bare PIN or answer needs a field identifying the signer.
 _CREDENTIAL_KEY = re.compile(r"(?:user|login)(?:[\s_-]*(?:name|id))?|email(?:[\s_-]*address)?", re.I)
@@ -694,13 +695,14 @@ _CAPTURE_JS = r"""
     return nameWords(said.join(" ")).replace(/\s+/g, " ");
   };
   const PIN = /(^|[^a-z])pin(?![a-z]|[\s_-]*codes?\b)/i;
-  const OTP = /(^|[^a-z])otp(?![a-z])/i;
+  const OTP = /(^|[^a-z])otp(?:code)?(?![a-z])/i;
   const ambiguous = (text) =>
     PIN.test(text) || OTP.test(text) || /(^|[^a-z])secrets?(?![a-z])/i.test(text);
   const SIGN_IN = /(^|[^a-z])(?:(?:log|sign)[\s_-]*in|authentication|verify your identity)(?![a-z])/i;
   const ASK = /\b(enter|select|choose|type|pick|key in|tap|provide)\b/i;
   const ASK_SECRET = new RegExp(ASK.source + " (?:the |your )?" +
-    "(?:pin(?![ _-]*codes?\\b)|pass[ _-]*code|memorable[ _-]+word)\\b", "i");
+    "(?:pin(?![ _-]*codes?\\b)|pass[ _-]*code|memorable[ _-]+word)\\b" +
+    "(?=\\s*(?:$|\\p{P}|(?:to|below|now|again|using|on)\\b))", "iu");
   const ANSWER = /(^|[^a-z])answers?(?![a-z])/i;
   const ANSWER_CONTEXT = /(^|[^a-z])(?:security|secret|memorable)(?![a-z])/i;
   const secretField = (own) => SECRET.test(own) || ASK_SECRET.test(own) ||
@@ -709,7 +711,8 @@ _CAPTURE_JS = r"""
     (ANSWER.test(own) && ANSWER_CONTEXT.test(own));
   const LETTER = "(?:characters?|letters?)";
   const SELECT_SECRET = new RegExp("(^|[^a-z0-9])(?:" + LETTER + "[ _-]*\\d+|" +
-    "\\d+(?:st|nd|rd|th)?[ _-]+" + LETTER + "|secret[ _-]+" + LETTER + ")(?![a-z0-9])", "i");
+    "\\d+(?:st|nd|rd|th)?[ _-]+" + LETTER + "|secret[ _-]+" + LETTER + ")" +
+    "(?![a-z0-9]|\\s*(?:-|(?:of|to)\\b))", "i");
   const secretSelect = (el) => {
     const own = fieldWords(el);
     return secretField(own) || SELECT_SECRET.test(own) || /^pin$/i.test(nameOf(el));
@@ -732,7 +735,7 @@ _CAPTURE_JS = r"""
       if (boxes.length >= 4) return boxes.length <= 8;
     }
     const own = fieldWords(el);
-    if (secretField(own) || says(CODE, own)) return true;
+    if (PIN.test(own) || OTP.test(own) || secretField(own) || says(CODE, own)) return true;
     // One called a code in any words, unless it is a code of another kind.
     if (/(^|[^a-z])codes?([^a-z]|$)/i.test(own) &&
         !OTHER.test((own + " " + textOutside(el.parentElement, FIELDS, 400).slice(0, 400)).toLowerCase()))

@@ -329,11 +329,11 @@ def test_a_page_about_one_time_payments_is_no_sign_in(context, bodies_read):
 
 @pytest.mark.parametrize("markup", [
     '<label>Enter your Pin code <input></label>',
-    '<label>Pin <input name=pin></label>',
-    '<label>OTP <input name=otp></label>',
     '<label>Secret <input name=secret></label>',
     '<p>Select the accounts you want to pin</p>',
     '<p>Choose Change PIN to update your card PIN</p>',
+    '<p>Choose your PIN delivery method</p><button>Continue</button>',
+    '<p>Select your PIN reminder preference below.</p><button>Continue</button>',
     '<aside><div><p>Enter your PIN</p></div></aside>',
     '<input type=hidden name=otp_enabled>',
     '<input type=hidden name=pin_required>',
@@ -352,7 +352,8 @@ def test_an_ordinary_page_keeps_its_click_and_request(context, bodies_read, mark
     assert "post_keys" in report["requests"][0] and len(bodies_read) == 1
 
 
-@pytest.mark.parametrize("label", ["Security", "Security type", "Character set"])
+@pytest.mark.parametrize("label", ["Security", "Security type", "Character set",
+                                   "Letter 2 of 5", "Characters 1-20", "Letters 2 to 5"])
 def test_an_ordinary_select_keeps_its_option_and_request(context, bodies_read, label):
     page, rec = _start(context)
     page.evaluate("""label => document.body.insertAdjacentHTML('beforeend', '<label>' + label +
@@ -811,6 +812,10 @@ def test_a_sign_in_keypad_click_keeps_no_name(context, navigate):
     '<input type=hidden name=memorable>',
     '<input type=hidden id=secret>',
     '<input type=hidden name=password>',
+    '<input type=hidden name=encryptedPassword>',
+    '<input type=hidden id=j_password>',
+    '<input type=hidden name=encryptedPasscode>',
+    '<input type=hidden name=encrypted_pass_phrase>',
     'Select your passcode',
     '<p>Enter your <strong>PIN</strong></p>',
     '<h2>Choose characters from your memorable word</h2>',
@@ -957,6 +962,36 @@ def test_a_secret_field_protects_a_post_to_a_generic_address(context, bodies_rea
     report = rec.stop()
     _unread(report)
     assert report["dropped"]["sign_in_seen"] == 1 and bodies_read == []
+
+
+@pytest.mark.parametrize("markup, key", [
+    ('<label>PIN <input name=pin></label>', 'pin'),
+    ('<label>Card PIN <input></label>', 'cardPin'),
+    ('<label>Your PIN <input name=userPin></label>', 'customerPin'),
+    ('<label>Transaction PIN <input type=tel name=tpin></label>', 'tpin'),
+    ('<input name=otp placeholder=OTP>', 'otp'),
+    ('<label>OTP <input name=otp></label>', 'otp'),
+    ('<input name=otpcode>', 'otp'),
+    ('<p>Use your 4-digit PIN.</p><input id=pin type=number>', 'pin'),
+])
+def test_a_pin_or_otp_field_hides_its_request_and_click(context, bodies_read, markup, key):
+    page, rec = _start(context)
+    page.evaluate("""([markup, key]) => {
+      document.body.innerHTML = markup + '<button id=go>Go</button>';
+      const field = document.querySelector('input');
+      field.value = '7319';
+      document.getElementById('go').onclick = () => fetch('/api/data', {
+        method: 'POST', headers: {'content-type': 'application/json'},
+        body: JSON.stringify({[key]: field.value})
+      });
+    }""", [markup, key])
+    _press(page, page)
+    report = rec.stop()
+    _unread(report)
+    assert report["dropped"]["sign_in_seen"] == 1 and bodies_read == []
+    (step,) = report["steps"]
+    assert step["action"] == "click" and step["label"] == ""
+    assert step["locator"] == {"how": "unresolved"}
 
 
 def test_a_post_from_a_closed_shadow_root_is_checked_by_its_keys(context, monkeypatch):
