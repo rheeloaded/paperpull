@@ -1274,7 +1274,7 @@ def _safe_tab(href: str, source: str) -> bool:
     return (_list_area(href) == source and bool(parts.query) and _safe_download(href))
 
 
-def _home_bar(page) -> Optional[dict]:
+def _home_bar(page, *, require_readable: bool = False) -> Optional[dict]:
     """The tabs on a list just opened by its plain address, the home account
     checked against the one remembered, or None when the tabs cannot be
     read.
@@ -1287,13 +1287,15 @@ def _home_bar(page) -> Optional[dict]:
     shown, tabs that cannot be read stop the list instead, since the page
     may show another account. So does a list shown with no tab bar at all,
     since a hidden tab or a bar drawn late reads as none, and the signed-in
-    site may still show the account an earlier run followed."""
+    site may still show the account an earlier run followed. A named home
+    folder also requires readable tabs: without them a child name cannot
+    be ruled out. A list genuinely without tabs remains valid."""
     bar, why = _tabs_or_why(page)
     # A tab followed in this run was read first, so it is seen as well. Read
     # after the tabs, which may set aside a home that was a section's.
     known = bool(_home["stored"] or _home["seen"])
     if bar is None:
-        if known:
+        if known or require_readable:
             raise ListStopped(why)
         _tabs_note.append(why)
         return None
@@ -1302,7 +1304,7 @@ def _home_bar(page) -> Optional[dict]:
             return bar
         raise ListStopped(_TABS_GONE)
     if bar["selected"] is None:
-        if known:
+        if known or require_readable:
             raise ListStopped(_noted(_NOT_TOLD))
         _tabs_note.append(_noted(_NOT_TOLD))
         return None
@@ -1310,7 +1312,7 @@ def _home_bar(page) -> Optional[dict]:
     return bar
 
 
-def _enter_account(page, source: str, tab: str) -> list:
+def _enter_account(page, source: str, tab: str, *, require_readable: bool = False) -> list:
     """With `source`'s list opened by its plain address, have `tab`'s list
     on screen, "" for the home account, and answer the labels of the tabs
     shown (none when there is no tab bar). Every tab is checked on the way:
@@ -1318,9 +1320,9 @@ def _enter_account(page, source: str, tab: str) -> list:
     exactly that tab selected among the same tabs in the same order. Any
     other answer raises ListStopped, and nothing of that list is read.
     For the home account, tabs that cannot be read leave it read as it
-    always was (_home_bar)."""
+    always was unless a named home folder is required (_home_bar)."""
     if not tab:
-        bar = _home_bar(page)
+        bar = _home_bar(page, require_readable=require_readable)
         return bar["labels"] if bar else []
     bar = account_tabs(page)
     if not bar["labels"]:
@@ -1512,7 +1514,8 @@ def _read_area(page, source: str, config: Optional[dict] = None, navigate: bool 
             # The list on screen was not opened by this read, so the
             # account it shows may be any tab's. Its plain address is.
             opened = _open_area(page, source, again=True)
-        _enter_account(page, source, tab)
+        _enter_account(page, source, tab,
+                       require_readable=bool((config or {}).get("home_account_folder")))
     elif looks_signed_out(page):
         raise SessionExpired("ING shows its sign-in page")
     elif _list_area(page.url or "") != source:
@@ -1592,12 +1595,12 @@ def _account(text: str) -> str:
     return m.group(1)[-4:] if m else ""
 
 
-def _accounts(page, source: str) -> List[str]:
+def _accounts(page, source: str, *, require_readable: bool = False) -> List[str]:
     """The accounts `source`'s list is read for, "" for the home account
     first, then every other tab in the order the page shows them. Opens the
     list by its plain address."""
     _open_area(page, source, again=True)
-    bar = _home_bar(page)
+    bar = _home_bar(page, require_readable=require_readable)
     if bar is not None and not bar["labels"]:
         # No row of account tabs at all, which Discover says rather than
         # pass over (no_account_tabs). Tabs seen and not read are noted
@@ -1692,7 +1695,8 @@ def _all_rows(page, config: Optional[dict] = None, fresh: bool = False,
         # their own (ING's empty notice asks to check "Ihre Suche oder die
         # Filterkriterien"), so a filtered list is never read as the whole.
         # With account tabs, each account's list is read in turn (#169).
-        accounts = _accounts(page, source) if navigate else [""]
+        accounts = (_accounts(page, source, require_readable=bool(home_folder))
+                    if navigate else [""])
         if home_folder and any(tab and folder_key(tab_folder(tab)) == folder_key(home_folder)
                                for tab in accounts):
             raise ListStopped("home_account_folder matches another account's folder")

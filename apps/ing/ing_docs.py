@@ -713,6 +713,7 @@ class App:
         self._path_claims = {}
         self._digest_claims = {}
         self._checked_folders = set()
+        self._named_home_folders = set()
 
         def claim_path(raw, owners):
             raw = shared_folder.path_text(raw)
@@ -736,6 +737,8 @@ class App:
                 owner = site.folder_key(site.tab_folder(tab)) if tab else ""
                 if owner:
                     self._folder_claims.setdefault(owner, set()).add(owner)
+                elif isinstance(rec.get("account_folder"), str) and rec["account_folder"]:
+                    self._named_home_folders.add(site.folder_key(rec["account_folder"]))
                 self._digest_claims.setdefault(document_digest(key), set()).add(owner)
                 claim_path(rec.get("pdf_path"), {owner})
         try:
@@ -776,7 +779,13 @@ class App:
             if owner is None:
                 return False
             claims = self._folder_claims.setdefault(site.folder_key(label), set())
-            adopting_home = owner == "" and bool(required)
+            # Move also supplies a required first folder for an ordinary
+            # naming pattern (such as {year}). It is not a named home folder
+            # just because it is required. Keep the extra check for the
+            # configured option and for home names recorded by earlier runs.
+            adopting_home = (owner == "" and bool(required)
+                             and (bool(self.home_account_folder)
+                                  or site.folder_key(required) in self._named_home_folders))
             # Known conflicting owners are always refused. Without the
             # option, an index-only row of unknown ownership must not block
             # ordinary filing; the core still chooses a free filename.

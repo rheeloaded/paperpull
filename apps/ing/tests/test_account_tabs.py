@@ -2146,3 +2146,84 @@ def test_unicode_equivalent_child_tabs_are_not_treated_as_two_folders(home):
     assert code == 0, said
     home_only(home, said, "two account tabs carry the same name")
     assert not home.files() and not home.bank.fetched
+
+
+@pytest.mark.parametrize("mode", ["1", "new"])
+@pytest.mark.parametrize("same_name", [False, True])
+def test_move_with_unset_home_folder_keeps_hand_saved_pattern_pdf(home, monkeypatch, mode, same_name):
+    home.bank.accounts = [OWN]
+    home.bank.by_account[OWN]["postbox"] = [statement("O1", 1), statement("O2", 2)]
+    home.configure(home_account_folder="", filename_pattern="{year}/{date} {summary}")
+    assert home.run_all()[0] == 0
+    before, held = home.files(), home.held()
+    assert len(before) == 2
+    target = home.out.parent / "Documents"
+    folder = target / "Kontoauszuege" / "2026"
+    folder.mkdir(parents=True)
+    manual = folder / (Path(next(iter(before))).name if same_name else "manual.pdf")
+    manual.write_bytes(pdf_of("manual"))
+    manual_bytes = manual.read_bytes()
+    home.configure(documents_dir=str(target))
+    monkeypatch.setenv(renaming.MOVE_DOCUMENTS_ENV, mode)
+    code, said = home.run("--rename", "--apply")
+    assert code == 0 and not home.files(), (said, home.files())
+    assert home.held() == held and not home.bank.fetched
+    assert manual.read_bytes() == manual_bytes
+    assert sorted(whose(p.read_bytes()) for p in target.rglob("*.pdf")) == ["O1", "O2", "manual"]
+
+
+@pytest.mark.parametrize("reason", ["none", "two", "equivalent"])
+@pytest.mark.parametrize("resume", [False, True])
+def test_named_home_folder_refuses_unreadable_account_tabs(home, reason, resume):
+    three_accounts(home)
+    folder = MIA
+    if reason == "equivalent":
+        home.bank.accounts = [OWN, COMPOSED, DECOMPOSED]
+        for child in (COMPOSED, DECOMPOSED):
+            home.bank.by_account[child] = {"postbox": [statement("C1", 1)], "archive": []}
+        folder = COMPOSED
+    else:
+        home.bank.mark = reason
+    if resume:
+        assert home.run("--discover")[0] == 0
+        assert home.listed_whole()
+    home.configure(home_account_folder=folder)
+    code, said = home.run("--resume") if resume else home.run_all()
+    assert "the ing list could not be read" in said.lower() or "list_not_read" in said, (code, said)
+    assert not home.files() and not home.bank.fetched
+    if not resume:
+        assert code != 0 and not home.listed_whole()
+        assert not home.store("discovery.json")
+
+
+@pytest.mark.parametrize("clear_option", [False, True])
+def test_move_of_named_home_still_refuses_unknown_destination(home, monkeypatch, clear_option):
+    home.bank.accounts = [OWN]
+    home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    home.configure(home_account_folder=OWN)
+    assert home.run_all()[0] == 0
+    before, held = home.files(), home.held()
+    target = home.out.parent / "Documents"
+    folder = target / "Kontoauszuege" / OWN
+    folder.mkdir(parents=True)
+    manual = folder / "manual.pdf"
+    manual.write_bytes(pdf_of("manual"))
+    manual_bytes = manual.read_bytes()
+    if clear_option:
+        home.configure(home_account_folder="")
+    home.configure(documents_dir=str(target))
+    monkeypatch.setenv(renaming.MOVE_DOCUMENTS_ENV, "1")
+    code, said = home.run("--rename", "--apply")
+    assert code != 0 and home.files() == before and home.held() == held, said
+    assert manual.read_bytes() == manual_bytes and list(target.rglob("*.pdf")) == [manual]
+    assert not home.bank.fetched
+
+
+def test_named_home_folder_without_account_tabs_still_files_documents(home):
+    home.bank.accounts = [OWN]
+    home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    home.configure(home_account_folder=OWN)
+    code, said = home.run_all()
+    assert code == 0 and home.listed_whole(), said
+    assert len(home.files()) == 1 and next(iter(home.files())).startswith(f"Kontoauszuege/{OWN}/")
+    assert home.bank.fetched == ["O1"]
