@@ -697,3 +697,14 @@ def test_record_never_starts_beside_a_password_field_in_a_blank_frame():
 def test_record_never_starts_at_a_verification_choice(text):
     page = Page("https://www.rocket.com/a", sign_out=True, text=text)
     assert site.recording_refusal(page) is not None
+
+
+def test_record_never_starts_at_digits_we_sent():
+    page = Page("https://www.rocket.com/a", sign_out=True,
+                text="Type the six digits we just sent to your phone")
+    assert site.recording_refusal(page) is not None
+
+
+def test_a_support_frame_with_an_auth_word_in_its_query_is_no_check():
+    page = _framed(Page("https://widget.example.com/help?authorization=opaque", text=""))
+    assert site.recording_refusal(page) is None

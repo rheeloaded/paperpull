@@ -229,6 +229,7 @@ _VERIFICATION_WORDS = re.compile(
     r"\b(security|verification|one[- ]?time|access|authentication|confirmation|"
     r"sms|text|email)\s+(pass)?code\b|\benter\s+((the|your|a)\s+)?([\w-]+\s+)?code\b|"
     r"\b(texted|sent|emailed|called)\s+(you\s+)?a\s+code\b|"
+    r"\b(type|enter)\s+the\s+(\w+\s+)?digits\s+we\b|"
     r"\bcode\s+(we|was)\s+(just\s+)?sent\b|\bpasscode\b|"
     r"\b(receive|get|send|deliver|text|call)\s+(you\s+|me\s+)?(your|the|a)\s+([\w-]+\s+)?code\b|"
     r"\bverify\s+(it'?s|it\s+is)\s+you\b|\bverify\s+your\s+identity\b|"
@@ -237,7 +238,7 @@ _VERIFICATION_WORDS = re.compile(
 _CODE_FIELDS = ", ".join("input[%s]:visible" % a for a in (
     "autocomplete~='one-time-code' i", "name*='otp' i", "id*='otp' i",
     "name*='passcode' i", "id*='passcode' i", "name*='verification' i",
-    "name='code' i", "id='code' i",
+    "name='code' i", "id='code' i", "name^='digit' i", "id^='digit' i",
     "id*='verification' i"))
 # Words in the address of another site's frame that mark it as a check of
 # who is there: a CAPTCHA, a bot check or a sign-in. Its text is never read.
@@ -271,13 +272,14 @@ def _verification_in_view(page) -> bool:
                 and is_safe_url(url) and looks_signed_out(owner)):
             return True
         if url and not url.startswith(("about:", "data:")) and not is_safe_url(url):
-            if _CHECK_FRAME_WORDS.search(url):
+            # Its host and path only, since a query can carry any word.
+            if _CHECK_FRAME_WORDS.search(url.split("?", 1)[0].split("#", 1)[0]):
                 return True
             continue
         try:
             if frame.locator(_CODE_FIELDS).count() > 0:
                 return True
-            if frame.locator("input[type='password']:visible").count() > 0:
+            if frame.locator("input[type='password']").count() > 0:
                 return True
             text = " ".join(frame.locator("body").inner_text(timeout=5000).split())
         except Exception:
