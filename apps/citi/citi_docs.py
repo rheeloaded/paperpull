@@ -1101,7 +1101,8 @@ class App:
         except Exception as e:
             info["error"] = str(e)[:300]
         out = self.paths.diagnostics / "diagnose-documents.json"
-        write_shaped(out, _fixed_fields(**info), words)
+        info = _fixed_fields(**info)
+        write_shaped(out, info, words)
         print(f"Wrote {mask_owner(str(out))}")
         print("  That is the detailed file, for repairing this provider. Any word")
         print("  in it that is not on PaperPull's fixed list is written as its")

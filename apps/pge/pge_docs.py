@@ -849,7 +849,8 @@ class App:
 
         self._diagnose_stopped = stopped
         out = self.paths.diagnostics / "diagnose-documents.json"
-        write_shaped(out, _fixed_fields(**info), words)
+        info = _fixed_fields(**info)
+        write_shaped(out, info, words)
         if stopped is not None:
             # The stop's own words, as a run says them (pressing.say).
             pressing.say(stopped)

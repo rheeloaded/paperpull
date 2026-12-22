@@ -538,7 +538,9 @@ class App:
                 continue
             filename = build_pdf_filename(doc.date, doc.summary, "", record=doc)
             if dry_run:
-                print(f"  DRY RUN - would save: {self._shown_filename(filename)}")
+                shown = f"{filename}"
+                print("  DRY RUN - would save:",
+                      shown if self.config.get("owner_in_filename") else mask_owner(shown))
                 continue
             # Which document the run is on, so a failure file says how far
             # it got and whether it ever reached a second one.
@@ -937,7 +939,8 @@ class App:
         except Exception as e:
             info["error"] = type(e).__name__
         out = self.paths.diagnostics / "diagnose-documents.json"
-        write_shaped(out, _fixed_fields(**info), words)
+        info = _fixed_fields(**info)
+        write_shaped(out, info, words)
         print(f"Wrote {mask_owner(str(out))}")
         print("  That is the detailed file, for repairing this provider. Any word")
         print("  in it that is not on PaperPull's fixed list is written as its")
