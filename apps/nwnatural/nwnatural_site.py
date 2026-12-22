@@ -618,7 +618,7 @@ def bill_list_opens(page) -> bool:
         collect_download_docs(page)
         return True
     except (SessionExpired, ListStopped) as e:
-        log.info("the bill history could not be read: %s", e)
+        log.info("the bill history could not be read: %s", type(e).__name__)
         return False
 
 

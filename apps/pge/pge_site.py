@@ -469,7 +469,7 @@ def goto_documents(page) -> bool:
                     return True
                 page.wait_for_timeout(500)
         except Exception as e:
-            log.info("documents URL %s failed: %s", url, e)
+            log.info("navigation to documents failed: %s", type(e).__name__)
     if is_safe_url(start_url) and not looks_signed_out(page) and start_url != page.url:
         try:
             page.goto(start_url, wait_until="domcontentloaded", timeout=15000)
@@ -487,7 +487,7 @@ def get_pagination_pages(page) -> List[int]:
             if opts:
                 return sorted([int(v) for v in opts if str(v).isdigit()])
     except Exception as e:
-        log.debug(f"Error getting pagination pages: {e}")
+        log.debug(f"Error getting pagination pages: {type(e).__name__}")
     return [1]
 
 
@@ -682,7 +682,7 @@ def next_page(page) -> bool:
             cand.click()
             return _wait_for_page_change(page, before, 0, 8)
     except Exception as e:
-        log.debug(f"next_page failed: {e}")
+        log.debug(f"next_page failed: {type(e).__name__}")
     return False
 
 
@@ -726,7 +726,7 @@ def collect_download_docs(page) -> List[dict]:
         if len(pages) > 1:
             goto_page_number(page, pages[0])
     except Exception as e:
-        log.debug(f"Error collecting docs: {e}")
+        log.debug(f"Error collecting docs: {type(e).__name__}")
     return results
 
 
@@ -1149,7 +1149,7 @@ def row_controls(row) -> list:
             if el is not None:
                 out.append(el)
     except Exception as e:
-        log.debug("text controls in row: %s", e)
+        log.debug("text controls in row: %s", type(e).__name__)
     # The selector queries too, for a history where they do answer.
     for sel in ("a, button, [role='button']", "lightning-button, lightning-formatted-url"):
         try:

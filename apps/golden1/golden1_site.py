@@ -495,7 +495,7 @@ def goto_documents(page) -> bool:
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
             page.wait_for_timeout(GOTO_WAIT_MS)
         except Exception as e:
-            log.info("goto %s failed: %s", url, e)
+            log.info("navigation failed: %s", type(e).__name__)
             continue
         dismiss_overlay(page)
         if looks_signed_out(page):
@@ -1009,7 +1009,7 @@ def open_vendor(page):
             log.info("View Documents opened no tab")
         return tab
     except Exception as e:
-        log.info("could not open the document vendor: %s", e)
+        log.info("could not open the document vendor: %s", type(e).__name__)
         _said(FAILED, error=_error_word(e))
     return None
 
@@ -1035,7 +1035,7 @@ def open_statement_history(page) -> bool:
                 log.info("opened the vendor's statement history")
                 return True
     except Exception as e:
-        log.info("statement history: %s", e)
+        log.info("statement history: %s", type(e).__name__)
     return False
 
 
@@ -1148,7 +1148,7 @@ def _mark_seen(page) -> None:
     try:
         page.evaluate(_MARK_JS, _SEEN_ATTR)
     except Exception as e:
-        log.info("could not mark the controls on the page: %s", e)
+        log.info("could not mark the controls on the page: %s", type(e).__name__)
 
 
 def _fresh(page):
@@ -1380,7 +1380,7 @@ def history_panels(page) -> List[dict]:
     try:
         got = page.evaluate(_PANELS_JS, STATEMENT_HISTORY_RE.pattern) or []
     except Exception as e:
-        log.info("could not read the account panels: %s", e)
+        log.info("could not read the account panels: %s", type(e).__name__)
         return []
     _assign_kinds(got)
     return got
@@ -1524,7 +1524,7 @@ def open_panel_history(page, panel: dict, trace: Optional[list] = None,
         pressable = link.is_enabled() and not _looks_disabled(link)
         link.click(timeout=5000)
     except Exception as e:
-        log.info("could not open a panel's statement history: %s", e)
+        log.info("could not open a panel's statement history: %s", type(e).__name__)
         if trace is not None:
             trace.append({"note": "a panel's statement history would not open", "panel": i,
                           "error": _error_word(e)})
@@ -1628,7 +1628,7 @@ def next_history_page(page, facts: Optional[dict] = None) -> bool:
     try:
         btn.click(timeout=5000)
     except Exception as e:
-        log.info("NEXT did not press: %s", e)
+        log.info("NEXT did not press: %s", type(e).__name__)
         facts["stopped"] = "NEXT would not press (%s)" % _error_word(e)
         return False
     started = time.monotonic()
@@ -2308,7 +2308,7 @@ def _control_dates(page, limit: int = 30) -> list:
             # never the page's own text.
             out.append(found or "no date, " + how)
     except Exception as e:
-        log.info("control dates: %s", e)
+        log.info("control dates: %s", type(e).__name__)
     return out[:limit]
 
 

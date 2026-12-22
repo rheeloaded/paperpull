@@ -185,3 +185,23 @@ def test_nothing_arriving_is_a_capture_failure_not_a_crash(tmp_path, monkeypatch
     assert app.stats["manual_review"] == 0 and failures
     assert not app.stats["new_files"]
     assert asked == [(2026, 10, "pdf")], "a CSV was asked for with no PDF saved"
+
+
+def test_deleted_month_and_year_csvs_get_their_names_back(tmp_path, monkeypatch):
+    StrictDelivery().install(monkeypatch)
+
+    def run():
+        app, _, _ = _app(tmp_path, monkeypatch)
+        app.paths = storage.Paths(tmp_path, app_spec=storage.SPEC)
+        app.progress = storage.JsonStore(app.paths.progress_json)
+        app.args.redownload = True
+        year = app_mod.App.statement_doc({"type": "Year", "year": 2026, "month": None})
+        year.category, year.summary = "Statement", "Annual Transactions"
+        app.process([*_months((2026, 10)), year])
+        return [Path(p) for p in app.stats["new_files"]]
+
+    original = run()
+    assert [p.suffix for p in original] == [".pdf", ".csv", ".csv"]
+    for p in original:
+        p.unlink()
+    assert run() == original

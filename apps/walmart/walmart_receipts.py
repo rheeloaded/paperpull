@@ -781,7 +781,7 @@ class App:
                 print("\nInterrupted. Progress is saved; run --resume to continue.")
                 raise
             except Exception as e:
-                log.exception("Unhandled failure on %s", purchase.key)
+                log.error("Purchase download failed: %s", type(e).__name__)
                 self._record_state(purchase, State.FAILED, notes=f"Unhandled error: {e}")
                 self.stats["failed"] += 1
             if outcome != OUTSIDE_DATES:
@@ -821,7 +821,7 @@ class App:
                     site.goto_details(page, purchase)
                 break
             except Exception as e:
-                log.warning("Details page failed (attempt %d): %s", attempt, e)
+                log.warning("Details page failed (attempt %d): %s", attempt, type(e).__name__)
                 if attempt == 2:
                     self._record_state(purchase, State.NEEDS_MANUAL_REVIEW,
                                        notes="Details page failed to load twice")
@@ -1004,7 +1004,7 @@ class App:
                 print(f"  {'Online invoice' if is_online else 'Store receipt'} captured.")
             return ok
         except Exception as e:
-            log.exception("PDF generation failed for %s", purchase.key)
+            log.error("PDF generation failed: %s", type(e).__name__)
             self._record_state(purchase, State.FAILED,
                                notes=f"PDF generation failed: {e}")
             self.stats["failed"] += 1
@@ -1049,7 +1049,7 @@ class App:
                 receipt_pdf.print_page_to_pdf(target_page, out_path)
             return
         except Exception as e:
-            log.warning("Live printToPDF failed (%s); trying fallbacks", e)
+            log.warning("Live printToPDF failed (%s); trying fallbacks", type(e).__name__)
         # Fallback: a print iframe still in the DOM.
         frame = site.find_printing_frame(target_page, wait_ms=2000)
         if frame is not None:
@@ -1058,7 +1058,7 @@ class App:
                 receipt_pdf.print_frame_to_pdf(target_page, frame, out_path)
                 return
             except Exception as e:
-                log.warning("Print-iframe capture failed (%s); falling back", e)
+                log.warning("Print-iframe capture failed (%s); falling back", type(e).__name__)
         # Last resort: the HTML snapshot captured at print() time.
         snapshot = receipt_pdf.get_print_snapshot(target_page)
         if snapshot:
@@ -1147,7 +1147,7 @@ class App:
                 printed_from = self._address_of(retry_page)
                 result = self._check(out_path, purchase, printed_from, counted)
             except Exception as e:
-                log.warning("Retry failed: %s", e)
+                log.warning("Retry failed: %s", type(e).__name__)
         if not result.ok:
             # Quarantine the questionable file; never mark Completed.
             quarantine = unique_path(self.paths.manual_review, out_path.name,
