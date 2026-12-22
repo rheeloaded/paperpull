@@ -358,10 +358,11 @@ def test_a_request_is_described_by_names_and_shapes_not_values():
 @pytest.mark.parametrize("body", [
     {"password": "sample"}, {"accountPIN": "sample"}, {"pass_code": "sample"},
     {"username": "u", "otp": "sample"}, {"clientSecret": "sample"}, {"memorableword": "sample"},
-    {"securityAnswer": "sample"}, {"operationName": "LoginMutation"},
-    {"operationName": "Authenticate"},
+    {"securityAnswer": "sample"}, {"operationName": "LoginMutation", "query": "mutation LoginMutation"},
+    {"operationName": "Authenticate", "variables": {}},
     *[{key: "sample"} for key in ("pw", "pwd", "passwort", "kennwort", "passphrase", "credential")],
-    [{"operationName": "DocumentList"}] * 10 + [{"operationName": "AccountSignIn"}],
+    [{"operationName": "DocumentList", "extensions": {}}] * 10 + [
+        {"operationName": "AccountSignIn", "extensions": {}}],
     {"variables": [{"input": {"security_answer": "sample"}}]},
 ])
 def test_a_sign_in_body_at_an_ordinary_address_is_not_described(body):

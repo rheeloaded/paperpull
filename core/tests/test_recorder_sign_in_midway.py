@@ -453,7 +453,6 @@ def test_numbered_page_buttons_keep_navigation_names_but_not_their_places(contex
 @pytest.mark.parametrize("control", [
     '<button aria-label="Account" data-testid="key-A"><span>A</span></button>',
     '<a href="#" title="Account">8</a>',
-    '<button value="7">Account</button>',
     '<input type=button value="8" aria-label="Account">',
     '<button aria-label="Account"><span>9</span><small>WXYZ</small></button>',
     '<button>9<small data-testid="key-nine">WXYZ</small></button>',
@@ -1415,9 +1414,13 @@ def test_a_pad_of_any_kind_beside_its_prompt_leaves_the_request_unread(context, 
     ("<button id=t>Page 2 of 4</button>", "Page 2 of 4"),
     ("<input id=t type=submit value=Download>", "Download"),
     ("<a id=t href='#d' title='Download statement'>3 PDF</a>", "Download statement"),
+    ("<button id=t name=page value=2>Next</button>", "Next"),
+    ("<span id=c>3</span> <span id=k>Documents</span><a id=t href='#d' aria-labelledby='c k'>open</a>",
+     "3 Documents"),
 ], ids=["next-arrow", "next-raquo", "download-glyph", "download-title", "download-icon-font",
         "icon-and-words", "badge", "access-key", "close", "show-more", "more-actions", "help",
-        "symbol-with-word-label", "word-and-number", "page-of", "submit-input", "count-of-files"])
+        "symbol-with-word-label", "word-and-number", "page-of", "submit-input", "count-of-files",
+        "button-sending-a-page", "named-by-two-elements"])
 def test_an_ordinary_control_keeps_its_name(context, bodies_read, control, label):
     page, rec = _start(context)
     page.evaluate("""html => {
@@ -1658,3 +1661,277 @@ def test_a_long_row_of_buttons_beside_a_prompt_is_not_walked(context):
     report = rec.stop()
     assert "sign_in_seen" not in report["dropped"]
     assert asked < 2000
+
+
+# -- Round 11 (#399) --------------------------------------------------------------
+# A dropdown named for its place, a pad of forms or of links, a pad named by
+# its own label, a radio named by its value, a telephone pad's last row, a
+# revealed password, a key in an address, a search in one, a later document,
+# a folded multipart header and a tab nobody recorded.
+
+def test_a_dropdown_named_first_keeps_no_option_whatever_its_id(context, bodies_read):
+    page, rec = _start(context)
+    page.evaluate("html => { document.body.innerHTML = html; }",
+                  "<h2>Enter your password</h2><select aria-label=First id=choice>%s</select>" % LETTERS)
+    page.select_option("select", "q")
+    with page.expect_response("**/api/documents"):
+        page.evaluate("send('/api/documents')")
+    page.wait_for_timeout(300)
+    report = rec.stop()
+    (step,) = report["steps"]
+    assert step["option"] == "" and report["dropped"]["sign_in_seen"] == 1 and bodies_read == []
+
+
+def test_a_pad_of_one_form_for_each_key_keeps_no_place_in_its_submit(context):
+    page, rec = _start(context)
+    page.evaluate("html => { document.body.innerHTML = html; }", "<h2>Enter your PIN</h2><div>" + "".join(
+        "<form onsubmit='event.preventDefault()'><button>%s</button></form>" % c for c in "1234567890") + "</div>")
+    page.click("text=5")
+    page.wait_for_timeout(300)
+    report = rec.stop()
+    assert [step["action"] for step in report["steps"]] == ["click", "submit"]
+    for step in report["steps"]:
+        assert step["label"] == "" and "structure" not in step
+        assert step["locator"] == {"how": "unresolved"}
+
+
+def test_a_key_alone_on_the_last_row_of_a_telephone_pad_keeps_no_count(context):
+    page, rec = _start(context)
+    page.evaluate("html => { document.body.innerHTML = html; }", "<div>" + "".join(
+        "<div>%s</div>" % "".join("<button>%s</button>" % c for c in row)
+        for row in ("123", "456", "789", "0")) + "</div>")
+    page.click("text=0")
+    (step,) = rec.stop()["steps"]
+    assert step["label"] == ""
+    node = step["structure"]["root"]
+    while not node.get("target"):
+        assert "child_count" not in node and "more" not in node
+        (node,) = node["children"]
+
+
+@pytest.mark.parametrize("radio", [
+    "<span><input type=radio name=l value=%s><span>%s</span></span>",
+    "<span><input type=radio name=l value=%s></span>",
+    "<span><span>%s</span><input type=radio name=l></span>",
+], ids=["value-and-beside", "value", "beside"])
+def test_a_radio_nothing_names_keeps_no_letter_of_its_value_or_beside_it(context, radio):
+    page, rec = _start(context)
+    page.evaluate("html => { document.body.innerHTML = html; }",
+                  "<div>" + "".join(radio.replace("%s", c) for c in "ABCDEFGHQZ") + "</div>")
+    page.locator("input").nth(8).click()
+    (step,) = rec.stop()["steps"]
+    assert step["action"] == "check" and step["label"] == ""
+    assert step["locator"] == {"how": "role", "role": "radio"}
+    _alone_on_its_way(step["structure"])
+
+
+def test_a_radio_named_yes_keeps_its_name(context):
+    page, rec = _start(context)
+    page.evaluate("html => { document.body.innerHTML = html; }",
+                  "<label><input type=radio name=a value=Y>Yes</label><label><input type=radio "
+                  "name=a value=N>No</label>")
+    page.click("input[value=Y]")
+    (step,) = rec.stop()["steps"]
+    assert step["label"] == "Yes"
+
+
+def test_a_label_never_reads_a_live_region_wrapped_with_its_field(context):
+    page, rec = _start(context)
+    page.evaluate("""() => {
+      document.body.innerHTML = '<label>Search <input id=q><span role=status id=st></span></label>' +
+        '<button id=b>Go</button>';
+      const q = document.getElementById('q');
+      q.addEventListener('input', () => { document.getElementById('st').textContent = q.value; });
+    }""")
+    page.fill("#q", "January")
+    page.click("#b")
+    page.wait_for_timeout(200)
+    fill, _ = rec.stop()["steps"]
+    assert fill["action"] == "fill" and fill["label"] == "Search"
+
+
+def test_a_label_inside_a_panel_the_page_announces_keeps_its_words(context):
+    page, rec = _start(context)
+    page.evaluate("html => { document.body.innerHTML = html; }",
+                  "<div aria-live=polite><label>Statement year <select><option>All</option>"
+                  "<option>Other</option></select></label></div>")
+    page.select_option("select", "Other")
+    (step,) = rec.stop()["steps"]
+    assert step["label"] == "Statement year" and step["option"] == "Other"
+
+
+def test_a_line_that_repeats_boarding_pass_beside_its_field_is_never_read(context):
+    page, rec = _start(context)
+    page.evaluate("""() => {
+      document.body.innerHTML = '<div><input id=q><p id=st></p></div><button id=b>Go</button>';
+      window.reads = 0;
+      const q = document.getElementById('q'), st = document.getElementById('st');
+      q.addEventListener('input', () => {
+        st.textContent = 'Results for ' + q.value;
+        const node = st.firstChild, text = node.data;
+        for (const name of ['data', 'nodeValue', 'textContent', 'wholeText'])
+          Object.defineProperty(node, name, {get() { window.reads++; return text; }});
+        for (const name of ['innerText', 'textContent'])
+          Object.defineProperty(st, name, {get() { window.reads++; return text; }});
+      });
+    }""")
+    page.fill("#q", "boarding pass")
+    page.wait_for_timeout(200)
+    page.click("#b")
+    page.wait_for_timeout(200)
+    rec.stop()
+    assert page.evaluate("window.reads") == 0
+
+
+@pytest.mark.parametrize("body", [
+    {"form": {"operationName": "Download"}, "year": 1},
+    {"operationName": "Download", "year": 1},
+    [{"operationName": "Download", "year": 1}],
+], ids=["nested", "outer", "batch-item"])
+def test_a_forms_own_operation_name_is_never_decoded(context, monkeypatch, body):
+    seen = []
+    loads = json.loads
+    monkeypatch.setattr(json, "loads", lambda raw, *a, **k: (
+        sys._getframe(1).f_globals.get("__name__") == recorder.__name__ and b"Download" in (
+            raw if isinstance(raw, (bytes, bytearray)) else str(raw).encode()) and seen.append(raw),
+        loads(raw, *a, **k))[1])
+    page, rec = _start(context)
+    with page.expect_response("**/api/form"):
+        page.evaluate("""body => fetch('/api/form', {method: 'POST',
+          headers: {'content-type': 'application/json'}, body: JSON.stringify(body)})""", body)
+    page.wait_for_timeout(300)
+    (entry,) = rec.stop()["requests"]
+    assert "operation" not in entry and '"operation":' not in json.dumps(entry.get("post_items"))
+    assert seen == []
+
+
+def test_a_graphql_call_still_names_its_operation(context):
+    page, rec = _start(context)
+    with page.expect_response("**/api/graphql"):
+        page.evaluate("""() => fetch('/api/graphql', {method: 'POST',
+          headers: {'content-type': 'application/json'},
+          body: JSON.stringify({operationName: 'Statements', query: 'query Statements { a }'})})""")
+    page.wait_for_timeout(300)
+    (entry,) = rec.stop()["requests"]
+    assert entry["operation"] == "Statements"
+
+
+def test_a_key_named_in_an_address_never_leaves(context):
+    page, rec = _start(context)
+    page.evaluate("html => { document.body.innerHTML = html; }", "<div>" + "".join(
+        "<button onclick=\"fetch('/api/key/%s?d=%s')\">%s</button>" % (w, w, c) for c, w in zip(
+            "1234567890", "one two three four five six seven eight nine zero".split())) + "</div>")
+    with page.expect_response("**/api/**"):
+        page.click("text=7")
+    page.wait_for_timeout(300)
+    report = rec.stop()
+    (entry,) = report["requests"]
+    assert entry["url"].endswith("/api/key/aaaaa") and "query" not in entry
+    assert "seven" not in json.dumps(report)
+
+
+def test_a_key_named_in_a_request_body_never_leaves(context):
+    page, rec = _start(context)
+    page.evaluate("""html => { document.body.innerHTML = html; window.press = (name) =>
+      fetch('/api/press', {method: 'POST', headers: {'content-type': 'application/json'},
+                           body: JSON.stringify({[name]: true})}); }""", "<div>" + "".join(
+        "<button onclick=\"press('%s')\">%s</button>" % (w, c) for c, w in zip(
+            "1234567890", "one two three four five six seven eight nine zero".split())) + "</div>")
+    with page.expect_response("**/api/press"):
+        page.click("text=7")
+    page.wait_for_timeout(300)
+    report = rec.stop()
+    (entry,) = report["requests"]
+    assert entry["post_keys"] == ["aaaaa"] and "seven" not in json.dumps(report)
+
+
+def test_a_search_in_an_address_leaves_as_its_shape(context):
+    page, rec = _start(context)
+    with page.expect_response("**/api/search**"):
+        page.evaluate("fetch('/api/search?query=January&docType=STATEMENT&searchText=Tax')")
+    page.wait_for_timeout(300)
+    (entry,) = rec.stop()["requests"]
+    assert entry["query"] == "query=aaaaaaa&docType=STATEMENT&searchText=aaa"
+
+
+@pytest.mark.parametrize("markup", [
+    "<h2>Enter your PIN</h2><div>" + "".join("<a href='#'>%s</a> " % c for c in "1234567890") + "</div>",
+    "<div role=group aria-label='Enter your PIN'>" + "".join(
+        "<button>%s</button>" % c for c in "1234567890") + "</div>",
+    "<input type=text autocomplete=current-password name=field1>",
+], ids=["links", "named-group", "revealed-password"])
+def test_a_pad_of_links_a_named_pad_or_a_revealed_password_leaves_the_request_unread(
+        context, bodies_read, markup):
+    page, rec = _start(context)
+    page.evaluate("html => { document.body.innerHTML = html; }", markup)
+    page.wait_for_timeout(200)
+    with page.expect_response("**/api/documents"):
+        page.evaluate("send('/api/documents')")
+    page.wait_for_timeout(300)
+    report = rec.stop()
+    assert report["dropped"]["sign_in_seen"] == 1 and bodies_read == []
+    _unread(report)
+
+
+def test_a_document_after_a_sign_in_never_sends_an_option(context):
+    PAGES["/after"] = "<select aria-label=Choice>%s</select>" % LETTERS
+    page, rec = _start(context)
+    page.evaluate("document.body.insertAdjacentHTML('beforeend', '<input type=password>')")
+    sent = []
+    real = rec._record_event
+    rec._record_event = lambda record, *a, **k: (sent.append(record), real(record, *a, **k))[1]
+    page.wait_for_timeout(200)
+    page.goto(HOST + "/after")
+    page.wait_for_timeout(300)
+    page.select_option("select", "q")
+    page.wait_for_timeout(300)
+    report = rec.stop()
+    assert report["dropped"]["sign_in_seen"] == 1
+    assert [record.get("option") for record in sent] == [None]
+    assert [step["option"] for step in report["steps"]] == [""]
+
+
+@pytest.mark.parametrize("head", [
+    'Content-Disposition: form-data;\r\n name="password"',
+    "Content-Disposition: form-data; name*=utf-8''password",
+], ids=["folded", "encoded-name"])
+def test_a_multipart_password_with_an_unusual_header_is_not_read(context, decoded, head):
+    page, rec = _start(context)
+    body = "--bb\r\n%s\r\n\r\n%s\r\n--bb--\r\n" % (head, CANARY)
+    with page.expect_response("**/api/upload"):
+        page.evaluate("""body => fetch('/api/upload', {method: 'POST',
+          headers: {'content-type': 'multipart/form-data; boundary=bb'}, body})""", body)
+    page.wait_for_timeout(300)
+    report = rec.stop()
+    (entry,) = report["requests"]
+    assert entry["shape"] in (recorder.NOT_READ, recorder.NOT_CHECKED)
+    assert CANARY.lower() not in json.dumps(report).lower() and decoded == []
+
+
+def test_a_tab_opened_by_a_tab_nobody_recorded_is_not_recorded(context):
+    other = context.new_page()
+    other.goto(HOST + "/docs")
+    page, rec = _start(context)
+    with context.expect_page() as opened:
+        other.evaluate("window.open('/docs')")
+    popup = opened.value
+    popup.wait_for_load_state()
+    popup.click("#list")
+    popup.wait_for_timeout(300)
+    report = rec.stop()
+    assert report["steps"] == [] and report["requests"] == []
+
+
+def test_a_name_that_only_mentions_a_password_leaves_only_its_own_request_unread(context, bodies_read):
+    page, rec = _start(context)
+    with page.expect_response("**/api/preferences"):
+        page.evaluate("""() => fetch('/api/preferences', {method: 'POST',
+          headers: {'content-type': 'application/json'},
+          body: JSON.stringify({showPasswordHelp: false})})""")
+    page.wait_for_timeout(300)
+    _press(page, page, "#list")
+    report = rec.stop()
+    assert "sign_in_seen" not in report["dropped"]
+    saved, listed = report["requests"]
+    assert saved["shape"] == recorder.NOT_READ and "post_keys" not in saved
+    assert listed["post_keys"] == ["year"] and report["steps"][0]["label"] == "Show"

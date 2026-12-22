@@ -266,7 +266,7 @@ def test_an_operation_name_that_is_not_text_is_left_out(name):
 
 def test_an_operation_name_and_keys_are_shaped_and_cut():
     rec, page = recording()
-    item = {"operationName": "x" * 500 + MERCHANT, LETTERS: 1}
+    item = {"operationName": "x" * 500 + MERCHANT, "query": "q", LETTERS: 1}
     item.update({"k%02d" % i: i for i in range(40)})
     page.emit("response", graphql([item]))
     one = rec.requests[0]["post_items"][0]
