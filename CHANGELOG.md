@@ -46,6 +46,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
 - NetBenefits restores a deleted combined statement under its recorded name
   when you use Download again from another plan it covers.
 
+### Added
+
+- A guide to helping with a missing provider, from recording one trip to
+  a document to starting an app that downloads nothing until it is built.
+
 ## [0.81.0] - 2026-12-20
 
 Santander Bank in the United States is a new app, contributed and run on a

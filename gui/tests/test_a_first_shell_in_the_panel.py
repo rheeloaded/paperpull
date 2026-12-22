@@ -53,9 +53,13 @@ def _rows():
     return {r["app"]: r for r in app_module.account_rows()}
 
 
-def test_the_cards_mark_the_five_shells_and_nothing_else():
-    assert sorted(s for s, c in CARDS.items() if c.get("shell") is True) == \
-        ["cibc", "mbna", "officedepot", "progressive", "samsclub"]
+SHELLS = {
+    "cibc", "mbna", "officedepot", "progressive", "samsclub",
+}
+
+
+def test_the_cards_mark_the_shells_and_nothing_else():
+    assert {s for s, c in CARDS.items() if c.get("shell") is True} == SHELLS
 
 
 def test_each_row_says_whether_it_is_a_shell(root):

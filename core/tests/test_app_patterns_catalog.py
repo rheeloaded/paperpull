@@ -10,6 +10,11 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 DOCS = REPO / "docs"
 
+# Keep the survey at its audited commit. Account for later additions by
+# name until the next audit, without inferring a working route for them.
+AFTER_AUDIT = [
+]
+
 
 @pytest.fixture(scope="module")
 def catalog():
@@ -20,7 +25,7 @@ def test_the_survey_names_every_app_once(catalog):
     assert re.fullmatch("[0-9a-f]{40}", catalog["audited_commit"])
     date.fromisoformat(catalog["generated"])
     folders = sorted(p.name for p in (REPO / "apps").iterdir() if p.is_dir())
-    assert sorted(a["name"] for a in catalog["apps"]) == folders
+    assert sorted([a["name"] for a in catalog["apps"]] + AFTER_AUDIT) == folders
     assert all(type(a["test_count"]) is int and a["test_count"] > 0 for a in catalog["apps"])
 
 

@@ -32,6 +32,15 @@ new documents can go straight into Paperless. Both are free.
 
 **Watch it:** a [77-second demo](https://youtu.be/TfeOMngCgLM) on the real panel with made-up accounts. **Website:** [paperpull.net](https://paperpull.net), with the [getting-started guide](https://paperpull.net/guide.html), the [provider directory](https://paperpull.net/providers.html), the [Paperless-ngx tutorial](https://paperpull.net/paperless.html) and the [FAQ](https://paperpull.net/faq.html) (the most asked questions are also [below](#faq)). **Download:** the [latest release](https://github.com/rheeloaded/paperpull/releases/latest), Windows 10 or 11 and macOS on Apple Silicon or Intel, Linux from source. **Self-hosting** takes the Docker image `ghcr.io/rheeloaded/paperpull-server` and [three steps](#paperpull-server).
 
+## Help PaperPull support your bank, store, or service.
+
+1. **Help someone add it.** Record how you reach a document and help test
+   the result. No AI subscription or programming required.
+   [Start here](docs/contribute/README.md).
+2. **Build it with your AI assistant.** Your assistant handles the technical
+   work while you sign in yourself, show where documents are and check the
+   results. [See what you need](docs/contribute/README.md#build-it-with-your-ai-assistant).
+
 ## Get started
 
 1. Download PaperPull from the
@@ -74,7 +83,7 @@ signed installer and automatic updates. Or download it free from the
 [Releases page](https://github.com/rheeloaded/paperpull/releases). Nothing
 is held back from the free build. See [Support](#support).
 
-One hundred two providers are supported today, all built on the same pattern.
+One hundred two providers are supported today.
 Seventeen more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
 Hanseatic Bank, Republic Services, comdirect, AOK, CHECK24, BW-Bank and norisbank, are built and
 waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/28),
@@ -1016,19 +1025,19 @@ first version takes no programming (see
 ### What happens when a provider changes its website?
 
 That provider may stop working until it is repaired. Each provider is a
-small app of its own, and everything it knows about a site lives in one
-file, so a redesign breaks only that provider and the repair is usually
-small. Press **Get help** in its **More** menu, make a support report, and
+separate app, so a redesign usually affects only that provider. Press
+**Get help** in its **More** menu, make a support report, and
 [report it](https://github.com/rheeloaded/paperpull/issues/new?template=app-broke.yml).
 Documents you already saved stay saved.
 
 ### Is a support report safe to attach to an issue?
 
-Yes, it is built for that. **Make the report**, under **Get help** in a
+Check it first. **Make the report**, under **Get help** in a
 provider's **More** menu, saves a file whose name starts with `survey-`. It holds
-counts and states and no text from your account, and it is the file to
-attach. Never attach a password, a browser profile folder, a token or an
-unredacted statement to anything you post.
+counts and states. Read it in private. When unsure, describe the step
+that stopped and leave the file on your computer. Never attach a password,
+a browser profile folder, a token or an unredacted statement to anything
+you post.
 
 ### How do I know the download is genuine?
 
@@ -1062,32 +1071,18 @@ session only while the browser runs.
 
 ## Contributing a provider
 
-No one has accounts everywhere, so **PaperPull grows when people add the
-providers they use.** If a bank, card, brokerage, utility, telecom, or retailer
-you use isn't here yet, you're the ideal person to add it:
-
-- 📖 **[Adding a provider](docs/adding-a-provider.md)**, a step-by-step guide
-  (clone the closest app, rewrite one file, stay read-only, test, submit).
-- **[App patterns](docs/app-patterns.md)** compares how providers list and save
-  documents at audited commit `e5423dc547f0b0a7ac4b860671474c801f8cf633`.
-- 📋 **[PROVIDERS.md](PROVIDERS.md)**, what's supported and what's requested;
-  claim one so nobody builds it twice.
-- 📥 Can't build it yourself? [Request a provider](https://github.com/rheeloaded/paperpull/issues/new/choose)
-  and someone with that account may pick it up.
-- 🎬 **[Testing a provider](docs/testing-a-provider.md)**, for people who have
-  the account but do not write code. Sign in, press **Record steps** in Get
-  help, click your way to one document, and send back what the app wrote
-  down. That is usually all
-  it takes to turn a scaffold into a working app.
-
-Every contribution keeps the **read-only, local, no-credentials** design, see
-[CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+[Start with the two choices](docs/contribute/README.md). Check
+[the provider list](PROVIDERS.md) and existing requests first.
+[Testing a provider](docs/testing-a-provider.md) walks through Record steps.
+For development, see [Adding a provider](docs/adding-a-provider.md),
+[App patterns](docs/app-patterns.md), [CONTRIBUTING.md](CONTRIBUTING.md)
+and [SECURITY.md](SECURITY.md).
 
 ## Status & roadmap
 
 - ✅ All **one hundred twenty-four** apps pass their tests, the one hundred two that are
   supported, the seventeen still waiting for a tester and the CIBC, MBNA,
-  Progressive, Office Depot and Sam's Club shells, 64,696 of them
+  Progressive, Office Depot and Sam's Club shells, 64,734 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).
