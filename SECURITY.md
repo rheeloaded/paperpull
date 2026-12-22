@@ -47,7 +47,7 @@ The `.gitignore` already blocks all of the following. Do not override it.
     American Family, Apple Card, AT&T, Bank of America, Best Buy, Bilt, Chase, Chase Business,
     Coinbase, Costco, Discover, Discover Bank, Dominion, eBay, E*TRADE, Fairfax Water, First
     Horizon, Golden 1, Hanseatic Bank, ING, Interactive Brokers, Kaiser Permanente, M&T, Meijer, Mercury, Nelnet, Newrez,
-    PayPal, PG&E, RedCard, Santander, SBA, Shelby County, Simmons Bank, SimpliSafe, SMUD,
+    PayPal, PG&E, RedCard, Santander, Santander Bank, SBA, Shelby County, Simmons Bank, SimpliSafe, SMUD,
     Sparkasse Pforzheim Calw, Spectrum, Starlink,
     State Farm, T-Mobile, TreasuryDirect, U.S. Bank, Vanguard, Venmo and
     Wells Fargo) decide which of the page's controls may be
@@ -85,6 +85,38 @@ The `.gitignore` already blocks all of the following. Do not override it.
     Hanseatic Bank presses only the Postbox history control and a uniquely
     matched document link. Its downloads must be blobs from its banking
     origin. Any verification is completed by the person in the browser.
+    Santander Bank presses only a mortgage statement's own link, whose whole
+    words must be exactly its statement ID, a bank statement's own PDF icon,
+    and the list's next and previous page arrows, and none of them when it
+    would submit a form. The PDF icon opens a new tab at Santander's own
+    hosts. That tab's first request is canceled and made once from the
+    statements page, with no redirect followed, and the tab is closed. It is
+    read only when the browser's own ids say that the one new tab the
+    statements tab opened is making it. What any other tab sends is passed on
+    without being looked at, and no other tab is closed. A request that is a
+    form is made again only to the statements host, and none the press brings
+    is let through when its address names an action, such as a payment or a
+    sign-in. The names of its fields are held to the same only in that one
+    new tab, before its first page has loaded. Two names of the form Santander
+    sends for a PDF read like an action and are let pass, `authenticationType`
+    and `dse_applicationName`, when the two fields that say what the form does
+    are there. The values of those two, `dse_operationName` and
+    `dse_nextEventName`, are looked at for a word of moving money or of
+    changing a setting, which refuses the form, and are not kept, logged or
+    written. No other value is
+    looked at. What the statements tab itself
+    sends is never read. A press that opens more than one tab stops the run.
+    A tab that opened before the press, and a download asked for before it,
+    are never taken for the statement's. A press that brings more than one
+    download saves none, and so does one during which the person presses
+    anything else in the statements tab or its frames. To tell a download by its own load, the answer to a
+    load in the statements tab, in a tab it opened or in a frame, when it is
+    no page, is given a file name made up for it. Nothing else in it is
+    changed, and no address is kept for this. A page arrow has to stand in
+    the list's own pager and name no action. While a press is made, page
+    arrows included, the statements tab and a tab it opens load no page of
+    another site, a redirect's included, and a PDF from any other host is
+    refused.
     Republic Services presses only an invoice's own link, whose whole
     words must be exactly the invoice number of a row it listed. It takes
     the PDF only from the tab that link opens, at an Amazon S3 address of
@@ -240,7 +272,7 @@ The `.gitignore` already blocks all of the following. Do not override it.
     DKB, E-ZPass Virginia, FedEx, Fidelity, Fidelity Direct, Gap, GitHub,
     Home Depot, Invest529, IRS, Kroger, Lowe's, Marin Water, MBNA, MILITARY STAR, myPay,
     NetBenefits, NW Natural, Office Depot, Optum Bank, Paylocity, Poppins Payroll, Portland General Electric,
-    Progressive, Raisin, Renault Bank direkt,
+    Progressive, Raisin, Renault Bank direkt, Rocket Mortgage,
     Sam's Club, Scalable Capital, SDG&E, Sonic, Stripe, Strike, Trade Republic, TSP, Tualatin Water, Uber, Ubiquiti Store, UKG, UPS,
     Verizon Mobile and Ziply Fiber) open the provider's
     pages by their address and read them, or ask for the same lists and

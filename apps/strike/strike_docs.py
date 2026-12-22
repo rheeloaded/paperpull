@@ -963,7 +963,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
@@ -1019,7 +1020,8 @@ class App:
             print("     run asks for the CSV alone.")
             return False
         pdf = Path(doc.pdf_path)
-        target = unique_path(pdf.parent, as_csv(pdf.name), self.config["max_path_length"])
+        target = unique_path(pdf.parent, as_csv(pdf.name), self.config["max_path_length"],
+                             owner=doc.key)
         write_bytes(target, data)
         doc.csv_path, doc.csv_ok = str(target), True
         # Listed with its PDF, so a Rename or a move takes both.
@@ -1039,7 +1041,8 @@ class App:
                             self.config["max_path_length"])
         if named.name != filename:
             self.stats["duplicate_filenames"] += 1
-        target = unique_path(named.parent, as_csv(named.name), self.config["max_path_length"])
+        target = unique_path(named.parent, as_csv(named.name), self.config["max_path_length"],
+                             owner=doc.key)
         data = site.statement_bytes(page, doc.year, None, "csv")
         why = site.csv_problem(data, doc.year, None) if data else "nothing came back"
         if why:
@@ -1155,7 +1158,6 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             scope = ", ".join(self.config.get("document_types", []))
             print(f"This downloads ALL available Strike documents ({scope}).")
@@ -1163,6 +1165,7 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
+        self.stats["mode"] = mode_name
         self.cmd_discover()
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
@@ -1173,7 +1176,7 @@ class App:
         self.stats["mode"] = "resume"
         if self.no_tax_section:
             self._stop_on_tax_contradiction()
-        docs = [d for d in self._select() if not self._already_done(d)]
+        docs, waiting = listing.resume_batch(self)
 
         def carry_on(left):
             self.process(left, dry_run=self.args.dry_run)
@@ -1184,10 +1187,13 @@ class App:
 
         if not docs and (self._tax_left_unread() or self._tax_not_asked()):
             listing.before_resume(self)
-            print("Nothing left to %s from the documents listed so far."
-                  % ("continue" if under_panel() else "resume"))
+            if waiting:
+                listing.say_waiting(waiting)
+            else:
+                print("Nothing left to %s from the documents listed so far."
+                      % ("continue" if under_panel() else "resume"))
             self._stop_if_tax_unread()
-        listing.resume(self, docs, carry_on)
+        listing.resume(self, docs, carry_on, waiting=waiting)
 
     def cmd_rename(self):
         """Rename what is already downloaded, without downloading it again.
@@ -1233,7 +1239,10 @@ class App:
             except OSError:
                 there = False
             if there:
-                problem = self._csv_file_problem(beside)
+                # A CSV beside a PDF is a monthly statement's, and is checked
+                # as one, so an annual export saved there is refused (#305).
+                # Only that a month is asked for matters, as no year is.
+                problem = self._csv_file_problem(beside, month=1)
                 if problem:
                     bad += 1
                     print(f"  BAD {beside.name}: {problem}")
@@ -1253,9 +1262,10 @@ class App:
         return f if isinstance(f, str) else ""
 
     @staticmethod
-    def _csv_file_problem(path: Path) -> str:
+    def _csv_file_problem(path: Path, month: Optional[int] = None) -> str:
         try:
-            return site.csv_problem(intake.read_file(path, "A saved statement CSV"))
+            return site.csv_problem(intake.read_file(path, "A saved statement CSV"),
+                                    None, month)
         except intake.TooLarge:
             return "the file is larger than a statement CSV can be"
         except OSError:

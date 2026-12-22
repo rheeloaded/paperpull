@@ -378,9 +378,10 @@ def test_review_names_command_says_what_to_do_when_the_app_is_not_found(tmp_path
 # app on it.
 NEEDS = ("paperpull_core", "playwright", "pypdf")
 
-# The app's own script, replaced by one that also says which Python ran it.
-FAKE_APP_SAYS_WHERE = ("import sys\nprint('APP GOT', sys.argv[1:])\n"
-                       "print('RAN ON', sys.executable)\nsys.exit(4)\n")
+# The app's script, replaced by one that says where and on which Python it ran.
+FAKE_APP_SAYS_WHERE = ("import os, sys\nprint('APP GOT', sys.argv[1:])\n"
+                       "print('RAN ON', sys.executable)\n"
+                       "print('RAN IN', os.getcwd())\nsys.exit(4)\n")
 
 # Every kind of launcher that runs an app, as (app, launcher, its script, its
 # flag). PG&E's login.bat chooses its Python before its banner, the rest
@@ -527,6 +528,88 @@ def test_login_outside_a_checkout_asks_for_its_own_setup(launcher, tmp_path):
     assert "This app is not set up yet - run %s first." % own in r.stdout, r.stdout + r.stderr
     assert "APP GOT" not in r.stdout
     assert r.returncode == 1
+
+
+# A checkout's follow-up hands Git Bash's /c/ path to Windows Python, which
+# reads it as C:\c\. The command is for a Mac, so Windows skips those two.
+@pytest.mark.parametrize("layout", [pytest.param("checkout", marks=pytest.mark.skipif(
+                                        WINDOWS, reason="a Mac command run by Windows Python")),
+                                    "standalone", "nested-standalone",
+                                    pytest.param("symlinked", marks=pytest.mark.skipif(
+                                        WINDOWS, reason="a Mac command run by Windows Python")),
+                                    "python3-only",
+                                    pytest.param("non-executable-python", marks=pytest.mark.skipif(
+                                        WINDOWS, reason="requires Unix execute permissions")),
+                                    pytest.param("windows-venv-only", marks=pytest.mark.skipif(
+                                        WINDOWS, reason="requires a Unix host")),
+                                    pytest.param("both-venvs", marks=pytest.mark.skipif(
+                                        WINDOWS, reason="requires a Unix host"))])
+def test_login_prints_a_followup_command_that_runs_from_another_folder(layout, tmp_path):
+    bash = _bash()
+    if not bash:
+        pytest.skip("no bash to run a .command with")
+    app, script = "santander", "santander_docs.py"
+    parent = tmp_path / "PaperPull's folders"
+    shared = layout in ("python3-only", "non-executable-python", "windows-venv-only")
+    folder = _checkout_with(parent, app, "login.command", script, shared=shared, own=not shared)
+    root = folder.parents[1]
+    venv = folder / ".venv"
+    stubs = None
+    if layout in ("windows-venv-only", "both-venvs"):
+        python = venv / "Scripts" / "python.exe"
+        python.parent.mkdir(parents=True)
+        python.write_bytes(b"")
+    if layout in ("python3-only", "non-executable-python"):
+        # The dispatcher would choose this Python, which cannot run the app.
+        python = venv / "bin" / ("python3" if layout == "python3-only" else "python")
+        python.parent.mkdir(parents=True)
+        python.write_text("#!/bin/sh\nexit 5\n", encoding="utf-8", newline="\n")
+        python.chmod(0o755 if layout == "python3-only" else 0o644)
+    if shared:
+        venv = root / "gui" / ".venv"
+        stubs = _stubs(tmp_path)
+    shutil.copy2(REPO / "paperpull.py", root)
+    shutil.copy2(REPO / "paperpull", root)
+    (root / "paperpull").chmod(0o644)
+    if layout in ("standalone", "nested-standalone"):
+        installs = root / "installs" if layout == "nested-standalone" else parent
+        folder = installs / app
+        folder.mkdir(parents=True)
+        shutil.copy2(REPO / "apps" / app / "login.command", folder)
+        (folder / script).write_text(FAKE_APP_SAYS_WHERE, encoding="utf-8")
+        venv = folder / ".venv"
+        _venv(venv)
+
+    launcher = folder / "login.command"
+    if layout == "symlinked":
+        shortcut = tmp_path / "Shortcuts" / "Santander"
+        shortcut.parent.mkdir()
+        try:
+            shortcut.symlink_to(folder, target_is_directory=True)
+        except OSError as e:
+            if not WINDOWS or e.winerror != 1314:
+                raise
+            pytest.skip("Windows does not allow this user to create symlinks")
+        launcher = shortcut / launcher.name
+
+    r = _launch(tmp_path, launcher, stubs, "spouse")
+    assert r.returncode == 4, r.stdout + r.stderr
+    assert os.path.samefile(_ran_in(r.stdout), venv), r.stdout + r.stderr
+    lines = r.stdout.splitlines()
+    command = lines[lines.index("4. Then run:") + 1].strip()
+
+    env = dict(os.environ, APPS_ROOT=str(tmp_path / "other apps"))
+    if stubs is not None:
+        env["PYTHONPATH"] = str(stubs)
+    r = subprocess.run([bash, "-c", command], cwd=tmp_path, env=env,
+                       capture_output=True, text=True)
+    assert r.returncode == 4, r.stdout + r.stderr
+    assert "APP GOT ['--pilot', '--config', 'config.spouse.json', '--max-docs', '1']" in r.stdout
+    working_folder = re.search(r"^RAN IN (.+)$", r.stdout, re.M)
+    assert working_folder and os.path.samefile(working_folder[1], folder), r.stdout + r.stderr
+    assert os.path.samefile(_ran_in(r.stdout), venv), r.stdout + r.stderr
+    if layout in ("checkout", "symlinked", "windows-venv-only", "both-venvs"):
+        assert "paperpull.py" in command, command
 
 
 def _block(lines: list, first: str, last: str) -> list:

@@ -514,7 +514,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
@@ -639,8 +640,8 @@ class App:
             print(f"{d.date}  {d.summary}  left for a download by hand, as its title "
                   "reads like an account action.")
         self.stats["by_hand"] += len(held)
-        docs = [d for d in self._select() if not self._already_done(d)]
-        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))
+        docs, waiting = listing.resume_batch(self)
+        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting)
 
     def cmd_rename(self):
         """Rename what is already downloaded, without downloading it again.

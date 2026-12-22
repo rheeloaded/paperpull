@@ -117,14 +117,15 @@ def test_the_plural_cards_statement_is_saved_from_its_own_panel(vendor, tmp_path
 D = "2026-08-20"
 
 
-def _saved(app, folder, title, account, heading, state=State.COMPLETED.value, ok=True):
+def _saved(app, folder, title, account, heading, state=State.COMPLETED.value, ok=True, path=None):
     """One record, index row and file, as 0.41.0 leaves them."""
     category, summary, conf = doc_types.classify_document(title, app.rules)
     doc = golden1_docs.Document(title=title, category=category, summary=summary,
                                 date=D, confidence=conf, account=account)
     rec = doc.to_dict()
-    name = storage.build_pdf_filename(D, summary, "", record=rec)
-    path = storage.unique_path(folder, name)
+    if path is None:
+        name = storage.build_pdf_filename(D, summary, "", record=rec)
+        path = storage.unique_path(folder, name)
     path.write_bytes(b"%PDF-1.7 " + heading.encode() + b" " + D.encode())
     rec.update(state=state, downloaded_ok=ok, pdf_filename=path.name, pdf_path=str(path))
     app.index_csv.append_rows([{
@@ -160,8 +161,8 @@ def test_a_checking_file_sharing_the_cards_file_name_keeps_its_own_name(tmp_path
 
 def test_a_name_freed_by_a_deleted_file_is_never_taken_for_the_cards(tmp_path, monkeypatch):
     """The member deletes each file once paperless has it. The card's file of
-    that day is gone, checking's of the same day arrives later under the
-    freed name, and no later Discover retitles checking's row."""
+    that day is gone, checking's of the same day gets the next name,
+    and no later Discover retitles checking's row."""
     statements = tmp_path / "Statements"
     statements.mkdir()
     app = T.make_app(tmp_path)
@@ -173,15 +174,14 @@ def test_a_name_freed_by_a_deleted_file_is_never_taken_for_the_cards(tmp_path, m
     again = T.make_app(tmp_path)
     checking_file = _saved(again, statements, "Account Statement - August 20, 2026", "",
                            T.CHECKING)
-    assert checking_file == card_file
+    assert checking_file == card_file.with_name(card_file.stem + " (2).pdf")
     again.discovery.save()
     again.progress.save()
     third = T.make_app(tmp_path)
     T.discover(third, T.raw_docs(T.now(T.CHECKING, PLURAL), {0: [D], 1: [D]}), monkeypatch)
-    titles = sorted(r["Document Title"] for r in third.index_csv.read_all()
-                    if r["PDF Full Path"] == str(checking_file))
-    assert titles == ["Account Statement - August 20, 2026",
-                      "Credit Card Statement - August 20, 2026"], titles
+    titles = sorted((r["Document Title"], r["PDF Full Path"]) for r in third.index_csv.read_all())
+    assert titles == [("Account Statement - August 20, 2026", str(checking_file)),
+                      ("Credit Card Statement - August 20, 2026", str(card_file))], titles
 
 
 def test_a_repair_whose_mark_was_lost_still_takes_no_later_row(tmp_path, monkeypatch):
@@ -200,8 +200,9 @@ def test_a_repair_whose_mark_was_lost_still_takes_no_later_row(tmp_path, monkeyp
         rec.pop("index_carried", None)
     lost.progress.save()
     card_file.unlink()
+    # An older release could save checking under the deleted card's name.
     checking_file = _saved(lost, statements, "Account Statement - August 20, 2026", "",
-                           T.CHECKING)
+                           T.CHECKING, path=card_file)
     lost.discovery.save()
     lost.progress.save()
     third = T.make_app(tmp_path)

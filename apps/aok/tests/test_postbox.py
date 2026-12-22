@@ -451,7 +451,7 @@ def test_a_page_that_cannot_be_counted_after_the_load_still_stops_as_before():
     assert site.shape_facts()["after_reload"] == {"dialog_shown": False}
 
 
-def test_an_unexplained_query_names_only_what_is_on_the_fixed_list():
+def test_an_unexplained_query_names_only_what_is_on_the_fixed_list_and_counts_the_rest_as_place_nought():
     url = ("https://api.aok.de/in-and-outbox/postbox-entries?page=0&size=10&"
            "filter=anything&Zk9x=secret&sort=createdAt,desc&type=7&pageNumber=2")
     page = Page(answers=[Resp(url, listing())])
@@ -460,6 +460,7 @@ def test_an_unexplained_query_names_only_what_is_on_the_fixed_list():
     assert facts["query_params"] == 7 and facts["query_unexplained"] == 4
     assert facts["query_named"] == [
         {"entry": site.NAMED_QUERY_PARAMS.index("filter") + 1, "kind": "word"},
+        {"entry": 0, "kind": "word"},
         {"entry": site.NAMED_QUERY_PARAMS.index("type") + 1, "kind": "number"},
         {"entry": site.NAMED_QUERY_PARAMS.index("pagenumber") + 1, "kind": "number"}]
     assert "secret" not in repr(facts) and "Zk9x" not in repr(facts)
@@ -469,7 +470,7 @@ def test_an_unexplained_query_names_only_what_is_on_the_fixed_list():
     ("filter=true&tenant=7", [("filter", "yes or no"), ("tenant", "number")]),
     ("q=&folder=sent&token=0f3a9c1d-aaaa-4bbb-8ccc-123456789abc",
      [("q", "empty"), ("folder", "word"), ("token", "id code")]),
-    ("Zk9x=hunter2&year=2026-x1", [("year", "other")])])
+    ("Zk9x=hunter2&year=2026-x1", [(None, "other"), ("year", "other")])])
 def test_the_failure_file_says_which_listed_parameter_with_what_kind_of_value_as_written(
         query, named, tmp_path, monkeypatch):
     app = _app(tmp_path, "--discover")
@@ -482,7 +483,8 @@ def test_the_failure_file_says_which_listed_parameter_with_what_kind_of_value_as
     extra = report["extra"]
     assert extra["list_query_unknown"] is True
     assert extra["query_named"] == [
-        {"entry": site.NAMED_QUERY_PARAMS.index(name) + 1, "kind": kind} for name, kind in named]
+        {"entry": site.NAMED_QUERY_PARAMS.index(name) + 1 if name else 0, "kind": kind}
+        for name, kind in named]
     for private in ("hunter2", "Zk9x", "zk9x", "0f3a9c1d", "123456789abc", "sent", "tenant",
                     "2026-x1", "folder"):
         assert private not in text, private
@@ -2100,3 +2102,109 @@ def test_a_redirect_that_comes_after_the_run_gave_up_is_never_followed(made_up_p
         finally:
             browser.close()
     assert asked["gets"] == 2 and asked["other"] == 0
+
+
+# -- the parameters of a list call, shown by the answer (#303) ---------------------------
+
+def _paged(entries=(), **more):
+    body = {"content": list(entries), "size": 10, "number": 0, "totalPages": 1,
+            "totalElements": len(entries)}
+    body.update(more)
+    return body
+
+
+@pytest.mark.parametrize("query", ["maxResults=10", "per-page=10", "rows=10", "take=10", "count=10",
+                                   "max=10", "limit=10&count=10", "filter=10"])
+def test_a_name_that_could_cap_the_list_is_never_taken_though_its_value_is_the_answers_size(query):
+    # A value equal to the answer's page size proves nothing of what a name does,
+    # since count or max could cap the list before it is counted (#303).
+    url = "https://api.aok.de/in-and-outbox/postbox-entries?" + query
+    stops(Page(answers=[Resp(url, _paged())]), "list_query_unknown")
+
+
+@pytest.mark.parametrize("value", ["%C2%B2", "%C2%B9", "%D9%A3", "%EF%BC%91"])
+@pytest.mark.parametrize("name", ["size", "q", "Zk9x", "page", "limit"])
+def test_a_digit_that_is_not_an_ascii_digit_stops_the_list_and_never_crashes(name, value):
+    url = "https://api.aok.de/in-and-outbox/postbox-entries?%s=%s" % (name, value)
+    stops(Page(answers=[Resp(url, _paged())]), "list_query_unknown")
+    assert "number" not in repr(site.shape_facts().get("query_named", []))
+
+
+def test_a_failure_in_telling_the_parameters_never_takes_the_place_of_the_stop(monkeypatch):
+    def broken(*a, **k):
+        raise ValueError("boom")
+    monkeypatch.setattr(site, "_unexplained_names", broken)
+    url = "https://api.aok.de/in-and-outbox/postbox-entries?filter=x"
+    stops(Page(answers=[Resp(url, _paged())]), "list_query_unknown")
+    assert site.shape_facts()["query_named"] == []
+
+
+def test_a_paging_header_with_a_superscript_digit_stops_and_never_crashes():
+    answer = Resp(LIST_URL, listing())
+    answer.headers["x-total-count"] = "\u00b2"
+    stops(Page(answers=[answer]), "list_not_known_whole")
+
+
+def test_a_name_given_twice_is_recorded_each_time():
+    url = "https://api.aok.de/in-and-outbox/postbox-entries?filter=red&filter=10&size=10"
+    stops(Page(answers=[Resp(url, _paged())]), "list_query_unknown")
+    facts = site.shape_facts()
+    place = site.NAMED_QUERY_PARAMS.index("filter") + 1
+    assert facts["query_unexplained"] == 2
+    assert facts["query_named"] == [{"entry": place, "kind": "word"},
+                                    {"entry": place, "kind": "number", "size": True}]
+
+
+def test_the_failure_file_says_a_value_is_the_answers_own_size_or_page_without_the_value():
+    url = ("https://api.aok.de/in-and-outbox/postbox-entries?filter=10&Zk9x=0&pageNumber=3"
+           "&q=hello&size=10")
+    stops(Page(answers=[Resp(url, _paged(number=3))]), "list_query_unknown")
+    facts = site.shape_facts()
+    assert facts["query_named"] == [
+        {"entry": site.NAMED_QUERY_PARAMS.index("filter") + 1, "kind": "number", "size": True},
+        {"entry": 0, "kind": "number"},
+        {"entry": site.NAMED_QUERY_PARAMS.index("pagenumber") + 1, "kind": "number",
+         "page": True},
+        {"entry": site.NAMED_QUERY_PARAMS.index("q") + 1, "kind": "word"}]
+    assert "hello" not in repr(facts) and "Zk9x" not in repr(facts)
+
+
+def test_a_tab_that_stays_elsewhere_stops_with_the_page_it_was_on_in_counts_only():
+    page = Page("https://meine.aok.de/mein/profil/daten?x=1", answers=[served_list()])
+    stops(page, "postbox_not_open")
+    facts = site.shape_facts()
+    assert facts == {"tab_path_segments": 3, "tab_ends_in_inbox": False, "tab_has_a_query": True}
+    assert not page.asked
+    assert "profil" not in repr(facts)
+
+
+def test_a_tab_that_is_not_the_postfach_stops_at_once_and_is_never_waited_for():
+    class Waits(Page):
+        def wait_for_timeout(self, ms):
+            raise AssertionError("waited")
+
+    page = Waits("https://meine.aok.de/mein/profil", answers=[served_list()])
+    stops(page, "postbox_not_open")
+    assert "wait until the Postfach shows" in str(site._NOT_OPEN) and not page.asked
+
+
+def test_the_failure_file_of_a_tab_that_stayed_away_says_the_address_in_counts_as_written(
+        tmp_path, monkeypatch):
+    app = _app(tmp_path, "--discover")
+    page = Page("https://meine.aok.de/mein/profil/daten?x=1", answers=[served_list()])
+    monkeypatch.setattr(app, "page", lambda: page)
+    with pytest.raises(SystemExit):
+        app.cmd_discover(quiet=True)
+    report, text = the_failure_file(tmp_path)
+    assert report["extra"]["postbox_not_open"] is True
+    assert report["extra"]["tab_path_segments"] == 3
+    assert report["extra"]["tab_ends_in_inbox"] is False
+    assert "profil" not in text
+
+
+@pytest.mark.parametrize("value, explained", [
+    ("10", True), ("2147483647", True), ("9223372036854775807", True),
+    ("0", False), ("\u00b2", False), ("", False), ("9" * 5000, False),
+    ("0" * 5000 + "10", True), ("0" * 5000, False)])
+def test_a_page_size_may_be_the_largest_number_and_never_another_digit(value, explained):
+    assert site._explained("size", value) is explained

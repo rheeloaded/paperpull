@@ -1067,7 +1067,7 @@ def goto_documents(page) -> bool:
         read_statement_list(page)
         return True
     except (SessionExpired, OtpRequired, ListStopped) as e:
-        log.info("Statements did not open: %s", e)
+        log.info("Statements did not open: %s", type(e).__name__)
         return False
 
 
@@ -1856,7 +1856,7 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
     try:
         entries = read_statement_list(page)
     except ListStopped as stop:
-        log.info("the statement list stopped while looking for the statement dated %s: %s", iso_date, stop)
+        log.info("the statement list stopped while looking for the statement: %s", type(stop).__name__)
         raise
     found = [e for e in entries if e.family == m.group(1) and e.date == iso_date]
     if len(found) != 1:
@@ -2682,7 +2682,7 @@ def take_mobile(page, day: str, out_path: Path, dl_dir, trace=None, own_files=()
     try:
         days = open_mobile_list(page, dl_dir, trace)
     except ListStopped as stop:
-        log.info("the Mobile list stopped while looking for the statement dated %s: %s", day, stop)
+        log.info("the Mobile list stopped while looking for the statement: %s", type(stop).__name__)
         raise
     if not days or days.count(day) != 1:
         _note(trace, note="no single Mobile row matches the record")

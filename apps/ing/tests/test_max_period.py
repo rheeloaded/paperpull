@@ -240,7 +240,8 @@ def test_resume_rediscovers_after_period_change(monkeypatch):
             return []
 
     monkeypatch.setattr(listing, "last_period", lambda _: "")
-    monkeypatch.setattr(listing, "resume", lambda *a: events.append("resume"))
+    monkeypatch.setattr(listing, "resume_batch", lambda run: (run._select(), 0))
+    monkeypatch.setattr(listing, "resume", lambda *a, **k: events.append("resume"))
     ing_docs.App.cmd_resume(Run())
     assert events == ["discover", "select", "resume"]
 
@@ -262,6 +263,7 @@ def test_resume_reuses_matching_ten_year_listing(monkeypatch):
             return []
 
     monkeypatch.setattr(listing, "last_period", lambda _: "max_10_years")
-    monkeypatch.setattr(listing, "resume", lambda *a: events.append("resume"))
+    monkeypatch.setattr(listing, "resume_batch", lambda _: ([], 0))
+    monkeypatch.setattr(listing, "resume", lambda *a, **k: events.append("resume"))
     ing_docs.App.cmd_resume(Run())
     assert events == ["resume"]

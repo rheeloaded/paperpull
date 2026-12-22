@@ -70,6 +70,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
+from datetime import date, timedelta
 from pathlib import Path
 from typing import List, Optional, Tuple
 from urllib.parse import unquote, urlparse
@@ -159,7 +160,7 @@ FORBIDDEN_CONTROL_RE = re.compile(
     r"learn\s+more|dismiss)", re.I)
 
 SAFE_DOC_CONTROL_RE = re.compile(
-    r"(download|view|open|print|\bpdf\b|statement|document|all\s+transactions|"
+    r"(download|herunterladen|view|open|print|\bpdf\b|statement|document|all\s+transactions|"
     r"tax\s+(form|document)|1099|history|"
     r"see\s+(more|all|older)|show\s+(more|all|older)|load\s+more)", re.I)
 
@@ -876,7 +877,9 @@ NEXT_PAGE_SELECTOR = ("table tfoot button, table tfoot a, table tfoot [role='but
 
 # A control that downloads one statement, matched whole. The tester's said
 # Download.
-DOWNLOAD_LABEL_RE = re.compile(r"^download(?:\s+(?:pdf|statement|report|file))?$", re.I)
+# A German account's said Herunterladen (#284).
+DOWNLOAD_LABEL_RE = re.compile(
+    r"^(?:download(?:\s+(?:pdf|statement|report|file))?|herunterladen)$", re.I)
 
 # The words a row's status is read by. A status naming any word of the
 # second set is not ready, whatever else it says, so NOT_READY is never
@@ -906,6 +909,7 @@ UNREAD_PERIOD = "unread period"
 # A second ready statement known only by the day it was made, the same day
 # as one already taken, so which is which cannot be told.
 UNREAD_SAME_DAY = "unread same day"
+UNREAD_SAME_RANGE = "unread same period"
 
 # Why a statement was not pressed for, in words of this app's own.
 NOT_LISTED = "the list does not hold it as ready"
@@ -925,12 +929,20 @@ _MON = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(
         r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
 # A day, written any of the ways a list or a table might write one. ISO with
 # or without a time after it, eight digits or a fourteen digit stamp,
-# month/day/year with a four or a two digit year (read as 20YY), "Aug 31, 2031" and "31 Aug 2031".
+# month/day/year with a four or a two digit year (read as 20YY), "Aug 31, 2031" and "31 Aug 2031",
+# and day.month.year with a two or four digit year (a two digit one read as
+# 20YY), always day first, as a German account writes 31.10.26 and a US one
+# never does (#284). An ISO day may be followed by its time, so a range of
+# two timestamps is two days like any other. The dotted form needs no digit
+# or point before it and none after it, so the date and time a created cell
+# runs together, 08.12.202622:41:32, are not cut at 08.12.20.
 _DAY_RE = re.compile(
-    r"(?<!\d)(?P<iy>\d{4})-(?P<im>\d{2})-(?P<id>\d{2})(?!\d)"
+    r"(?<!\d)(?P<iy>\d{4})-(?P<im>\d{2})-(?P<id>\d{2})"
+    r"(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?(?!\d)"
     r"|(?<!\d)(?P<sy>\d{4})(?P<sm>\d{2})(?P<sd>\d{2})(?:\d{6})?(?!\d)"
     r"|(?<![\d/])(?P<um>\d{1,2})/(?P<ud>\d{1,2})/(?P<uy>\d{4})(?![\d/])"
     r"|(?<![\d/])(?P<tm>\d{1,2})/(?P<td>\d{1,2})/(?P<ty>\d{2})(?![\d/])"
+    r"|(?<![\d./])(?P<gd>\d{1,2})\.(?P<gm>\d{1,2})\.(?P<gy>\d{4}|\d{2})(?!\d|\.\d)"
     r"|(?<![a-z])(?P<nm>" + _MON + r")\.?\s+(?P<nd>\d{1,2}),?\s+(?P<ny>\d{4})(?!\d)"
     r"|(?<!\d)(?P<dd>\d{1,2})\s+(?P<dm>" + _MON + r")\.?,?\s+(?P<dy>\d{4})(?!\d)",
     re.I)
@@ -968,6 +980,8 @@ def days_in(text) -> List[str]:
             day = _day(g["uy"], g["um"], g["ud"])
         elif g["ty"]:
             day = _day("20" + g["ty"], g["tm"], g["td"])
+        elif g["gy"]:
+            day = _day(g["gy"] if len(g["gy"]) == 4 else "20" + g["gy"], g["gm"], g["gd"])
         elif g["ny"]:
             day = _day(g["ny"], _MONTHS[g["nm"][:3].lower()], g["nd"])
         else:
@@ -1034,6 +1048,92 @@ def _days_of(value, depth: int = 0) -> List[str]:
     return []
 
 
+def german_variants(iso: str) -> List[str]:
+    """The ways a German account writes a day in a statement's row, day first,
+    31.10.26 or 31.10.2026, and with no zero before a day or a month, 1.9.26
+    (#284), which the list's own reading accepts too (_DAY_RE). Kept here and
+    not in date_variants, which is American orderings only, since 01.02.26
+    would name both January 2nd and February 1st to an app that read both."""
+    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", iso or "")
+    if not m:
+        return []
+    y, mo, d = m.group(1), int(m.group(2)), int(m.group(3))
+    out = []
+    for year in (y[2:], y):
+        for day in ("%02d" % d, "%d" % d):
+            for month in ("%02d" % mo, "%d" % mo):
+                out.append("%s.%s.%s" % (day, month, year))
+    return list(dict.fromkeys(out))
+
+
+def paypal_variants(iso: str) -> List[str]:
+    """The ways a day is printed, core's American ones with every dotted day
+    read day first, never month first, whatever the account or the form the
+    list sent its days in, since no American PayPal page shows a dotted day
+    and 01.10.2026 is the 1st of October, not the 10th of January (#284)."""
+    kept = [v for v in date_variants(iso) if not re.fullmatch(r"\d{1,2}\.\d{1,2}\.\d{4}", v)]
+    return list(dict.fromkeys(kept + german_variants(iso)))
+
+
+class PayPalIdentity(Identity):
+    """What a saved statement's text is checked against. Core's Identity
+    reads a dotted day month first, so its first and last day are looked for
+    by paypal_variants instead, and nothing else of Identity differs."""
+
+    def strong(self) -> dict:
+        out = super().strong()
+        for name, iso in (("date", self.date), ("start", self.start)):
+            if name in out:
+                out[name] = paypal_variants(iso)
+        return out
+
+
+_RANGE_GAP_RE = re.compile(r"\s*(?:[-/\u2013\u2014]|\bto\b|\bbis\b)\s*", re.I)
+_RANGE_TIME_RE = re.compile(r"\s*(?:until|bis)\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]\.?m\.?)?", re.I)
+
+
+def split_ranges(text: str) -> Tuple[List[Tuple[str, str]], str]:
+    """A row's words as the period ranges they hold, each as its first and
+    last day, and the words with every range taken out, a day, a dash, a day
+    and any Until or Bis time after them, whatever way the days are written
+    (#284). A made day is looked for only in what is left, and a period only
+    in a range, so one is never taken for the other where they share a day."""
+    text = str(text or "")
+    found = list(_DAY_RE.finditer(text))
+    ranges, cut, i = [], [], 0
+    while i + 1 < len(found):
+        a, b = found[i], found[i + 1]
+        if _RANGE_GAP_RE.fullmatch(text[a.end():b.start()]):
+            days = days_in(text[a.start():b.end()])
+            end = b.end()
+            t = _RANGE_TIME_RE.match(text, end)
+            if t:
+                end = t.end()
+            if len(days) == 2:
+                ranges.append((days[0], days[1]))
+            cut.append((a.start(), end))
+            i += 2
+        else:
+            i += 1
+    rest, at = [], 0
+    for start, end in cut:
+        rest.append(text[at:start])
+        at = end
+    rest.append(text[at:])
+    return ranges, " | ".join(rest)
+
+
+def _made_in(iso: str, low: str) -> bool:
+    """Whether the words left of a row, once its ranges are out, hold the made
+    day as a day of its own, in an American or an ISO writing. A dotted day is
+    never a made day. A German row shows its made day beside its time in local
+    time, 08.12.202622:41:32, while the list gives it in UTC, so near midnight
+    it would name the row of the day before. Such a report is left for the
+    person to save (#284)."""
+    return any(on_its_own(v, low) for v in date_variants(iso)
+               if not re.fullmatch(r"\d{1,2}\.\d{1,2}\.\d{4}", v))
+
+
 @dataclass(frozen=True)
 class Period:
     """The days one business statement covers, its first and its last, or
@@ -1084,7 +1184,7 @@ class Period:
         prints that."""
         if not self.start:
             return None
-        return Identity(date=self.end, start=self.start, kind="statement")
+        return PayPalIdentity(date=self.end, start=self.start, kind="statement")
 
     def named_in(self, text: str) -> int:
         """How plainly a row's words name these days. 2 for the month or
@@ -1094,20 +1194,31 @@ class Period:
         August 2026 or Aug 2026, never as digits, since July written 07/2031
         is found inside the September day 09/07/2031 and the ISO 2031-07
         begins every ISO day of July."""
-        low = (text or "").lower()
+        ranges, rest = split_ranges(text)
+        low = rest.lower()
 
         def has(variants):
             return any(on_its_own(v, low) for v in variants)
 
+        def written(iso):
+            return paypal_variants(iso)
+
         if not self.start:
-            return 2 if has(date_variants(self.created)) else 0
+            return 2 if _made_in(self.created, low) else 0
+        if ranges:
+            # A row that shows a range fits only the range of both days, so a
+            # range that shares one day with these names another statement.
+            return 2 if (self.start, self.end) in ranges else 0
         got = self.month()
         named = [v for v in period_variants("%04d-%02d" % got) if any(c.isalpha() for c in v)] \
             if got else []
-        if any(month_on_its_own(v, low) for v in named):
+        if any(month_on_its_own(v, (text or "").lower()) for v in named):
             return 2
-        last = has(date_variants(self.end))
-        if last and has(date_variants(self.start)):
+        # A day named outside a range names the period less plainly than a
+        # range does, as it always did, and a range's own days are looked for
+        # as a range's.
+        last = has(written(self.end))
+        if last and has(written(self.start)):
             return 2
         return 1 if last else 0
 
@@ -1242,11 +1353,12 @@ class ReportsUnread(RuntimeError):
 
 
 class ReportsCutShort(ReportsUnread):
-    """The reports list said more follows, and this app could not page to
-    all of it, so nothing is taken from it as if it were whole."""
+    """The reports list could not be read whole. `facts` holds only counts
+    and this app's categories when it finds rows it cannot tell apart."""
 
-    def __init__(self, where: str, seen: int = 0):
+    def __init__(self, where: str, seen: int = 0, facts: Optional[dict] = None):
         super().__init__(where, seen)
+        self.facts = facts
         self.args = ("PayPal's statements list said more follows, and this app could "
                      "not page to it",)
 
@@ -1522,15 +1634,41 @@ class Listing(list):
         self.on_request = False
 
 
+# A UTC time as the list may give it, to the minute.
+_UTC_TIME = re.compile(r"(\d{4}-\d{2}-\d{2})[Tt ](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(?:[Zz]|\+00:?00)$")
+
+
+def _made_maybe_running(created, last_day: str) -> bool:
+    """Whether a report may have been made before its period's last day
+    ended, in the account's time zone, which the list does not give. The
+    list gives the made day, sometimes with a time, in UTC. The last day
+    ends at the latest at noon UTC the day after (UTC-12), so a report made
+    then or later was made after the period everywhere. Given only a day,
+    one made by the day after the last day may still be from a running
+    period. A made day this app cannot read counts as after, as before."""
+    end = date.fromisoformat(last_day) + timedelta(days=1)
+    plain = _plain(created)
+    timed = _UTC_TIME.match(plain.strip()) if isinstance(plain, str) else None
+    try:
+        if timed:
+            day = date.fromisoformat(timed.group(1))
+            return (day, int(timed.group(2)), int(timed.group(3))) < (end, 12, 0)
+        made = _days_of(plain)
+        return len(made) == 1 and date.fromisoformat(made[0]) <= end
+    except ValueError:
+        return False
+
+
 def listing_of(view: Reports) -> Listing:
     """The statements every page of the list read holds, newest first, each
-    once. A statement is kept by its days (Period.href), so one record
-    stands for every report naming the same first and last day, which hold
-    the same statement. Two reports known only by the day each was made
-    are not known to be one, and the one after the first is refused as
-    one this app could not tell apart, counted and written down with the
-    rest it could not read, never let go of in silence."""
+    once. A report of a whole period is kept by its days. Extra reports
+    that may have been made while a period was running or that name only
+    the same made day count as reports this app could not tell apart."""
     rows, taken, docs, unread = set(), set(), [], []
+    running, repeated = set(), []
+    # The ids of the ready reports taken for each period, so one report the
+    # list gives twice, with a field changed by a refresh, is not two copies.
+    ids = {}
     counts = {k: 0 for k in (READY, NOT_READY, OTHER_TYPE, UNREAD_TYPE, UNREAD_STATUS,
                              UNREAD_PERIOD, UNREAD_SAME_DAY)}
     for reports, _more in view.pages:
@@ -1540,18 +1678,35 @@ def listing_of(view: Reports) -> Listing:
                 continue
             rows.add(mark)
             verdict, period = read_row(row)
-            if verdict == READY and period.href() in taken and not period.start:
-                verdict = UNREAD_SAME_DAY
+            if verdict == READY:
+                if period.start:
+                    if _made_maybe_running(row.get("createdOn"), period.end):
+                        running.add(period)
+                rid = _plain(row.get("id"))
+                rid = rid if isinstance(rid, (str, int)) and rid != "" else None
+                if rid is not None and rid in ids.get(period, ()):
+                    continue
+                if rid is not None:
+                    ids.setdefault(period, set()).add(rid)
+                if period in taken:
+                    if period.start:
+                        repeated.append((period, row))
+                        continue
+                    verdict = UNREAD_SAME_DAY
             counts[verdict] += 1
             if verdict == READY:
-                if period.href() in taken:
-                    continue
-                taken.add(period.href())
+                taken.add(period)
                 docs.append(RawDoc(title=period.title(), date_text=period.date,
                                    href=period.href(), text="PayPal " + period.title(),
                                    period=period.covers()))
             elif verdict.startswith("unread"):
                 unread.append(row_facts(row, verdict))
+    for period, row in repeated:
+        if period in running:
+            counts[UNREAD_SAME_RANGE] = counts.get(UNREAD_SAME_RANGE, 0) + 1
+            unread.append(row_facts(row, UNREAD_SAME_RANGE))
+        else:
+            counts[READY] += 1
     docs.sort(key=lambda d: d.date_text, reverse=True)
     return Listing(docs, whole=view.whole, counts=counts, unread=unread, view=view)
 

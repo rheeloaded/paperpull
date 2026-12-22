@@ -11,24 +11,148 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Added
 
+- **Rocket Mortgage, a first shell for a tester (#387, thanks @ValoraProperties).**
+  Add it from the panel, sign in with Open sign-in window, then press Record
+  steps (More, then Get help) and make one trip to a document. The shell
+  opens Rocket Mortgage's site, presses nothing and lists or downloads
+  nothing yet.
+
+### Fixed
+
+- **PayPal no longer skips the later of two reports with the same dates
+  (#384).** A report made before its period ended can hold less than one made
+  after, and both carry the same dates. When two ready reports share their
+  dates and one may have been made before the period ended, the run now stops
+  before downloading and asks you to save each of them manually from PayPal's
+  statements page, keeping any copy you already saved. Copies made after the
+  period ended are still saved once, as before.
+- **Stop recording can be pressed again when the panel cannot confirm it was
+  passed on (#382).** The button used to stay on Stopping for good if the
+  stop was refused, could not be written, or got no answer. It now comes back
+  after an answer that is not a confirmation, or after ten seconds, and says
+  the recording may still be running.
+- Cross-drive moves to Manual Review preserve file metadata on macOS and
+  publish complete files on shares that only support plain rename. PayPal
+  leaves a replacement statement alone and records the original review copy
+  when one was saved (#362).
+- On shares that refuse new folders, only complete copies appear under their
+  Manual Review names. PayPal keeps the original if the share cannot publish
+  the copy safely. Moves across drives also stop before copying a file that
+  PaperPull can tell it cannot remove (#362).
+- If another file takes a name in Manual Review, PaperPull keeps it and puts
+  the incoming document under the next free name (#362).
+- **Scalable Capital keeps both failure reasons in one file when three
+  consecutive document refusals stop a run (#170).**
+- Declining or leaving the Run All prompt unanswered keeps the previous run's
+  summary and list of saved files.
+- **More apps keep exception text out of their logs (#308).** They show the
+  kind of error without including a path, address or page text from it.
+- Downloads and Rename reserve deleted files' names for their documents,
+  including companion files and copies in Manual Review. New index rows keep
+  their data after a header edit in Excel. On case-insensitive drives,
+  Rename can change capitalization even when files trade names.
+- NetBenefits restores a deleted combined statement under its recorded name
+  when you use Download again from another plan it covers.
+- Rocket Mortgage Record steps requires a sign-out control and accepts
+  document pages with a sign-in address in a query parameter. Diagnose
+  leaves response bodies unread.
+- macOS sign-in launchers print a follow-up command you can run from any folder,
+  even if you opened a symlinked app folder. It uses the same Python as sign-in
+  when the app's own Python lacks execute permission or the checkout still has
+  a Windows environment.
+
+## [0.81.0] - 2026-12-20
+
+Santander Bank in the United States is a new app, contributed and run on a
+real account by a tester, and Progressive, Office Depot and Sam's Club get
+first shells to record steps with. PayPal reads a German business account's
+statement rows, and a business statement's dates written like 10/31/26, month
+first with slashes and a two-digit year. Strike accepts the header of a
+European account's annual transactions CSV in euros, though no row of one has
+been seen yet, and Republic Services takes the infopro invoice address. Resume
+with a document limit skips finished documents first and says how many the
+limit leaves for the next run. A Stop pressed as a recording starts is no
+longer lost, and a Stop meant for another recording no longer ends this one.
+AOK and comdirect say what to do when they cannot read the list, and AOK,
+comdirect, CHECK24, Scalable Capital and Strike say more in their failure
+files. A Windows copy installed with the installer before 0.78.0 takes this
+version once manually, with `PaperPull-0.81.0-setup.exe` from the release
+page, and one on 0.78.0 or later updates from the panel.
+
+### Added
+
 - **Progressive, Office Depot and Sam's Club, first shells for a tester (#369,
   #370, #371, thanks @JaymeCurtiss).** Add one from the panel, sign in with
   Open sign-in window, and press Record steps (More, then Get help) for one
   trip to a document, which is what the real app is built from later. Each
   one only opens the provider's own site, presses nothing and lists or
   downloads nothing yet.
+- **Santander Bank in the United States (#354, #353, thanks @ae-17).** A new
+  app, `santanderus`, for mortgage statements and tax forms and for checking
+  and savings statements, contributed by @ae-17 and run in full on their own
+  account. You sign in, and a run opens the two statements pages by address
+  in that tab. It presses only a mortgage statement's own ID, a bank
+  statement's own PDF icon and the list's page arrows. A tab that shows a PDF
+  is read and closed only when the browser says the statements page opened
+  it, and a form that would go to a payment or another action is not let
+  through. With the checks added in review, all 40 documents on their account
+  were saved, 14 mortgage statements, two tax forms and 24 checking and
+  savings statements, and a second Run All skipped every one. One press had
+  stopped a run because Santander's page had only just finished its work, and
+  a press of a mortgage document now waits until the page is still. When one of the two pages shows no list, as it may for somebody with no
+  such account, the run saves what the other lists and says at its end how to
+  leave that page out. That part has not been seen on a real account. A run
+  takes checking and savings first and the mortgage last, since a tester was
+  signed out when the checking and savings page was opened after about a
+  minute and a half of mortgage downloads, and the other order was not.
+  The `santander` app is still the German card.
 
 ### Fixed
 
-- **Strike's annual transactions CSV from a European account is still turned
-  down, and its failure file now says why (#305, thanks @OberstK).** The
-  monthly CSV is accepted since 0.80.0, but the annual one has 11 columns
-  where the monthly one has 12, so its header is not yet known. It is still
-  refused, as any header that is not Strike's is. When the
-  first line looks like a Strike header, the failure file now says which of
-  Strike's own column names each of its cells is, by its place in the app's
-  own list of those names, and which cells are none of them. It never writes
-  a cell's text, so no value of the file is told.
+- **Resume with a document limit skips finished documents first (#379).**
+  It takes up to the limit in unfinished documents and says how many the
+  limit leaves for another run, before it starts downloading.
+- **A Santander (Germany) dry run no longer records the notices it would leave
+  for you to save manually.**
+- **Strike accepts a European account's annual transactions CSV, and its failure
+  file says which names it holds (#305, thanks @OberstK).** The annual CSV
+  has 11 columns where the monthly one has 12, and it names its id Transaction
+  ID, its time Time (UTC) and adds a Status column. A tester pasted the exact
+  header and it is now accepted for the annual entry, whole and in order, and
+  never for a month. Only the euro form has been seen, so a dollar twin is
+  still turned down. Every row is checked as before for its width, its quotes
+  and whether the file is whole, and its time is checked against the year.
+  No row of the annual file has been seen, so its time is read the way a
+  monthly row's is, and a time written any other way is refused with the check
+  named "date" in the failure file, with no value from the row. When the
+  first line of a file that is turned down looks like a Strike header, the
+  failure file still says which of Strike's own column names each of its
+  cells is, by its place in the app's own list, now also when the first cell
+  is Transaction ID. It never writes a cell's text. Verify also refuses an
+  annual CSV saved beside a monthly statement, as the download does.
+- **PayPal reads a German business account's statement rows (#284, thanks
+  @OberstK).** The four rows of a German account could not be read, since
+  their days are written day first, such as 01.10.26 - 31.10.26. Dotted dates
+  are now always read day first, in the list, in a row and in the saved PDF.
+  A period still running, written Bis 20:29, is saved as a custom statement as
+  the American Until 5:59 PM is, and a row's Herunterladen button is pressed as
+  Download is. A row that shows a range is chosen only when both days fit,
+  and when more than one row fits nothing is pressed. A German report listed
+  with no period is left for you to save, since the day it was made cannot be
+  matched safely. A German statement that prints 01.10.2026 is not taken
+  for a report starting on the 10th of January and deleted. What a German
+  statement's own text prints has not been seen.
+- **Republic Services accepts the invoice PDF address of an infopro folder
+  (#286, thanks @crazyhorse90210).** An account's invoice PDF opened at an
+  address with the folders invoices and infopro before the year and a month
+  of two digits, and the run stopped. Exactly that form is now accepted, on
+  the same PDF host and with the same file name as before, which must hold
+  this invoice's own number. Like the other spellings of the address, it is
+  taken by its file name only when no payment answer was heard at all after
+  the whole wait, and a payment answer that does not vouch for the invoice
+  still stops it. Anything under that address other than exactly this invoice's
+  recorded form is refused whatever the payment service says. A run that saw no payment request at all
+  takes it this way.
 - **A Scalable Capital trade confirmation that cannot be had now says how, in
   the failure file (#170, thanks @MelleD).** On a real account the first
   document of Try the newest few first was not taken, and the failure file
@@ -66,17 +190,42 @@ All notable changes to PaperPull are recorded here. Versioning follows
   whether a dialog shows, with no text from the page. When a list call is
   refused for a parameter this app cannot explain, the file also says which
   entry of a fixed list of names that parameter is, with the kind of its value
-  and never the value, for up to 20 of them and a count of any more. No fix is made yet, since the cause is not clear from the
-  files. @OberstK, please run it again and attach the new failure file.
+  and never the value, for up to 20 of them and a count of any more. What the
+  next files showed is told in the entry below.
+- **AOK says more when it cannot read the list (#303, thanks @OberstK).**
+  A run started while AOK's page was loading again after the last run stopped
+  because the Postfach was not open. It still stops at once, and now says that
+  the page may still be loading, to wait until the Postfach shows, and run
+  again. Other runs heard the list and stopped on two settings of its request
+  that the app does not know. They still stop it, since one could be leaving
+  documents out. The failure file now says what kind of value each has and
+  whether it equals the page size or the page number, and never the value.
 - **comdirect's failure file says what kind of dialog stopped a run that shows its rows (#259, thanks @OberstK).**
   On 0.79.0 a run stopped on a dialog although the PostBox's 11 rows were
   showing, and the file could not say which dialog it was. It now keeps counts
   of the dialogs on the page and how the ones that are no row's own menu
   are laid out, such as inside the main part of the page or beside it, fixed
   in place, covering the window, and holding a field, a button or a link.
-  It keeps no word of a dialog and presses nothing in it. No fix is made yet,
-  since an unknown dialog is never answered. @OberstK, please run it again
-  and attach the new failure file.
+  It keeps no word of a dialog and presses nothing in it. An unknown dialog
+  over a list is still never answered, and the next entry says what the later
+  files showed.
+- **comdirect says to open the PostBox and enter the TAN first (#259, thanks
+  @OberstK).** comdirect asks for a TAN when the PostBox is opened and not at
+  sign-in, so a run started before that found no documents and blamed a
+  notice on the page. The message now says to open the PostBox, enter the TAN,
+  wait until the documents show and run again. When the PostBox is already
+  open, it says to check that the page has finished loading. The failure file
+  says whether the tab was at the PostBox. The app still opens no address
+  itself, never touches the TAN step and closes no notice.
+- **A Stop pressed while the recording itself starts is no longer lost
+  (#373).** The recording used to clear the stop request after it had started,
+  which could delete one made in between, and then wait for a Stop that never
+  came. Each Stop is now a file named for its recording, which that recording
+  removes only once it has acted on it. A late Stop from the previous
+  recording no longer ends the next, nor does one account's Stop end another
+  account's recording in the same folder, and a Stop that names no recording
+  is refused. A recording started from a terminal clears a stop file left by
+  an interrupted run before it starts, so it is not ended at once.
 
 ## [0.80.0] - 2026-12-17
 

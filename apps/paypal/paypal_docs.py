@@ -29,7 +29,6 @@ external service.
 """
 from __future__ import annotations
 
-from paperpull_core import shared_folder
 from paperpull_core import delivery
 from paperpull_core import failure
 from paperpull_core import listing
@@ -43,6 +42,7 @@ from paperpull_core.run_reporting import (NEW_LIST_NOTE, NOTHING_OPENED, NOTHING
                                           after_sign_in, lists_what_it_saved, not_signed_in, report_run_result)
 
 import argparse
+import errno
 import logging
 import random
 import re
@@ -56,6 +56,7 @@ from paperpull_core import doc_types, receipt_pdf
 from paperpull_core import browser as browser_launcher
 import paypal_site as site
 from paperpull_core.models import State
+from paperpull_core.shared_folder import ReviewSourceChanged
 from paperpull_core.keys import account_component as _account_component
 from paperpull_core.keys import migrate_account_keys as _migrate_account_keys
 from paperpull_core.words import Fixed, shape_tree, words_for, write_shaped
@@ -610,7 +611,11 @@ class App:
             print(f"page held {rows} report(s).")
         else:
             print(f"\nPayPal's list of business statements held {rows} report(s).")
-        print(f"  {counts.get(site.READY, 0)} ready PDF statement(s) this app takes.")
+        repeated = counts.get(site.UNREAD_SAME_RANGE, 0)
+        if repeated:
+            print("  This run stops before downloading from this list.")
+        else:
+            print(f"  {counts.get(site.READY, 0)} ready PDF statement(s) this app takes.")
         if counts.get(site.OTHER_TYPE):
             print(f"  {counts[site.OTHER_TYPE]} in another kind of file, like CSV, left alone.")
         if counts.get(site.NOT_READY):
@@ -620,12 +625,19 @@ class App:
         if unread:
             print(f"  {unread} this app could not read, a status, a kind of file or the")
             print("    days it covers it does not know. Each was left alone and is")
-            print("    counted as failed, and the file this run writes says what kind")
-            print("    of value it was without saying the value.")
+            print("    counted as failed.")
+            if not getattr(self, "stats", {}).get("failure_files"):
+                print("    The file this run writes says what kind of value it was")
+                print("    without saying the value.")
             same = found.counts.get(site.UNREAD_SAME_DAY, 0)
             if same:
                 print(f"    That count includes {same} known only by the day PayPal made them,")
                 print("    the same day as another, so which is which could not be told.")
+            if repeated:
+                print("    Some ready PDF reports cover the same dates, and at least one")
+                print("    may have been made while the period was still running. Save each")
+                print("    of them manually from PayPal's statements page. Keep any copies")
+                print("    you already saved.")
         if not found.whole:
             if getattr(found.view, "more", None) is True:
                 print("  PayPal said more of the list follows, and this app could not page")
@@ -858,7 +870,8 @@ class App:
                 # a run that lists carries on (listing.read_again_stopped).
                 self.write_failure("read the statements list",
                                    "the list was not read whole" if isinstance(e, site.ReportsCutShort)
-                                   else "the list never arrived")
+                                   else "the list never arrived",
+                                   postmortem=getattr(e, "facts", None))
                 if isinstance(e, site.ReportsCutShort):
                     self._say_cut_short()
                 elif isinstance(e, site.ReportsUnread):
@@ -867,7 +880,7 @@ class App:
                     self._say_sent_elsewhere(e)
                 listing.read_again_stopped(self)
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
+                log.error("Document download failed: %s", type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
@@ -956,9 +969,13 @@ class App:
         probe = site.open_reports(page)
         if not probe.listed:
             raise site.why_unlisted(page, probe)
-        if not (probe.listed and site.read_through(page, probe)
-                and not site.listing_of(probe).unread):
-            raise site.ReportsCutShort(site.page_named(page.url or ""), seen=probe.seen)
+        found = site.listing_of(probe) if site.read_through(page, probe) else None
+        if found is None or found.unread:
+            facts = None
+            if found is not None and found.counts.get(site.UNREAD_SAME_RANGE):
+                self._say_business_listing(found)
+                facts = dict(site.reports_facts(found), unread=found.unread[:20])
+            raise site.ReportsCutShort(site.page_named(page.url or ""), seen=probe.seen, facts=facts)
         again = site.open_reports(page)
         if not again.listed:
             raise site.why_unlisted(page, again)
@@ -1074,7 +1091,7 @@ class App:
         try:
             out_path.unlink()
         except OSError as e:
-            log.info("could not remove the refused statement: %s", e)
+            log.info("could not remove the refused statement: %s", type(e).__name__)
             return False
         return True
 
@@ -1112,20 +1129,16 @@ class App:
         review = unique_path(self.paths.manual_review, out_path.name,
                              self.config["max_path_length"])
         try:
-            out_path.replace(review)
-            kept, left = review, False
-        except OSError as e:
-            log.info("could not move the statement to Manual Review: %s", e)
-            kept = self._copied(out_path, review)
-            try:
-                out_path.unlink()
-                left = False
-            except OSError as gone:
-                log.info("could not remove it from the archive either: %s", gone)
-                left = True
+            kept = receipt_pdf.move_to_review(out_path, review, self.config["max_path_length"])
+            left = False
+        except ReviewSourceChanged as changed:
+            kept, left = changed.kept, False
+        except OSError as error:
+            log.info("could not move the statement to Manual Review: %s", type(error).__name__)
+            kept, left = self._copy_held_statement(out_path, review)
         if left:
             doc.pdf_path, doc.pdf_filename = str(out_path), out_path.name
-            why += (", and it could not be removed from where it was saved, so it is "
+            why += (", and it could not be safely removed from where it was saved, so it is "
                     "still there under the name it would have been filed by")
             if kept is not None:
                 why += ", with a copy in Manual Review"
@@ -1146,21 +1159,24 @@ class App:
         else:
             print("  %s, so it was put in Manual Review rather than filed." % why)
 
-    @staticmethod
-    def _copied(source, review) -> Optional[Path]:
-        """A copy of the statement in Manual Review, for when it could not be
-        moved there, or None when that failed too, with no part of one left."""
+    def _copy_held_statement(self, source, review) -> tuple[Optional[Path], bool]:
+        """Return the review copy, if any, and whether the statement stayed in the archive."""
         try:
-            # Never written through a link left at review on the server.
-            shared_folder.write_bytes(review, shared_folder.read_plain(source))
-            return review
-        except OSError as e:
-            log.info("could not copy the statement to Manual Review: %s", e)
-            try:
-                review.unlink(missing_ok=True)
-            except OSError:
-                pass
-            return None
+            kept = receipt_pdf.move_to_review(source, review, self.config["max_path_length"],
+                                              copy_only=True)
+        except ReviewSourceChanged as changed:
+            return changed.kept, False
+        except OSError as error:
+            if error.errno == errno.ENOTSUP:
+                return None, True
+            log.info("could not copy the statement to Manual Review: %s", type(error).__name__)
+            kept = None
+        try:
+            source.unlink()
+        except OSError as error:
+            log.info("left the statement where it was saved: %s", type(error).__name__)
+            return kept, True
+        return kept, False
 
     def download_one(self, page, doc: Document, filename: str):
         """Save one statement. For a personal account the site layer asks
@@ -1244,7 +1260,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
@@ -1355,7 +1372,6 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             scope = ", ".join(self.config.get("document_types", []))
             print(f"This downloads ALL available PayPal documents ({scope}).")
@@ -1363,6 +1379,7 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
+        self.stats["mode"] = mode_name
         self.cmd_discover()
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
@@ -1378,9 +1395,9 @@ class App:
         stopped on a business account's settings page with nothing listed
         at all."""
         self.stats["mode"] = "resume"
-        docs = [d for d in self._select() if not self._already_done(d)]
+        docs, waiting = listing.resume_batch(self)
         listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run),
-                       noun="statements")
+                       noun="statements", waiting=waiting)
 
 
     def cmd_rename(self):

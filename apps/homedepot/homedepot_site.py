@@ -575,7 +575,7 @@ def isolate_receipt(page) -> bool:
         page.emulate_media(media="print")
         ok = bool(page.evaluate(_ISOLATE_RECEIPT_JS))
     except Exception as e:
-        log.warning("Receipt isolation failed: %s", e)
+        log.warning("Receipt isolation failed: %s", type(e).__name__)
         return False
     if not ok:
         log.warning("Could not find the receipt block to isolate")

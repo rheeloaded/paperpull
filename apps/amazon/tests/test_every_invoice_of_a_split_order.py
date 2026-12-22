@@ -266,6 +266,26 @@ def test_an_invoice_that_fails_its_check_is_put_aside_and_counted(tmp_path, monk
     assert asked == []
 
 
+def test_a_split_invoice_records_the_free_review_name_after_a_collision(tmp_path, monkeypatch):
+    choose = app_mod.unique_path
+    arrived = []
+
+    def racing(folder, *args, **kwargs):
+        path = choose(folder, *args, **kwargs)
+        if folder.name == "Manual Review" and not arrived:
+            path.write_bytes(b"already here")
+            arrived.append(path)
+        return path
+
+    monkeypatch.setattr(app_mod, "unique_path", racing)
+    app, _ = run(tmp_path, monkeypatch, LINKS, {LINKS[1]: ANOTHERS})
+    assert arrived[0].read_bytes() == b"already here"
+    entry = stored(app)["invoices"][1]
+    kept = Path(entry["file"])
+    assert not entry["kept"] and kept != arrived[0] and kept.read_bytes() == ANOTHERS
+    assert kept.parent == arrived[0].parent
+
+
 def test_a_lone_invoice_that_fails_its_check_is_put_aside_as_before(tmp_path, monkeypatch,
                                                                      capsys):
     app, asked = run(tmp_path, monkeypatch, LINKS[:1], {LINKS[0]: ANOTHERS})
@@ -302,15 +322,15 @@ def test_an_invoice_that_cannot_be_put_aside_is_not_left_where_it_came(tmp_path,
     """Moving it to Manual Review raised. The run goes on, says it could not
     put the invoice aside rather than that it did, keeps no copy of it under
     a name, and the next run fetches it again. The refusal is stood in for
-    at shared_folder.move, which puts every invoice in place."""
-    real = app_mod.shared_folder.move
+    at the rename that puts a review copy in place."""
+    real = app_mod.shared_folder._rename_refusing
 
     def move(src, target):
         if Path(target).parent.name == "Manual Review":
             raise PermissionError(13, "Access is denied", str(target))
         return real(src, target)
 
-    monkeypatch.setattr(app_mod.shared_folder, "move", move)
+    monkeypatch.setattr(app_mod.shared_folder, "_rename_refusing", move)
     app, asked = run(tmp_path, monkeypatch, LINKS, {LINKS[1]: ANOTHERS})
     said = capsys.readouterr().out
     rec = stored(app)
@@ -320,7 +340,7 @@ def test_an_invoice_that_cannot_be_put_aside_is_not_left_where_it_came(tmp_path,
     assert "invoice 2 of 3" in rec["notes"]
     assert on_disk(app) == {name(1): BODIES[LINKS[0]], name(3): BODIES[LINKS[2]]}
     assert in_review(app) == {}
-    monkeypatch.setattr(app_mod.shared_folder, "move", real)
+    monkeypatch.setattr(app_mod.shared_folder, "_rename_refusing", real)
     app, asked = run(tmp_path, monkeypatch, LINKS)
     assert asked == [LINKS[1]]
     assert on_disk(app) == {name(k): BODIES[LINKS[k - 1]] for k in (1, 2, 3)}

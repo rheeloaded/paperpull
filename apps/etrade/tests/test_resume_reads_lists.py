@@ -27,7 +27,7 @@ from paperpull_core import listing
 def _app(remaining, tmp_path, known=True, whole_when_read=True):
     app = etrade_docs.App.__new__(etrade_docs.App)
     app.stats = {}
-    app.args = SimpleNamespace(dry_run=False)
+    app.args = SimpleNamespace(dry_run=False, max_docs=None)
     app.paths = SimpleNamespace(last_listing=tmp_path / "last-listing.json")
     # What an earlier listing left in discovery.json.
     app.discovery = SimpleNamespace(data={"an earlier listing": {}} if known else {})

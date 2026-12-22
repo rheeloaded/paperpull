@@ -203,6 +203,14 @@ WALKS_DECIDE_NOTHING = {
             "moves a record off a key without its product, which no released version wrote, "
             "since Optum first shipped in 0.46.0 with this move",
     },
+    "santanderus": {
+        "santanderus_docs.move_cut_keys":
+            "moves a record off a key that cut the account's name, which no released version "
+            "wrote, since Santander Bank first ships with this move",
+        "santanderus_docs.own_key":
+            "tells two statements under one key, which stops the run, and passes over a "
+            "record that does not hold its name, so one moved with --minimal is still done",
+    },
     "target": {
         "renaming._numbers_naming":
             "which other order's row, pdf_path or list of invoices names a file. "
