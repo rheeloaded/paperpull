@@ -1082,8 +1082,8 @@ def _get_list_page(page, address, expected, deadline):
             pass
 
 
-def _check_postbox(page, answers):
-    _same_list_calls(page, answers)
+def _check_postbox(page, answers, *, single_page=False):
+    _same_list_calls(page, answers, single_page=single_page)
     if dialog_shown(page):
         raise _stop("AOK shows a dialog over the Postfach. Answer or close it yourself, "
                     "then run again.", "dialog_shown")
@@ -1693,9 +1693,29 @@ def _no_list_pending(page) -> None:
                     "what was read cannot be called the whole list.", "list_not_known_whole")
 
 
-def _same_list_calls(page, answers) -> None:
-    heard = watch_requests(page)
-    if list(heard) != answers:
+def _same_list_answer(answer, original) -> bool:
+    def list_headers(response):
+        # Only the headers that say what the list holds or how it was answered.
+        headers = {name.lower(): value for name, value in response.headers.items()}
+        return {name: value for name, value in headers.items()
+                if name == "content-type" or (name != "accept-ranges"
+                                              and any(w in name for w in _PAGING_WORDS))}
+
+    try:
+        return (answer.url == original.url and answer.status == original.status
+                and list_headers(answer) == list_headers(original)
+                and intake.body(answer) == intake.body(original))
+    except Exception:
+        return False
+
+
+def _same_list_calls(page, answers, *, single_page=False) -> None:
+    heard = list(watch_requests(page))
+    if heard != answers and not (
+            single_page and heard[:len(answers)] == answers
+            and all(_finished(page, answer) and _same_list_answer(answer, answers[-1])
+                    for answer in heard[len(answers):])
+            and heard == watch_requests(page)):
         _facts["list_answers"] = len(heard)
         raise _stop("The AOK Postfach made another list call while it was read.",
                     "several_lists")
@@ -2037,13 +2057,14 @@ def _confirm_source(page, before, answers, source):
     """Check the page that supplied an attachment just before asking for it."""
     global _SHOWN_READ, _BOUND
     address, expected, original = source
+    single_page = expected is None
     try:
-        _check_postbox(page, answers)
+        _check_postbox(page, answers, single_page=single_page)
         entries = _get_list_page(page, address, expected, monotonic() + PAGING_SECONDS)
-        _check_postbox(page, answers)
+        _check_postbox(page, answers, single_page=single_page)
         if (page.url or "") != before or not is_postbox(page):
             raise _stop("The AOK postbox moved away while its list was read.", "postbox_moved")
-        if expected is None and len(entries) == len(original):
+        if single_page and len(entries) == len(original):
             # The whole inbox fits here. Its original ids are unique, so a
             # missing or duplicate id in the reread leaves a different set.
             entries = {e["id"]: e for e in entries
