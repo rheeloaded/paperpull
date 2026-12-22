@@ -12,6 +12,7 @@ and id is invented.
 """
 import json
 import sys
+from copy import copy
 from io import BytesIO
 from pathlib import Path
 
@@ -135,6 +136,9 @@ class Page:
         self.main_frame, self.frames = self, [self]
         self.session = Session()
         self.context = type("Context", (), {})()
+        # The usual one-page inbox stays the same unless a test serves a fresh answer.
+        if len(self.answers) == 1 and self.answers[0].url == LIST_URL and LIST_URL not in (served or {}):
+            served = {**(served or {}), LIST_URL: copy(self.answers[0])}
         self.context.request = Request(served or {})
         self.context.new_cdp_session = lambda page: self.session
 
@@ -596,7 +600,7 @@ def test_a_whole_pdf_is_asked_for_once_and_saved(tmp_path):
     assert _download(page, tmp_path) is True
     assert (tmp_path / "x.pdf").read_bytes() == PDF
     assert [(u, kw["max_redirects"]) for u, kw in page.context.request.gets] == [
-        (site.API_BASE + "/attachments/" + A[1], 0)]
+        (LIST_URL, 0), (site.API_BASE + "/attachments/" + A[1], 0)]
     assert reply.disposed
     assert not [a for a in page.asked if a[0] in PRESSES]
 
@@ -1074,7 +1078,7 @@ def test_a_stale_newest_row_does_not_take_the_pilots_only_place(tmp_path, monkey
     page = Page(answers=[served_list(*stale)], served=served)
     _docs_app(tmp_path, monkeypatch, page, "--pilot", "--max-docs", "1", "--yes")
     asked = [url for url, kw in page.context.request.gets]
-    assert asked == [site.API_BASE + "/attachments/" + A[1]]
+    assert asked == [LIST_URL, site.API_BASE + "/attachments/" + A[1]]
     assert len(list((tmp_path / "out").rglob("*.pdf"))) == 1
 
 
@@ -1304,7 +1308,8 @@ def test_a_pdf_that_came_while_the_tab_left_is_never_saved(tmp_path):
 
     def get(url, **kw):
         got = real(url, **kw)
-        page.url = "https://example.test/elsewhere"
+        if url != LIST_URL:
+            page.url = "https://example.test/elsewhere"
         return got
     page.context.request.get = get
     stops(page, "postbox_moved", lambda p: _download(p, tmp_path))
@@ -2298,6 +2303,28 @@ def test_a_paged_attachment_is_downloaded_after_its_source_page_is_checked(tmp_p
         next_url, first_url, next_url, next_url, pdf_url,
     ]
     assert out.read_bytes() == PDF
+
+
+def test_a_single_page_is_checked_again_before_each_pdf(tmp_path):
+    first = entry(1, attachments=[attachment(1)])
+    second = entry(2, attachments=[attachment(2)])
+    first_url, second_url = [site.API_BASE + "/attachments/" + A[n] for n in (1, 2)]
+    page = Page(answers=[served_list(first, second)], served={
+        LIST_URL: served_list(first, second),
+        first_url: Resp(first_url, PDF, kind="application/pdf"),
+        second_url: Resp(second_url, PDF, kind="application/pdf"),
+    })
+
+    first_row, second_row = site.list_documents(page)
+    assert _download(page, tmp_path, first_row["id"])
+    page.context.request.served[LIST_URL] = served_list(first, dict(second, readAt=None))
+    other = tmp_path / "second"
+    other.mkdir()
+    stops(page, "list_changed", lambda p: _download(p, other, second_row["id"]))
+    assert [url for url, _ in page.context.request.gets] == [LIST_URL, first_url, LIST_URL]
+    assert (tmp_path / "x.pdf").read_bytes() == PDF
+    assert not (other / "x.pdf").exists()
+    assert site.shown_read() is None
 
 
 @pytest.mark.parametrize("query", ["scope=sent", "exampleMode=%69nbox", "sort=createdAt%5Bdesc%5D"])

@@ -457,8 +457,8 @@ _facts: dict = {}
 # when none was read in this run or the last one stopped. A document is asked
 # for only while it is in it (download_document).
 _SHOWN_READ: Optional[set] = None
-# The tab and its address, its list calls and, for a numbered list, the
-# page to check again for each attachment before asking for its PDF.
+# The tab and its address, its list calls and the page to check again for
+# each attachment before asking for its PDF.
 _BOUND: Optional[tuple] = None
 # How many listed entries the last read left aside, by why. Counts only.
 _left = {"unread": 0, "unclear": 0, "own_page": 0, "own_address": 0}
@@ -1045,16 +1045,24 @@ def _page_address(query, number):
 
 
 def _get_list_page(page, address, expected, deadline):
-    """One list answer from the numbered list's own address."""
+    """One list answer from the page's own list address."""
+    if not is_safe_url(address):
+        raise _stop("AOK's list address could not be read safely.", "list_unreadable")
     timeout = _page_timeout(deadline)
     try:
         response = page.context.request.get(address, max_redirects=0, timeout=timeout)
     except Exception:
         _page_timeout(deadline)
-        raise _stop("AOK's next list page could not be read.", "list_unreadable") from None
+        raise _stop("AOK's list page could not be read.", "list_unreadable") from None
     try:
         body = _answer(response)
         _remember_body(body, "list_page_shape")
+        if expected is None:
+            entries, boxes, _ = _items_of(body)
+            _headers_check(response, len(entries))
+            _whole(boxes, len(entries), address)
+            _page_timeout(deadline)
+            return entries
         numbers = _page_numbers(body)
         if numbers is not None:
             _headers_check(response, len(body["content"]), numbered=True)
@@ -1899,12 +1907,13 @@ def _read_list(page, guard, before: str) -> tuple:
                 _facts["query_fields"] = _unexplained_names(url, boxes, all_fields=True)[:MAX_NAMED]
             except Exception:
                 pass
-    page_sources = []
     if query is None:
         for answer in answers:
             _query_check(answer.url or "", boxes)
             _headers_check(answer, len(entries))
         _facts["whole_by"] = {_whole(boxes, len(entries), url): True}
+        size = len(entries)
+        page_sources = [(url, None, entries)]
     else:
         _headers_check(answers[0], len(entries), numbered=True)
         entries, page_sources = _read_pages(page, guard, before, answers, query, numbers, entries, ids)
@@ -1984,8 +1993,7 @@ def _read_list(page, guard, before: str) -> tuple:
             title = subject or re.sub(r"\.pdf$", "", name, flags=re.I).strip() or "Document"
             documents.append({"title": title, "date": date, "category": "", "account": "",
                               "id": ident})
-            if page_sources:
-                sources[ident] = page_sources[index // size]
+            sources[ident] = page_sources[index // size]
     _left.update(own_page=own_page, own_address=_facts.get("attachments_with_own_address", 0))
     _facts.update(pdf_attachments=pdfs, other_attachments=others, entries_need_own_page=own_page)
     # The listener has heard the tab the whole while, so a second list, or one
@@ -2072,8 +2080,7 @@ def download_document(page, title, date, path, *, occurrence=0, account="",
     if os.path.exists(path):
         raise _halt("A file is already where the document would be saved.", "file_already_there")
     before, _, answers, sources = _BOUND
-    if document_id in sources:
-        _confirm_source(page, before, answers, sources[document_id])
+    _confirm_source(page, before, answers, sources[document_id])
     response = None
     try:
         response = page.context.request.get(address, max_redirects=0, timeout=60000)
