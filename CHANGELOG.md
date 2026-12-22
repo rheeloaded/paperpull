@@ -17,9 +17,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   opens Rocket Mortgage's site, presses nothing and lists or downloads
   nothing yet.
 - The new guide to adding a provider shows how to run the panel without
-  refreshing your installed apps. Record steps reminds you to check the
-  recording and remove or hide private details before attaching it to the
-  provider's issue on GitHub.
+  refreshing your installed apps or reusing their sign-in windows. Record
+  steps reminds you to check the recording and remove or hide private
+  details before attaching it to the provider's issue on GitHub.
 
 ### Fixed
 
