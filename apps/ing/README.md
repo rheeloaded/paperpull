@@ -223,8 +223,18 @@ The single-account test does not cover every case.
 - A tab renamed in ING is a new folder, and its documents are downloaded
   again into it. When the tab the Postbox opens on is renamed, the run
   stops. Take `ing-accounts.json` out of the output folder to go on.
-- ING's default filter reaches back ten years, its longest period. A
-  document older than that is not shown, so it is not read.
+- On some ING Post-Boxes the default filter shows only one year. Set
+  `read_max_period: true` to opt into choosing "max. Zeitraum (10 Jahre)"
+  in the document-list filter for each account and for both Post-Box and
+  archive. The app applies it again whenever it reopens a list, including
+  before a download. It waits for the Post-Box list request to succeed,
+  reads the resulting rows and checks the account once more. If any of
+  these checks fails, it stops rather than filing an incomplete or
+  misattributed list. A completed listing records its filter period in
+  `last-listing.json`; enabling this option later makes `resume` discover
+  again instead of trusting an earlier one-year list. No saved PDF or
+  discovery record is removed. The automated tests are offline; the
+  filter DOM and its successful list response were checked manually.
 - A list with paging or a "show more" button stops the run, since nothing is
   pressed. A download link inside a menu is not followed.
 - A link that ING sends on to another host fails.

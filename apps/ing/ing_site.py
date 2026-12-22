@@ -3,16 +3,18 @@
 Read-only reader of the signed-in Postbox, tested on one account. It reads the
 rows the Postbox page shows, the same rows the account holder sees there,
 and fetches each PDF from inside that page with the browser's own session.
-It presses nothing: no filter, no menu, no further page, no button. A page
-it does not recognize stops the list rather than being guessed at.
+By default it presses nothing. With read_max_period enabled, it uses only the
+Post-Box's document-list filter to select the ten-year period; a page it does
+not recognize stops the list rather than being guessed at.
 
 The addresses and selectors were first taken from public descriptions of
 the ING Postbox, then checked on the contributor's own account. A run may
 stop where another account's page differs. Diagnose and Record help map
 the difference.
 
-It never moves money, trades, changes settings, submits forms or confirms
-dialogs. A row the Postbox marks unread is downloaded too unless
+It never moves money, trades, changes account settings or confirms dialogs.
+The optional period filter only changes which documents the list shows.
+A row the Postbox marks unread is downloaded too unless
 include_unread is false. One contributor reports that fetching a document
 leaves it unread in ING (#169), not yet checked after a reload. Record observes the account holder's own
 actions, and Diagnose is passive.
@@ -189,6 +191,16 @@ def is_safe_control(name: str) -> bool:
             or AUTH_CONTROL_RE.search(name)):
         return False
     return bool(SAFE_DOC_CONTROL_RE.search(name))
+
+
+def is_safe_period_control(name: str, action: str) -> bool:
+    """Only the Post-Box list filter's three fixed, read-only controls."""
+    if not name or (FORBIDDEN_CONTROL_RE.search(name)
+                    or SETTINGS_CONTROL_RE.search(name) or AUTH_CONTROL_RE.search(name)):
+        return False
+    return (name, action) in {
+        ("Filter", "click"), ("max. Zeitraum (10 Jahre)", "select"),
+        ("Filter anwenden", "click")}
 
 
 # Document navigation labels highlighted by the passive survey.
@@ -1469,6 +1481,99 @@ def _rows_again(page, source: str, settings: Optional[dict], tab: str = "") -> l
     return area["rows"]
 
 
+def _max_period(page, source: str, tab: str) -> dict:
+    """Choose only the ten-year *document-list* filter, or stop the list.
+
+    This is an opt-in exception to ING's usual no-click rule. No account
+    settings or documents are changed by selecting the list's time range.
+    """
+    if not _on_banking_host(page.url or "") or _list_area(page.url or "") != source:
+        raise ListStopped("the ING period filter is not on its document list")
+    before = account_tabs(page)
+    if before["labels"] and (before["selected"] is None or
+                             before["labels"][before["selected"]] !=
+                             (tab or before["labels"][0])):
+        raise ListStopped("the ING period filter is on another account")
+    try:
+        # A real Post-Box has one list and one form containing the period
+        # control. The Filter opener is in that form, outside .account-filters;
+        # the select and Apply button are inside it. Never search the page for
+        # a matching button or select in another widget.
+        forms = page.locator("form").filter(
+            has=page.locator(".account-filters__time-period select"))
+        if forms.count() != 1 or page.locator(".ibbr-table-wrapper-postbox").count() != 1:
+            raise ListStopped("the ING document-list filter is not unambiguous")
+        form = forms.first
+        if not form.evaluate("""(f, area) => {
+            const action = new URL(f.action, location.href);
+            return f.method.toUpperCase() === 'POST' &&
+                action.protocol === 'https:' && action.hostname === 'banking.ing.de' &&
+                action.pathname === location.pathname &&
+                action.pathname === (area === 'archive'
+                    ? '/app/postbox/postbox_archiv' : '/app/postbox/postbox') &&
+                f.querySelectorAll('.account-filters').length === 1;
+        }""", source):
+            raise ListStopped("the ING filter does not submit to its document list")
+        controls = form.locator(".account-filters")
+        chosen = controls.locator(".account-filters__time-period select")
+        opener = form.get_by_role("button", name="Filter", exact=True)
+        apply = controls.locator(".account-filters__panel-right").get_by_role(
+            "button", name="Filter anwenden", exact=True)
+        if (chosen.count() != 1 or opener.count() != 1 or apply.count() != 1
+                or not form.evaluate("""f => {
+                    const open = [...f.querySelectorAll('button')]
+                        .filter(b => b.textContent.trim() === 'Filter');
+                    const apply = [...f.querySelectorAll('.account-filters__panel-right button')]
+                        .filter(b => b.textContent.trim() === 'Filter anwenden');
+                    return open.length === 1 && open[0].type === 'button' &&
+                        apply.length === 1 && apply[0].type === 'submit';
+                }""")):
+            raise ListStopped("the ING document-list controls are not unambiguous")
+        if not chosen.is_visible():
+            if not is_safe_period_control(opener.inner_text().strip(), "click"):
+                raise ListStopped("the ING document filter opener is not safe")
+            opener.click()
+        if (not chosen.is_visible() or not chosen.is_enabled()
+                or sum(" ".join(text.split()).casefold() == "max. zeitraum (10 jahre)"
+                       for text in chosen.locator("option").all_text_contents()) != 1
+                or not is_safe_period_control("max. Zeitraum (10 Jahre)", "select")):
+            raise ListStopped("the ING ten-year period is not unambiguous")
+        chosen.select_option(label="max. Zeitraum (10 Jahre)")
+        if (not apply.is_visible() or not apply.is_enabled()
+                or not is_safe_period_control(apply.inner_text().strip(), "click")):
+            raise ListStopped("the ING document filter cannot be applied")
+        # The select changes before Apply does. Require the form's own
+        # same-host list request to answer successfully before reading rows.
+        try:
+            with page.expect_response(
+                lambda response: (
+                    response.request.method == "POST"
+                    and response.request.resource_type == "xhr"
+                    and _on_banking_host(response.url)
+                    and _list_area(response.url) == source),
+                timeout=15000,
+            ) as answer:
+                apply.click()
+            response = answer.value
+            response.finished()
+        except Exception as e:
+            if type(e).__name__ == "TimeoutError":
+                raise ListStopped("the ING document filter did not answer") from None
+            raise
+        if response.status != 200:
+            raise ListStopped("the ING document filter did not succeed")
+        if (not _on_banking_host(page.url or "") or _list_area(page.url or "") != source
+                or " ".join(chosen.locator("option:checked").inner_text().split()).casefold()
+                != "max. zeitraum (10 jahre)"):
+            raise ListStopped("the ING ten-year period was not confirmed")
+        return before
+    except ListStopped:
+        raise
+    except Exception as e:
+        log.info("the ING document filter could not be checked: %s", type(e).__name__)
+        raise ListStopped("the ING ten-year period could not be checked") from None
+
+
 def _read_area(page, source: str, config: Optional[dict] = None, navigate: bool = True,
                scroll: bool = True, again: bool = False, tab: str = "",
                just_opened: bool = False) -> dict:
@@ -1510,6 +1615,8 @@ def _read_area(page, source: str, config: Optional[dict] = None, navigate: bool 
         raise SessionExpired("ING shows its sign-in page")
     elif _list_area(page.url or "") != source:
         raise ListStopped("the page on screen is not the Postbox")
+    period_account = (_max_period(page, source, tab)
+                      if navigate and (config or {}).get("read_max_period") is True else None)
     seen = _look(page, scroll)
     where = "the Postbox archive" if source == "archive" else "the Postbox"
     if seen["truncated"]:
@@ -1519,6 +1626,13 @@ def _read_area(page, source: str, config: Optional[dict] = None, navigate: bool 
     if seen["pagination"]:
         raise ListStopped(f"{where} has a further page or a show-more button, "
                           "which this app does not press")
+    if period_account is not None:
+        # Filter application may refresh the list after its response. The
+        # account must still be the one checked before reading its rows.
+        after = account_tabs(page)
+        if (after["labels"] != period_account["labels"]
+                or after["selected"] != period_account["selected"]):
+            raise ListStopped("the ING document list changed the account shown")
     include_unread = bool((config or {}).get("include_unread", True))
     candidates = []
     for r in seen["rows"]:
@@ -1655,7 +1769,8 @@ def _all_rows(page, config: Optional[dict] = None, fresh: bool = False,
     and counted (undated), for Discover to say, as are the rows passed over
     (skipped). A list where no row has a date is not read, and stops."""
     config = config or {}
-    key = (bool(config.get("include_unread", True)), bool(config.get("read_archive", True)))
+    key = (bool(config.get("include_unread", True)), bool(config.get("read_archive", True)),
+           config.get("read_max_period") is True)
     now = _time.monotonic()
     if (navigate and not fresh and _listing.get("rows") is not None
             and _listing.get("key") == key and now - _listing.get("at", 0) < LISTING_SECONDS):

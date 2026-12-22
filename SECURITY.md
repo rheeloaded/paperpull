@@ -46,7 +46,7 @@ The `.gitignore` already blocks all of the following. Do not override it.
   - **Apps that hold a control to an allowlist** (AAFMAA, ADP, Ally, Alpaca,
     American Family, Apple Card, AT&T, Bank of America, Best Buy, Bilt, Chase, Chase Business,
     Coinbase, Costco, Discover, Discover Bank, Dominion, eBay, E*TRADE, Fairfax Water, First
-    Horizon, Golden 1, Hanseatic Bank, Interactive Brokers, Kaiser Permanente, M&T, Meijer, Mercury, Nelnet, Newrez,
+    Horizon, Golden 1, Hanseatic Bank, ING, Interactive Brokers, Kaiser Permanente, M&T, Meijer, Mercury, Nelnet, Newrez,
     PayPal, PG&E, RedCard, Santander, Santander Bank, SBA, Shelby County, Simmons Bank, SimpliSafe, SMUD,
     Sparkasse Pforzheim Calw, Spectrum, Starlink,
     State Farm, T-Mobile, TreasuryDirect, U.S. Bank, Vanguard, Venmo and
@@ -62,6 +62,11 @@ The `.gitignore` already blocks all of the following. Do not override it.
     Mercury only toggles the checkbox label bound to a validated statement
     row and checks the generated link against the same statement ID before
     fetching the PDF from Mercury's backend.
+    ING presses only the Post-Box list's Filter button, its ten-year period
+    selector and Filter anwenden, and only when `read_max_period` is true.
+    All three must be in the one Post-Box filter form, whose POST action
+    returns to the banking host's document list. It waits for that list's
+    response and checks the selected account again after reading its rows.
     SimpliSafe presses only the Monitoring Payments paginator's Next page
     and Previous page buttons, a verified invoice row and its invoice
     dialog's Close button, all through the shared press guards, changes
@@ -265,7 +270,7 @@ The `.gitignore` already blocks all of the following. Do not override it.
   - **Apps that click nothing at all during a run** (1822direkt, Affirm, Amazon, Amazon Visa,
     American Express Banking, Anthem, AOK, Apple, BBVA, Cetera, CHECK24, CIBC, Citi, Cloudflare, Consorsbank,
     DKB, E-ZPass Virginia, FedEx, Fidelity, Fidelity Direct, Gap, GitHub,
-    Home Depot, ING, Invest529, IRS, Kroger, Lowe's, Marin Water, MBNA, MILITARY STAR, myPay,
+    Home Depot, Invest529, IRS, Kroger, Lowe's, Marin Water, MBNA, MILITARY STAR, myPay,
     NetBenefits, NW Natural, Office Depot, Optum Bank, Paylocity, Poppins Payroll, Portland General Electric,
     Progressive, Raisin, Renault Bank direkt, Rocket Mortgage,
     Sam's Club, Scalable Capital, SDG&E, Sonic, Stripe, Strike, Trade Republic, TSP, Tualatin Water, Uber, Ubiquiti Store, UKG, UPS,
