@@ -19,6 +19,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- CHECK24 keeps travel documents available from the short route when the deep
+  route repeats them or gives an expired link. It asks you to sign in again
+  if the short route refuses access during a download.
 - CHECK24 reads documents from both travel routes and from energy contracts
   on its other subdomains. It keeps separate travel PDFs with matching details,
   remembers previously listed short-route documents, and can refresh and

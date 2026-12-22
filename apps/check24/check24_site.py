@@ -58,9 +58,10 @@ its id. The other PDFs also use the PDF's id from its address, whose other
 parts can change between visits.
 A row is only ever taken from the answer the contract's page asked for at
 its own address, and its PDF only from that page's own host. Identical
-documents on different routes to one contract are taken once. Identical
-rows on one route, or different rows that give one address, cannot be
-told apart, so neither is taken and they are counted.
+documents on different routes to one contract are taken once, with the
+short route's address. Repeated rows are passed over and counted, but a
+repeat on the deep route leaves a unique short-route row usable. Different
+rows that give one address are passed over and counted.
 
 SAFETY. A portal of contracts, where a press can cancel a contract, switch a
 tariff or a provider, take out a new contract, change how one is paid, or
@@ -1376,12 +1377,12 @@ def _note_skipped(tab: "_Tab", activity, why: str, link: str = "", read: bool = 
 
 
 def _keep_told_apart(found: list, links: dict) -> list:
-    """Take a document once across routes. Leave rows that repeat on one
-    route or give an address another document gives, including unreadable
-    rows that give an address."""
+    """Take a document once across routes, keeping a unique short-route row
+    when the deep route repeats it. Leave rows that give an address another
+    document gives, including unreadable rows that give an address."""
     # Only a deep travel route has a route key different from its contract key.
     travel = {contract for contract, routes in links.items() if any(route != contract for route in routes)}
-    read, repeated, addresses = [], set(), {}
+    read, repeated, addresses = [], {}, {}
     pdfs, short_ids = {}, {}
     for route, rows in found:
         seen = set()
@@ -1394,15 +1395,15 @@ def _keep_told_apart(found: list, links: dict) -> list:
                 if route == row.contract:
                     short_ids.setdefault(base, []).append(ident)
             if ident in seen:
-                repeated.add(ident)
+                repeated.setdefault(ident, set()).add(route)
             seen.add(ident)
             addresses.setdefault(address, set()).add(ident)
-            read.append((base, ident, address, document, row))
+            read.append((route, base, ident, address, document, row))
     kept = {}
-    for base, ident, address, document, row in read:
+    for route, base, ident, address, document, row in read:
         if document is None:
             continue            # counted where it was read
-        if ident in repeated:
+        if ident in repeated and (route != row.contract or route in repeated[ident]):
             _count("rows", "same_rows")
         elif len(addresses[address]) > 1:
             _count("rows", "address_shared")
@@ -1411,7 +1412,12 @@ def _keep_told_apart(found: list, links: dict) -> list:
             # deep route gives another PDF the same details.
             if len(pdfs.get(base, ())) > 1 and short_ids.get(base) != [ident]:
                 base = ident
-            kept.setdefault(ident, (base, address, document, row._replace(identity=ident)))
+            if ident in kept:
+                if route != row.contract or address == kept[ident][1]:
+                    continue
+                # Keep the listed details and use the short route's address.
+                base, _, document, _ = kept[ident]
+            kept[ident] = (base, address, document, row._replace(identity=ident))
     return list(kept.values())
 
 
@@ -1551,7 +1557,7 @@ def _read_contract_again(page, contract: str, document_id: str) -> list:
             _facts.update(kept)
     taken = {a for other, held in _ADDRESSES.items() if other != contract for a in held}
     fresh = [r for r in candidates if r[1] not in taken]
-    if deep_why:
+    if deep_why and why not in _SIGN_IN and why != "password_field":
         identity = _ROWS[document_id].identity
         if not why and any(row.identity == identity for _, _, _, row in fresh):
             _count("downloads", "contract_" + deep_why)
