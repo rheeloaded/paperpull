@@ -55,9 +55,10 @@ How documents are told apart. A document is known by a hash of its
 contract's key and its own row's type, name, description and datetime_changed,
 never by its address, which may be another on each visit.
 A row is only ever taken from the answer the contract's page asked for at
-its own address, and its PDF only from that page's own host. Two rows of a
-contract that are the same in all four, or any two rows that give one
-address, cannot be told apart, so neither is taken and they are counted.
+its own address, and its PDF only from that page's own host. Identical
+documents on different routes to one contract are taken once. Identical
+rows on one route, or different rows that give one address, cannot be
+told apart, so neither is taken and they are counted.
 
 SAFETY. A portal of contracts, where a press can cancel a contract, switch a
 tariff or a provider, take out a new contract, change how one is paid, or
@@ -432,8 +433,7 @@ _Row = namedtuple("_Row", "address contract read_at")
 
 # This run's documents by id, or None when no list was read in this run.
 _ROWS: Optional[dict] = None
-# The link each contract read in this run was opened by and its activity's
-# own date, by the contract.
+# The link and activity date for each route read in this run, by contract.
 _CONTRACTS: dict = {}
 # Every document address each contract's rows gave in this run, by the
 # contract, those of the rows that were not taken too.
@@ -620,7 +620,7 @@ def _route_of(contract: str) -> str:
 
 
 def _key_of(contract: str) -> str:
-    """The short and deep travel links share a contract when host and id match."""
+    """The contract key shared by short and deep travel links with the same host and id."""
     host, _, path = contract.partition("/")
     travel = TRAVEL_PATH_RE.fullmatch("/" + path)
     return host + "/" + travel[1] if travel else _route_of(contract)
@@ -1216,7 +1216,7 @@ def _read_contract(tab: "_Tab", activity: dict, link: str) -> tuple:
     read = [(answer,) + _documents_in(answer) for answer in answers]
     # More documents may wait behind a control, or behind a question that
     # names a page of them, and then these rows are not all.
-    drawn = _drawn(tab, "/document/")
+    drawn = _drawn(tab, "/document/", next_anywhere=True)
     if tab.refused:
         return tab.refused, "", []
     if not contract or contract_of(tab.url()) != contract:
@@ -1279,8 +1279,7 @@ def _told_rows(body):
 # "paging" for a control that brings more of them, "rows" for their links, or
 # "nothing". Words that say it alone count anywhere on the page. One that
 # only says more, or a number, counts beside the rows' own links. Next
-# counts anywhere on the activities page or on a page without links to its
-# rows. No word of the page leaves this.
+# counts anywhere on either list. No word of the page leaves this.
 _DRAWN_JS = r"""([pattern, nextAnywhere]) => {
   const all = [];
   const walk = (root) => { for (const e of root.querySelectorAll('*')) {
@@ -1310,7 +1309,8 @@ _DRAWN_JS = r"""([pattern, nextAnywhere]) => {
     }
   }
   for (const e of all) {
-    if (!e.matches('a, button, [role=button], [role=link], [onclick]') || !shown(e)) continue;
+    if (!e.matches('a, button, [role=button], [role=link], [onclick]') ||
+        e.matches(':disabled') || !shown(e)) continue;
     const words = [e.innerText || '', e.getAttribute('aria-label') || '', e.title || '']
       .map((w) => w.replace(/\s+/g, ' ').trim());
     if (words.some((w) => strong.test(w) || whole.test(w))) return 'paging';
@@ -1375,24 +1375,30 @@ def _note_skipped(tab: "_Tab", activity, why: str, link: str = "", read: bool = 
 
 
 def _keep_told_apart(found: list) -> list:
-    """The rows that can be told apart from every other: no other has the
-    same id, and no other gives the same address, one not taken for a reason
-    of its own (_rows_of) among them. The rest are counted."""
-    ids, addresses = {}, {}
-    for ident, address, _, _ in found:
-        ids[ident] = ids.get(ident, 0) + 1
-        addresses[address] = addresses.get(address, 0) + 1
-    kept = []
-    for row in found:
-        if row[2] is None:
-            continue                # counted where it was read
-        if ids[row[0]] > 1:
-            _count("rows", "same_rows")
-        elif addresses[row[1]] > 1:
-            _count("rows", "address_shared")
-        else:
-            kept.append(row)
-    return kept
+    """Take a document once across routes. Leave rows that repeat on one
+    route or give an address another document gives, including unreadable
+    rows that give an address."""
+    repeated, addresses = set(), {}
+    for rows in found:
+        seen = set()
+        for ident, address, _, _ in rows:
+            if ident in seen:
+                repeated.add(ident)
+            seen.add(ident)
+            addresses.setdefault(address, set()).add(ident)
+    kept = {}
+    for rows in found:
+        for row in rows:
+            ident, address, document, _ = row
+            if document is None:
+                continue            # counted where it was read
+            if ident in repeated:
+                _count("rows", "same_rows")
+            elif len(addresses[address]) > 1:
+                _count("rows", "address_shared")
+            else:
+                kept.setdefault(ident, row)
+    return list(kept.values())
 
 
 def list_documents(page) -> List[dict]:
@@ -1410,7 +1416,7 @@ def list_documents(page) -> List[dict]:
         if looks_signed_out(page):
             raise SessionExpired("CHECK24 shows its sign-in page. Sign in again in the window "
                                  "and run again.", guard="signed_out")
-    found, links, days, tried = [], {}, {}, {}
+    found, links, tried = [], {}, {}
     with _Tab(page) as tab:
         activities = _read_activities(tab)
         _weigh_activities(tab, activities)
@@ -1424,40 +1430,34 @@ def list_documents(page) -> List[dict]:
                 _note_skipped(tab, activity, "no_link")
                 continue
             candidate = contract_of(link)
-            if link in links.values() or _key_of(candidate) in links:
+            route = _route_of(candidate)
+            if route in links.get(_key_of(candidate), {}):
                 _count("contracts", "seen_again")
                 continue
             if link in tried:
                 _note_skipped(tab, activity, tried[link], link)
                 continue
-            if halted and not _refused_load(link, asked=_route_of(candidate)):
+            if halted and not _refused_load(link, asked=route):
                 _note_skipped(tab, activity, "not_opened_after_code", link)
                 continue
-            before = facts()        # put back for a contract already read
             why, contract, rows = _read_contract(tab, activity, link)
             if why:
                 tried[link] = why
                 _note_skipped(tab, activity, why, link, read=True)
                 # Another page could send another code, so no more are opened.
                 halted = halted or why == "code_requested"
-            elif contract in links:
-                # Two activities of one contract. Its rows are in already.
-                _facts.clear()
-                _facts.update(before)
-                _count("contracts", "seen_again")
             else:
-                links[contract], days[contract] = link, activity.get("date")
-                _count("contracts", "read")
-                _count("contracts_read_by_product", _product(activity))
-                if not rows:
-                    _count("contracts", "without_documents")
-                ident = _id_of(contract)
-                extra = [v for v in activity.values() if isinstance(v, dict)]
-                _count("contracts", "named_by_the_activity" if ident == activity.get("id") or any(
-                    ident == e.get("orderId") for e in extra) else "not_named_by_the_activity")
+                if contract not in links:
+                    _count("contracts", "read")
+                    _count("contracts_read_by_product", _product(activity))
+                    ident = _id_of(contract)
+                    extra = [v for v in activity.values() if isinstance(v, dict)]
+                    _count("contracts", "named_by_the_activity" if ident == activity.get("id") or any(
+                        ident == e.get("orderId") for e in extra) else "not_named_by_the_activity")
+                links.setdefault(contract, {})[route] = link, activity.get("date")
                 read_at = time.monotonic()
-                _ADDRESSES[contract] = {a for _, a, _ in rows}
-                found.extend((i, a, d, _Row(a, contract, read_at)) for i, a, d in rows)
+                _ADDRESSES.setdefault(contract, set()).update(a for _, a, _ in rows)
+                found.append([(i, a, d, _Row(a, contract, read_at)) for i, a, d in rows])
             if tab.opened:
                 tab.tab.wait_for_timeout(PAUSE_MS)
     skipped = _facts.get("skipped", {})
@@ -1466,11 +1466,14 @@ def list_documents(page) -> List[dict]:
         raise SessionExpired("CHECK24 asks for a sign-in on each contract's page. Sign in again "
                              "in the window, open one contract, then run again.",
                              guard="contracts_sign_in")
+    for held in _ADDRESSES.values():
+        if not held:
+            _count("contracts", "without_documents")
     kept = _keep_told_apart(found)
     if any(_facts.get("rows", {}).get(k) for k in _ROWS_LEFT):
         _count("not_whole", "documents")
     _count("rows", "taken", len(kept))
-    _CONTRACTS.update({contract: (links[contract], days[contract]) for contract in links})
+    _CONTRACTS.update(links)
     _ROWS = {ident: row for ident, _, _, row in kept}
     if not list_is_whole():
         log.info("contracts or documents this app could not read are left out of the list")
@@ -1492,22 +1495,35 @@ def shown() -> Optional[set]:
 def _read_contract_again(page, contract: str) -> list:
     """One contract's documents, read again, since a document's address may
     not last. The activities are read first. They tell a session that ended
-    from one contract's own trouble, and give the contract's link as it is
-    now, since the one the recording shows carries an id of the session in
-    its query. The ids the contract holds now, or a stop. Rows of any other
-    contract are left as they are."""
-    link, day = _CONTRACTS.get(contract) or ("", "")
+    from one contract's own trouble and give fresh links for the routes
+    that were read. A link's query may carry an id of the session. The ids
+    the contract holds now, or a stop."""
+    known = _CONTRACTS[contract]
     _count("downloads", "contract_read_again")
     with _Tab(page) as tab:
         # What was counted of the list stays as the list left it.
         kept = facts()
         try:
-            same = {a for a in (_link_of(a) for a in _read_activities(tab) if isinstance(a, dict))
-                    if _key_of(contract_of(a)) == contract}
-            if same and link not in same:
-                link = sorted(same)[0]
+            routes = {}
+            for activity in _read_activities(tab):
+                if not isinstance(activity, dict):
+                    continue
+                link = _link_of(activity)
+                route = _route_of(contract_of(link))
+                if route in known and (route not in routes or link == known[route][0]):
+                    routes[route] = link, known[route][1]
             _facts.clear()
-            why, now, rows = _read_contract(tab, {"date": day}, link)
+            found, why = [], ""
+            for link, day in (known | routes).values():
+                if found:
+                    tab.tab.wait_for_timeout(PAUSE_MS)
+                why, now, rows = _read_contract(tab, {"date": day}, link)
+                if why or now != contract:
+                    why = why or "page_moved"
+                    break
+                read_at = time.monotonic()
+                found.append([(i, a, d, _Row(a, contract, read_at)) for i, a, d in rows])
+            candidates = _keep_told_apart(found)
             whole = not _facts.get("not_whole") and not any(
                 _facts.get("rows", {}).get(k) for k in _ROWS_LEFT)
         finally:
@@ -1517,15 +1533,14 @@ def _read_contract_again(page, contract: str) -> list:
         _count("downloads", "contract_" + why)
         raise SessionExpired("CHECK24 asks for a sign-in on a contract's page. Sign in again in "
                              "the window and run again.", guard="contract_sign_in")
-    if why or now != contract:
-        _count("downloads", "contract_" + (why or "page_moved"))
+    if why:
+        _count("downloads", "contract_" + why)
         raise _stop("A contract's page did not show its documents when it was opened again.",
                     "contract_not_read_again")
-    read_at = time.monotonic()
     taken = {a for other, held in _ADDRESSES.items() if other != contract for a in held}
-    _ADDRESSES.setdefault(contract, set()).update(r[1] for r in rows)
-    fresh = [r for r in _keep_told_apart_quietly(rows) if r[1] not in taken]
-    if whole and len(fresh) == len(rows):
+    _ADDRESSES[contract].update(a for rows in found for _, a, _, _ in rows)
+    fresh = [r for r in candidates if r[1] not in taken]
+    if whole and len(fresh) == len(candidates):
         # Every row of the contract is here, so one that is not is gone.
         for ident in [i for i, row in _ROWS.items() if row.contract == contract]:
             _ROWS[ident] = _ROWS[ident]._replace(address="")
@@ -1535,23 +1550,16 @@ def _read_contract_again(page, contract: str) -> list:
         # read the whole list.
         _count("downloads", "contract_not_whole")
         _count("not_whole", "documents")
-    for ident, address, _ in fresh:
+    for ident, _, _, row in fresh:
         if ident in _ROWS:
-            _ROWS[ident] = _Row(address, contract, read_at)
+            _ROWS[ident] = row
         else:
             # A document the list did not have, one put in another's place
             # say. This run has no record of it, so it ends as one that did
             # not read the whole list, and the next one lists it.
             _count("downloads", "not_listed_before")
             _count("not_whole", "documents")
-    return [ident for ident, _, _ in fresh]
-
-
-def _keep_told_apart_quietly(rows: list) -> list:
-    ids = [r[0] for r in rows]
-    addresses = [r[1] for r in rows]
-    return [r for r in rows if r[2] is not None and ids.count(r[0]) == 1
-            and addresses.count(r[1]) == 1]
+    return [ident for ident, _, _, _ in fresh]
 
 
 # What download_document gives for a document the list does not hold now.
