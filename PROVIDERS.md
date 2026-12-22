@@ -10,7 +10,7 @@ telecoms, payroll systems, and retailers real people actually use.
   [provider request](https://github.com/rheeloaded/paperpull/issues/new/choose)
   so someone with that account can pick it up.
 
-## Supported (102, plus seventeen built and waiting for a tester, and five first shells)
+## Supported (102, plus seventeen built and waiting for a tester, and six first shells)
 
 | App | Provider | Country | Documents | Category |
 |-----|----------|---------|-----------|----------|
@@ -98,6 +98,7 @@ telecoms, payroll systems, and retailers real people actually use.
 | [`renaultbank`](apps/renaultbank) | Renault Bank direkt | Germany | Statements, tax documents, confirmations and other documents from the Postfach and its archive, for every bank customer the sign-in can see, and the PDF attachments of incoming and sent messages, read through the Postfach's own API from inside the page with nothing clicked. Contributed by @MelleD. Run on the contributor's own account, an archive document and a message attachment included (#172) | Bank |
 | [`republicservices`](apps/republicservices) | Republic Services (trash and recycling) | United States | Monthly invoices the open invoices page shows, each PDF taken from the tab its own invoice number link opens, only at Republic Services' document storage at an address that names that invoice, and checked against every listed invoice before it is filed. UNTESTED, built from @crazyhorse90210's recording without an account. Have an account? Open your invoices, run a Pilot and attach any failure file to issue #286 | Utility |
 | [`robinhood`](apps/robinhood) | Robinhood | United States | Account statements for the individual, retirement and crypto accounts, tax docs. A statement Robinhood serves only as HTML (seen for three recent months) is left for manual review | Brokerage |
+| [`rocketmortgage`](apps/rocketmortgage) | Rocket Mortgage | United States | UNTESTED, a first shell for sign-in and Record steps. Sign in, record one trip to a document and describe the steps on issue #387 | Bank / credit union |
 | [`samsclub`](apps/samsclub) | Sam's Club | United States | Receipts. UNTESTED, built without an account. A first shell that opens the site for you to sign in and nothing more, and downloads nothing yet. Have an account? Sign in, record a trip to a document and describe the steps on issue #371 | Retail |
 | [`santander`](apps/santander) | Santander 1Plus Visa Card (Openbank Postbox) | Germany | Card statements and the other PDFs in the Postbox's Alle Dokumente, each taken by its own row's download button once its date, title and card match the list. A Postbox showing a further page or a show-more button stops the list. A download may mark an unread document read at the bank. UNTESTED beyond the contributor's own account, contributed by @MelleD (#177) | Card |
 | [`santanderus`](apps/santanderus) | Santander Bank | United States | Mortgage statements and tax forms, and checking and savings statements, from the two pages that list them, opened by address in the signed-in tab. Each is taken by its own statement ID or its own PDF icon, pressed once. Run in full on one account | Bank |

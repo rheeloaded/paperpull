@@ -54,12 +54,13 @@ def _rows():
 
 
 SHELLS = {
-    "cibc", "mbna", "officedepot", "progressive", "samsclub",
+    "cibc", "mbna", "officedepot", "progressive", "rocketmortgage", "samsclub",
 }
 
 
 def test_the_cards_mark_the_shells_and_nothing_else():
     assert {s for s, c in CARDS.items() if c.get("shell") is True} == SHELLS
+    assert CARDS["rocketmortgage"]["group"] == "loans"
 
 
 def test_each_row_says_whether_it_is_a_shell(root):
