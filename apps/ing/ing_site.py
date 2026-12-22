@@ -24,6 +24,7 @@ import logging
 import re
 import secrets
 import time as _time
+import unicodedata
 from pathlib import Path
 from typing import Dict, List, Optional
 from urllib.parse import unquote, urlsplit
@@ -908,6 +909,12 @@ def tab_folder(label: str) -> str:
     return account_folder_name(label)
 
 
+def folder_key(name: str) -> str:
+    """Compare folder names, including canonically equivalent spellings on macOS.
+    The spelling on disk and in document keys stays as it was."""
+    return unicodedata.normalize("NFC", name).casefold()
+
+
 def _whole(n) -> bool:
     return type(n) is int and n >= 0
 
@@ -1201,7 +1208,7 @@ def _row_refusal(bar: dict) -> str:
     if any(not f or tab_folder(f) != f for f in folders):
         return "an account tab's name leaves no folder name"
     if (len({label.casefold() for label in labels}) != len(labels)
-            or len({f.casefold() for f in folders}) != len(folders)):
+            or len({folder_key(f) for f in folders}) != len(folders)):
         return "two account tabs carry the same name"
     return ""
 
@@ -1686,10 +1693,10 @@ def _all_rows(page, config: Optional[dict] = None, fresh: bool = False,
         # Filterkriterien"), so a filtered list is never read as the whole.
         # With account tabs, each account's list is read in turn (#169).
         accounts = _accounts(page, source) if navigate else [""]
-        if home_folder and any(tab and tab_folder(tab).casefold() == home_folder.casefold()
+        if home_folder and any(tab and folder_key(tab_folder(tab)) == folder_key(home_folder)
                                for tab in accounts):
             raise ListStopped("home_account_folder matches another account's folder")
-        if any(tab and tab_folder(tab).casefold() in reserved for tab in accounts):
+        if any(tab and folder_key(tab_folder(tab)) in reserved for tab in accounts):
             raise ListStopped("another account's folder matches an earlier home account folder")
         for tab in accounts:
             area = _read_area(page, source, config, navigate=navigate, scroll=navigate,
@@ -1706,7 +1713,7 @@ def _all_rows(page, config: Optional[dict] = None, fresh: bool = False,
                     undated_rows)
     # Per account, by its place, never its name (accounts_read).
     _listing.update(undated=undated_rows, skipped=passed, accounts=list(counts.values()),
-                    account_folders=tuple(tab_folder(tab).casefold() for tab in counts if tab))
+                    account_folders=tuple(folder_key(tab_folder(tab)) for tab in counts if tab))
     if navigate:
         _listing.update(rows=rows, at=now, key=key)
     return rows

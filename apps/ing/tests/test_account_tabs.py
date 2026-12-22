@@ -30,7 +30,7 @@ from paperpull_core import renaming
 from paperpull_core import storage as core_storage
 
 from test_a_run_against_the_postfach import (ARCHIVE, LISTS, POSTBOX, Bank, Home, statement,
-                                              tax, whose)
+                                              tax, whose, pdf_of)
 
 OWN, MIA, LEO = "Alex Muster", "Mia Muster", "Leo Muster"
 TAB_HREF = re.compile(r"x=tab(\d+)-(\d+)$")
@@ -1965,3 +1965,184 @@ def test_home_folder_rename_reads_past_non_text_history_values(home):
          if who.startswith("O") else path): who for path, who in before.items()}
     for name in ("progress.json", "discovery.json"):
         assert home.store(name)["Unrelated:damaged"] == {"pdf_path": 17, "tab": 42}
+
+
+# -- review of 1f7b171b: ordinary downloads, unreadable index and Unicode --------
+
+@pytest.mark.parametrize("folder", ["", OWN])
+def test_hand_saved_pdf_does_not_block_an_existing_child_folder(home, folder):
+    three_accounts(home)
+    home.configure(home_account_folder=folder)
+    assert home.run_all()[0] == 0
+    before, held = home.files(), home.held()
+    previous = next(Path(p) for p, who in before.items() if who == "M1")
+    # Give a hand-saved PDF the next statement's name. The ordinary naming
+    # code must find a free name without changing the existing file.
+    manual = home.out / previous.with_name(previous.name.replace("2026-01-28", "2026-03-28"))
+    assert not manual.exists()
+    manual.write_bytes(pdf_of("manual"))
+    original = manual.read_bytes()
+    home.bank.by_account[MIA]["postbox"].append(statement("M3", 3))
+    code, said = home.run_all()
+    assert code == 0 and home.stopped is None, said
+    assert home.bank.fetched == ["M3"]
+    assert manual.read_bytes() == original
+    assert all(home.files()[p] == who for p, who in before.items())
+    assert all(home.held()[key] == who for key, who in held.items())
+    added = [p for p, who in home.files().items() if who == "M3"]
+    assert len(added) == 1 and Path(added[0]).parent == previous.parent
+    assert home.run_all()[0] == 0 and not home.bank.fetched
+
+
+def test_hand_saved_pdf_in_an_ordinary_naming_pattern_folder_does_not_block_home(home):
+    home.bank.accounts = [OWN]
+    home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    home.configure(filename_pattern="{year}/{date} {summary}")
+    assert home.run_all()[0] == 0
+    previous = next(home.out.rglob("*.pdf"))
+    manual = previous.with_name("hand-saved.pdf")
+    manual.write_bytes(pdf_of("manual"))
+    original = manual.read_bytes()
+    home.bank.by_account[OWN]["postbox"].append(statement("O2", 2))
+    code, said = home.run_all()
+    assert code == 0 and home.bank.fetched == ["O2"], said
+    assert manual.read_bytes() == original
+    assert sorted(home.files().values()) == ["O1", "O2", "manual"]
+
+
+def _unreadable_index(home, monkeypatch):
+    index = home.out / "ING Document Index.csv"
+    assert index.is_file()
+    open_to_read = docs.shared_folder.open_to_read
+
+    def denied(path, *args, **kwargs):
+        if Path(path) == index:
+            raise PermissionError("private index path")
+        return open_to_read(path, *args, **kwargs)
+
+    monkeypatch.setattr(docs.shared_folder, "open_to_read", denied)
+    return index
+
+
+@pytest.mark.parametrize("folder", ["", OWN])
+@pytest.mark.parametrize("command", ["--login", "--discover"])
+def test_unreadable_index_does_not_stop_login_or_discover(home, monkeypatch, folder, command):
+    three_accounts(home)
+    home.configure(home_account_folder=folder)
+    assert home.run_all()[0] == 0
+    before = home.files()
+    index = _unreadable_index(home, monkeypatch)
+    original = index.read_bytes()
+    home.bank.by_account[MIA]["postbox"].append(statement("M3", 3))
+    code, said = home.run(command)
+    assert code == 0 and home.stopped is None, said
+    if command == "--login":
+        assert "Success: connected" in said
+    else:
+        assert home.listed_whole()
+        assert len(home.store("discovery.json")) == 8
+    assert home.files() == before and not home.bank.fetched
+    assert index.read_bytes() == original
+    assert "private index path" not in said
+
+
+def test_unreadable_index_does_not_allow_adopting_an_unknown_home_folder(home, monkeypatch):
+    three_accounts(home)
+    assert home.run_all()[0] == 0
+    _unreadable_index(home, monkeypatch)
+    target = home.out / "Kontoauszuege" / OWN
+    target.mkdir()
+    manual = target / "unknown.pdf"
+    manual.write_bytes(pdf_of("manual"))
+    before = home.files()
+    home.configure(home_account_folder=OWN)
+    home.bank.by_account[OWN]["postbox"].append(statement("O4", 4))
+    code, said = home.run_all()
+    assert code != 0 and "account's folder could not be used" in said
+    assert "O4" not in home.bank.fetched and home.files() == before
+
+
+def test_unreadable_index_does_not_release_former_home_folder(home, monkeypatch):
+    three_accounts(home)
+    home.configure(home_account_folder="Family")
+    assert home.run_all()[0] == 0
+    before = home.files()
+    _unreadable_index(home, monkeypatch)
+    home.configure(home_account_folder="")
+    home.bank.accounts.append("Family")
+    home.bank.by_account["Family"] = {"postbox": [statement("F1", 1)], "archive": []}
+    code, said = home.run_all()
+    assert code != 0 and "earlier home account folder" in said
+    assert home.files() == before and not home.bank.fetched
+
+
+# The two spellings are distinct on many Linux filesystems but the same on
+# macOS. Test the comparison itself, without requiring such a filesystem.
+COMPOSED, DECOMPOSED = "Märta", "Ma\u0308rta"
+
+
+@pytest.mark.parametrize("child, folder", [(COMPOSED, DECOMPOSED), (DECOMPOSED, COMPOSED)])
+def test_unicode_home_folder_collision_with_child_tab_is_refused(home, child, folder):
+    home.bank.accounts = [OWN, child]
+    home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    home.bank.by_account[child] = {"postbox": [statement("C1", 1)], "archive": []}
+    home.configure(home_account_folder=folder)
+    code, said = home.run_all()
+    assert code != 0 and "home_account_folder matches another account's folder" in said
+    assert not home.files() and not home.bank.fetched
+
+
+def test_unicode_rename_collision_with_previous_child_files_is_refused(home):
+    home.bank.accounts = [OWN, COMPOSED]
+    home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    home.bank.by_account[COMPOSED] = {"postbox": [statement("C1", 1)], "archive": []}
+    assert home.run_all()[0] == 0
+    before, held = home.files(), home.held()
+    home.configure(home_account_folder=DECOMPOSED)
+    code, said = home.run("--rename", "--apply")
+    assert "home_account_folder matches another account's folder" in str(code), said
+    assert home.files() == before and home.held() == held and not home.bank.fetched
+
+
+def test_unicode_former_home_folder_cannot_be_taken_over_by_child(home):
+    home.bank.accounts = [OWN]
+    home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    home.configure(home_account_folder=COMPOSED)
+    assert home.run_all()[0] == 0
+    before = home.files()
+    home.configure(home_account_folder="")
+    home.bank.accounts.append(DECOMPOSED)
+    home.bank.by_account[DECOMPOSED] = {"postbox": [statement("C1", 1)], "archive": []}
+    code, said = home.run_all()
+    assert code != 0 and "earlier home account folder" in said
+    assert home.files() == before and not home.bank.fetched
+
+
+def test_unknown_index_only_child_row_does_not_block_ordinary_download(home):
+    three_accounts(home)
+    assert home.run_all()[0] == 0
+    before = home.files()
+    # The index may survive a partial history reset. A row whose ownership
+    # cannot be reconstructed is not evidence that the option was ever set.
+    for name in ("progress.json", "discovery.json"):
+        records = home.store(name)
+        removed = [key for key, rec in records.items()
+                   if rec.get("tab") == MIA and rec.get("date") == "2026-01-28"]
+        assert len(removed) == 1
+        del records[removed[0]]
+        (home.out / name).write_text(json.dumps(records), encoding="utf-8")
+    home.bank.by_account[MIA]["postbox"] = [statement("M3", 3)]
+    code, said = home.run_all()
+    assert code == 0 and home.bank.fetched == ["M3"], said
+    assert all(home.files()[path] == who for path, who in before.items())
+
+
+def test_unicode_equivalent_child_tabs_are_not_treated_as_two_folders(home):
+    home.bank.accounts = [OWN, COMPOSED, DECOMPOSED]
+    home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    for child in (COMPOSED, DECOMPOSED):
+        home.bank.by_account[child] = {"postbox": [statement("C1", 1)], "archive": []}
+    code, said = home.run("--discover")
+    assert code == 0, said
+    home_only(home, said, "two account tabs carry the same name")
+    assert not home.files() and not home.bank.fetched
