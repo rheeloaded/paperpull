@@ -330,13 +330,25 @@ _CAPTURE_JS = r"""
     const style = getComputedStyle(el);
     return style.display === "none" || style.visibility === "hidden";
   };
-  const domTest = (node, expression) =>
-    document.evaluate(expression, node, null, XPathResult.BOOLEAN_TYPE, null).booleanValue;
+  // Each question is compiled once. A keypad asks one of every key.
+  const compiledTests = new Map();
+  const domTest = (node, expression) => {
+    let compiled = compiledTests.get(expression);
+    if (!compiled) {
+      compiled = document.createExpression(expression, null);
+      compiledTests.set(expression, compiled);
+    }
+    return compiled.evaluate(node, XPathResult.BOOLEAN_TYPE, null).booleanValue;
+  };
   // XPath only normalizes XML whitespace. A key face can also have
-  // Unicode spaces around it, including a nonbreaking space.
-  const trimmed = "normalize-space(translate(., '" +
-    "\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a" +
-    "\u2028\u2029\u202f\u205f\u3000\ufeff', ''))";
+  // Unicode spaces around it, including a nonbreaking space, and
+  // characters that take no room at all, which a face can be padded with.
+  const SPACES = "\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008" +
+    "\u2009\u200a\u2028\u2029\u202f\u205f\u3000";
+  const UNSEEN = "\u200b\u200c\u200d\u2060\ufeff\u00ad";
+  const tidy = (of) => "normalize-space(translate(" + of + ", '" + SPACES + UNSEEN + "', '" +
+    " ".repeat(SPACES.length) + "'))";
+  const trimmed = tidy(".");
   const hasText = node => domTest(node, trimmed + " != ''");
   const textNodes = (el, skip, visible) =>
     document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
@@ -624,7 +636,7 @@ _CAPTURE_JS = r"""
     // A lone key can be the password even on a page with no prompt.
     const face = singleKey(el);
     const label = !face && speaks(el) ? nameOf(el) : "";
-    const key = face || /^.$/u.test(label);
+    const key = face || keyLabel(label);
     const role = roleOf(el);
     const loc = key ? (role ? { how: "role", role } : { how: "unresolved", tag })
                     : locate(el, label);
@@ -801,22 +813,97 @@ _CAPTURE_JS = r"""
   // outside controls, including when part of it is in an inline element.
   const PROMPT_SKIP = LABEL_SKIP + ', a, [role~="button" i], script, style';
   const NUMBERED_LETTERS = /\b(?:provide|tap) (?:the )?letters? \d+\b/i;
-  const KEYS = 'button, [role~="button" i], input[type="button" i]';
-  // A phone key shows the digit in its first text node and letters below.
-  // Ask for a boolean. Only buttons can contribute a value attribute.
-  const singleKey = (el, alphanumeric = false) => {
-    let test = "string-length(" + trimmed + ") = 1";
-    if (alphanumeric)
-      test += ' and contains("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", ' + trimmed + ')';
-    if (el.matches('button, input[type="button" i], input[type="submit" i], input[type="reset" i]') &&
-        domTest(el, "@value[" + test + "]")) return true;
-    if (el.closest(FIELDS)) return false;
+  const KEYS = 'button, [role~="button" i], input[type="button" i], input[type="submit" i]';
+  // A key is one letter or digit in any script, on its face, in its
+  // aria-label or title, or in the picture it shows. A phone key adds a
+  // caption of a few capitals ("7 PQRS", "0 +"), and a key can be named
+  // as "Digit 7". Each is asked of the page as a yes or no, so the
+  // character on the key is never read here. Everything in the basic
+  // plane that is neither a letter nor a digit is listed once, the first
+  // time a key is asked about.
+  const KEY_WORDS = "|digit|key|number|num|button|taste|ziffer|zahl|chiffre|touche|tecla|" +
+    "numero|n\u00famero|cijfer|toets|letter|character|char|";
+  // A screen reader's caption can spell the digit out.
+  const SPELLED = "|zero|one|two|three|four|five|six|seven|eight|nine|";
+  let keyTests = null;
+  const keyTest = () => {
+    if (keyTests) return keyTests;
+    let every = "";
+    for (let c = 0x21; c < 0xfffe; c++)
+      if (c < 0xd800 || c > 0xdfff) every += String.fromCharCode(c);
+    const marks = "concat('" + every.replace(/[\p{L}\p{N}\p{M}\s']/gu, "") + "', \"'\")";
+    const one = (s) => "(string-length(" + s + ") = 1 and not(contains(" + marks + ", " + s + ")))";
+    const lower = (s) => "translate(" + s + ", 'ABCDEFGHIJKLMNOPQRSTUVWXYZ\u00da', " +
+      "'abcdefghijklmnopqrstuvwxyz\u00fa')";
+    const word = (s) => "(" + s + " != '' and contains('" + KEY_WORDS + "', concat('|', " +
+      lower(s) + ", '|')))";
+    const spelled = (s) => "(" + s + " != '' and contains('" + SPELLED + "', concat('|', " +
+      lower(s) + ", '|')))";
+    const digit = (s) => "(" + one(s) + " or " + spelled(s) + ")";
+    const caption = (s) => "(string-length(" + s + ") > 0 and string-length(" + s + ") <= 4 and " +
+      "translate(" + s + ", 'ABCDEFGHIJKLMNOPQRSTUVWXYZ+', '') = '')";
+    const head = "substring-before(" + trimmed + ", ' ')", tail = "substring-after(" + trimmed + ", ' ')";
+    const key = "(" + digit(trimmed) + " or (" + word(head) + " and " + digit(tail) + ") or (" +
+      one(head) + " and (" + caption(tail) + " or " + spelled(tail) + " or " + word(tail) + ")))";
+    keyTests = {
+      key: key, one: digit(trimmed), word: word(trimmed),
+      caption: "(" + caption(trimmed) + " or " + spelled(trimmed) + " or " + word(trimmed) + ")",
+      attrs: "@aria-label[" + key + "] | @title[" + key + "] | id(@aria-labelledby)[" + key + "]",
+      button: "@value[" + key + "]",
+      picture: "@alt[" + key + "] | .//img/@alt[" + key + "] | " +
+        ".//*[local-name() = 'svg' or @role = 'img']/@aria-label[" + key + "]",
+    };
+    return keyTests;
+  };
+  // Whether the control shows any words at all.
+  const showsText = (el) => {
     const walk = textNodes(el, FIELDS, true);
+    while (walk.nextNode()) if (hasText(walk.currentNode)) return true;
+    return false;
+  };
+  // A face of one key, with nothing after it but a phone key's caption or
+  // a screen reader's "digit" or "seven".
+  // "3 Documents" and the "D" of "Download" are words, not keys.
+  const keyFace = (el) => {
+    const test = keyTest();
+    const walk = textNodes(el, FIELDS, true);
+    let at = 0;     // 1 after "Digit", 2 after the key, 3 after its caption
     while (walk.nextNode()) {
       const node = walk.currentNode;
-      if (hasText(node)) return domTest(node, test);
+      if (!hasText(node)) continue;
+      if (at === 0 && domTest(node, test.key)) at = 2;
+      else if (at === 0 && domTest(node, test.word)) at = 1;
+      else if (at === 1 && domTest(node, test.one)) at = 2;
+      else if (at === 2 && domTest(node, test.caption)) at = 3;
+      else return false;
     }
-    return false;
+    return at >= 2;
+  };
+  // Ask for a boolean. Only buttons can contribute a value attribute.
+  const singleKey = (el) => {
+    const test = keyTest();
+    if (el.matches('button, input[type="button" i], input[type="submit" i], input[type="reset" i]') &&
+        domTest(el, test.button)) return true;
+    if (el.closest(FIELDS)) return false;
+    if (domTest(el, test.attrs)) return true;
+    return showsText(el) ? keyFace(el) : domTest(el, test.picture);
+  };
+  // A key that is only a picture nobody named, as on a pad that draws its
+  // digits in a new order each time.
+  const pictureKey = (el) => !el.closest(FIELDS) && !showsText(el) &&
+    !domTest(el, "@aria-label[" + trimmed + " != ''] | @title[" + trimmed + " != '']") &&
+    (!!el.querySelector("img, svg, canvas, picture") ||
+     getComputedStyle(el).backgroundImage !== "none");
+  // A name the click handler already read, which is a key's.
+  const keyLabel = (label) => {
+    const said = label.replace(/[\u200b-\u200d\u2060\ufeff\u00ad]/g, "").replace(/\s+/g, " ").trim();
+    const listed = (list, w) => list.includes("|" + w.toLowerCase() + "|");
+    const one = (w) => /^[\p{L}\p{N}]$/u.test(w) || listed(SPELLED, w);
+    if (/^.$/u.test(said) || one(said)) return true;
+    const [first, second, more] = said.split(" ");
+    if (more !== undefined || second === undefined) return false;
+    return (listed(KEY_WORDS, first) && one(second)) || (/^[\p{L}\p{N}]$/u.test(first) &&
+      (/^(?:[A-Z]{1,4}|\+)$/.test(second) || listed(SPELLED, second) || listed(KEY_WORDS, second)));
   };
   const PAGE_LABEL = /^(?:(?:next|prev(?:ious)?)(?: page)?$|pages?\b)/i;
   const PAGE_NAV = 'nav, [role~="navigation" i], .pagination, [aria-label*="pagination" i], ' +
@@ -827,6 +914,7 @@ _CAPTURE_JS = r"""
     return PAGE_LABEL.test(textOutside(el, el.matches(KEYS + ", a") ? FIELDS : PROMPT_SKIP,
                                       40, true).trim());
   };
+  const PAD_MOST = 400;
   const keypad = (beside) => {
     let before = beside.previousElementSibling, after = beside.nextElementSibling;
     const keys = [];
@@ -841,9 +929,13 @@ _CAPTURE_JS = r"""
         after = after.nextElementSibling;
       }
     } else {
+      // A pad is a small part of a page. A whole section beside a prompt
+      // is not walked to its end.
       const walk = document.createTreeWalker(beside, NodeFilter.SHOW_ELEMENT);
-      while (walk.nextNode())
+      for (let walked = 0; walk.nextNode(); walked++) {
+        if (walked > PAD_MOST) return false;
         if (walk.currentNode.matches(KEYS)) keys.push(walk.currentNode);
+      }
     }
     const visible = keys.filter(k =>
       !k.parentElement?.closest(FIELDS) && !k.matches(EDITABLE) && shown(k));
@@ -851,7 +943,7 @@ _CAPTURE_JS = r"""
     if (visible.length < 4 || visible.some(k => k.closest(PAGE_NAV) ||
         PAGE_LABEL.test(k.getAttribute("aria-label") || "") ||
         pageText(k.previousSibling) || pageText(k.nextSibling))) return false;
-    const others = visible.filter(k => !singleKey(k, true));
+    const others = visible.filter(k => !singleKey(k) && !pictureKey(k));
     const singles = visible.length - others.length;
     if (singles < 4 || singles <= others.length || others.concat(before, after).some(pageLabel))
       return false;
@@ -861,6 +953,7 @@ _CAPTURE_JS = r"""
   const inlinePrompt = (node) => node.nodeType !== 1 ||
     (node.matches("b, em, i, span, strong") && !node.matches(PROMPT_SKIP) &&
      !node.querySelector(KEYS + ", select"));
+  const HELP_QUESTION = /[^.?!]*\b(?:forgot(?:ten)?|lost|trouble|problems?|help|reset)\b[^.?!]*\?/gi;
   const keypadPrompt = (el) => {
     if (!el.firstChild || el.closest(PROMPT_SKIP)) return false;
     const clue = Array.from(el.childNodes).find(n => n.nodeType === 3 &&
@@ -878,7 +971,8 @@ _CAPTURE_JS = r"""
     }
     if (text.length > 200) return false;
     beside = beside || first.parentElement?.nextElementSibling;
-    text = text.replace(/\s+/g, " ");
+    // "Forgot your PIN?" offers help. It does not ask for the PIN.
+    text = text.replace(/\s+/g, " ").replace(HELP_QUESTION, " ");
     const named = CREDENTIAL.test(text);
     const parts = (named && PART.test(text)) || NUMBERED_LETTERS.test(text);
     if (!named && !parts) return false;

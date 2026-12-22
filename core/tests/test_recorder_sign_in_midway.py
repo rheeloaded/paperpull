@@ -426,7 +426,6 @@ def test_numbered_page_buttons_keep_their_places_and_navigation_names(context, a
 
 @pytest.mark.parametrize("control", [
     '<button aria-label="Account" data-testid="key-A"><span>A</span></button>',
-    '<button aria-label="Account">?</button>',
     '<a href="#" title="Account">8</a>',
     '<button value="7">Account</button>',
     '<input type=button value="8" aria-label="Account">',
@@ -1290,3 +1289,143 @@ def test_a_redirect_of_a_sign_in_is_not_read(bodies_read):
             driver.stop()
         server.shutdown()
         server.server_close()
+
+
+# -- What makes a key, and what does not (#399, round 9) ----------------------
+# A key is one letter or digit in any script, on its face, in its name or in
+# its picture. A symbol is not a key when the control is named in words, and
+# a face with more words after it is a name, not a key.
+
+SR_ONLY = ("<style>.sr{position:absolute;width:1px;height:1px;overflow:hidden;"
+           "clip:rect(0 0 0 0)}</style>")
+PICTURE = "src='data:,' width=12 height=12"
+KEY_STYLES = {
+    "image-alt": lambda c: "<button class=k><img alt='%s' %s></button>" % (c, PICTURE),
+    "aria-digit": lambda c: "<button class=k aria-label='%s'><svg width=12 height=12></svg></button>" % c,
+    "aria-word": lambda c: ("<button class=k aria-label='Digit %s'><svg width=12 height=12>"
+                            "</svg></button>" % c),
+    "svg-label": lambda c: ("<button class=k><svg role=img aria-label='%s' width=12 height=12>"
+                            "</svg></button>" % c),
+    "title-only": lambda c: "<button class=k title='%s'><img alt='' %s></button>" % (c, PICTURE),
+    "hidden-word": lambda c: "<button class=k><span class=sr>Digit </span>%s</button>" % c,
+    "fullwidth": lambda c: "<button class=k>%s</button>" % chr(0xff10 + int(c)),
+    "arabic-indic": lambda c: "<button class=k>%s</button>" % chr(0x660 + int(c)),
+    "zero-width": lambda c: "<button class=k>\u200b%s\u200b</button>" % c,
+    "cyrillic": lambda c: "<button class=k>%s</button>" % "ЖБДЦФЛПШЮЯ"[int(c)],
+    "unnamed-picture": lambda c: ("<div role=button tabindex=0 class=k><img alt='' %s></div>"
+                                  % PICTURE),
+    "hidden-after": lambda c: "<button class=k>%s<span class=sr>digit</span></button>" % c,
+    "spelled": lambda c: "<button class=k>%s</button>" % (
+        "Zero One Two Three Four Five Six Seven Eight Nine".split(" ")[int(c)]),
+    "labelled-by": lambda c: ("<span id=l%s class=sr>%s</span><button class=k "
+                              "aria-labelledby=l%s></button>" % (c, c, c)),
+    "submit-input": lambda c: "<input type=submit class=k value='%s'>" % c,
+    "phone-caption": lambda c: "<button class=k>%s<small>%s</small></button>" % (
+        c, "+ ABC DEF GHI JKL MNO PQRS TUV WXYZ".split(" ")[int(c) % 9]),
+}
+
+
+def _pad(style):
+    return SR_ONLY + "<div>" + "".join(KEY_STYLES[style](c) for c in "7291345680") + "</div>"
+
+
+@pytest.mark.parametrize("style", list(KEY_STYLES))
+def test_a_key_of_any_kind_is_unnamed_without_a_prompt(context, style):
+    page, rec = _start(context)
+    page.evaluate("""html => {
+      document.body.innerHTML = html;
+      window.reads = 0;
+      const key = document.querySelector('.k');
+      const walk = document.createTreeWalker(key, NodeFilter.SHOW_TEXT);
+      while (walk.nextNode()) {
+        const node = walk.currentNode, text = node.data;
+        Object.defineProperty(node, 'data', {get() { window.reads++; return text; }});
+      }
+    }""", _pad(style))
+    page.locator(".k").first.click()
+    report = rec.stop()
+    assert "sign_in_seen" not in report["dropped"]
+    (step,) = report["steps"]
+    assert step["action"] == "click" and step["label"] == ""
+    assert "name" not in step["locator"] and "value" not in step["locator"]
+    assert page.evaluate("window.reads") == 0
+
+
+@pytest.mark.parametrize("style", list(KEY_STYLES))
+def test_a_pad_of_any_kind_beside_its_prompt_leaves_the_request_unread(context, bodies_read, style):
+    page, rec = _start(context)
+    page.evaluate("""html => {
+      document.body.innerHTML = html;
+      document.getElementById('go').onclick = () => send('/api/exchange');
+    }""", "<h2>Enter your PIN</h2>" + _pad(style) + "<button id=go>OK</button>")
+    for key in page.locator(".k").all()[:4]:
+        key.click()
+    _press(page, page)
+    report = rec.stop()
+    _unread(report)
+    assert bodies_read == [] and report["dropped"]["sign_in_seen"] == 1
+    assert {step["label"] for step in report["steps"]} == {""}
+
+
+@pytest.mark.parametrize("control, label", [
+    ("<button id=t aria-label='Next page'>\u203a</button>", "Next page"),
+    ("<a id=t href='#n' aria-label='Next'>\u00bb</a>", "Next"),
+    ("<button id=t aria-label='Download statement'>\u2b07</button>", "Download statement"),
+    ("<a id=t href='#d' title='Download'>\u2193</a>", "Download"),
+    ("<a id=t href='#d' aria-label='Download PDF'><i>\ue900</i></a>", "Download PDF"),
+    ("<a id=t href='#s'><span>\ue900</span> January statement</a>", "\ue900 January statement"),
+    ("<a id=t href='#s'><span class=badge>3</span> Documents</a>", "3 Documents"),
+    ("<button id=t><u>D</u>ownload</button>", "Download"),
+    ("<div role=dialog><button id=t aria-label='Close'>\u00d7</button></div>", "Close"),
+    ("<button id=t aria-label='Show more statements'>+</button>", "Show more statements"),
+    ("<button id=t aria-label='More actions'>\u22ee</button>", "More actions"),
+    ("<button id=t aria-label='Help'>?</button>", "Help"),
+    ("<button id=t aria-label='Account'>?</button>", "Account"),
+    ("<a id=t href='#s'>Statement 3</a>", "Statement 3"),
+    ("<button id=t>Page 2 of 4</button>", "Page 2 of 4"),
+], ids=["next-arrow", "next-raquo", "download-glyph", "download-title", "download-icon-font",
+        "icon-and-words", "badge", "access-key", "close", "show-more", "more-actions", "help",
+        "symbol-with-word-label", "word-and-number", "page-of"])
+def test_an_ordinary_control_keeps_its_name(context, bodies_read, control, label):
+    page, rec = _start(context)
+    page.evaluate("""html => {
+      document.body.innerHTML = html + '<button id=go>Show</button>';
+      document.getElementById('go').onclick = () => send('/api/documents');
+    }""", control)
+    page.click("#t")
+    _press(page, page)
+    report = rec.stop()
+    assert "sign_in_seen" not in report["dropped"]
+    clicked, shown = report["steps"]
+    assert clicked["label"] and clicked["locator"].get("name") == clicked["label"]
+    assert len(clicked["label"]) == len(label)
+    assert shown["label"] == "Show"
+    assert report["requests"][0]["post_keys"] == ["year"] and len(bodies_read) == 1
+
+
+CALENDAR = "<div><div>December 2026</div><div>" + "".join(
+    "<button>%d</button>" % day for day in range(1, 32)) + "</div></div>"
+INDEX = "<div>" + "".join("<button>%s</button>" % c for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ") + "</div>"
+
+
+@pytest.mark.parametrize("markup", [
+    "<div><p>Forgot your PIN? Enter your card number and we will help.</p></div>" + INDEX,
+    "<p>Having trouble with your password? Enter your email address.</p>" + INDEX,
+    "<section><p>Enter your PIN at any ATM to activate your card.</p><div><label>From</label>"
+    + CALENDAR + "</div></section>",
+    "<div><p>Enter your PIN at any ATM.</p></div><div><h3>Statement date</h3>" + CALENDAR + "</div>",
+    "<h2>Card PIN</h2><div>" + "".join("<button aria-label='%s'>\u203a</button>" % name for name in (
+        "Next page", "Show more", "Download statement", "More actions", "Close")) + "</div>",
+], ids=["forgot-pin-index", "trouble-index", "calendar-card", "calendar-beside", "symbol-buttons"])
+def test_help_text_beside_letters_or_dates_is_no_keypad(context, bodies_read, markup):
+    page, rec = _start(context)
+    page.evaluate("""html => {
+      document.body.innerHTML = '<main>' + html + '<button id=go>Download</button></main>';
+      document.getElementById('go').onclick = () => send('/api/documents');
+    }""", markup)
+    _press(page, page)
+    report = rec.stop()
+    assert "sign_in_seen" not in report["dropped"]
+    assert [step["label"] for step in report["steps"]] == ["Download"]
+    assert report["requests"][0]["post_keys"] == ["year"] and len(bodies_read) == 1
+
