@@ -383,8 +383,9 @@ def announce(start: str) -> None:
             from playwright.sync_api import BrowserType
 
             # Older versions change the sign-in browser's settings on attach.
+            # Keep watching the tabs without checking the page itself.
             if "no_defaults" not in inspect.signature(BrowserType.connect_over_cdp).parameters:
-                return
+                ready = None
         plan = plan_for(start, site.URLS, getattr(site, "LOGIN_URL_MARKERS", ()) or (), ready)
         if plan is not None:
             print(marked(PLAN_PREFIX, plan), flush=True)

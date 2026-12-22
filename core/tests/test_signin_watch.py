@@ -181,21 +181,40 @@ def test_the_ready_probe_leaves_browser_defaults_alone(ready_browser):
     assert defaults == [True]
 
 
-def test_old_playwright_leaves_a_page_check_to_the_person(monkeypatch, capsys):
+@pytest.mark.parametrize("provider", ["bank", "comdirect"])
+def test_old_playwright_can_start_from_the_documents_address(provider, providers, monkeypatch, capsys):
     from playwright.sync_api import BrowserType
 
     def old_connect(self, url, *, timeout):
         pytest.fail("The sign-in wait must leave this browser alone")
 
-    site = type(sys)("bank_site")
-    site.URLS = {"login": BANK["start"], "documents": READY["url"]}
-    site.LOGIN_URL_MARKERS = BANK["markers"]
-    site.RUN_READY = READY
-    monkeypatch.setitem(sys.modules, "bank_site", site)
-    monkeypatch.setenv("PAPERPULL_RUN_MARK", "ab" * 16)
+    def probe(port, ready, python):
+        pytest.fail("The sign-in wait must leave this browser alone")
+
+    sites = {
+        "bank": SimpleNamespace(URLS={"login": BANK["start"], "documents": READY["url"]},
+                                LOGIN_URL_MARKERS=BANK["markers"], RUN_READY=READY),
+        "comdirect": providers["comdirect"],
+    }
+    site = sites[provider]
+    mark = "ab" * 16
+    monkeypatch.setitem(sys.modules, f"{provider}_site", site)
+    monkeypatch.setenv("PAPERPULL_RUN_MARK", mark)
     monkeypatch.setattr(BrowserType, "connect_over_cdp", old_connect)
-    watch.announce(BANK["start"])
-    assert capsys.readouterr().out == ""
+    monkeypatch.setattr(watch, "_probe_ready_page", probe)
+    start = site.URLS["login"]
+    watch.announce(start)
+    said = capsys.readouterr().out
+    assert said.startswith(watch.PLAN_PREFIX + mark + " ")
+    plan = json.loads(said.split(" ", 2)[2])
+    assert plan == _plan(site)
+
+    current = tab(start, "Sign in")
+    monkeypatch.setattr(watch, "read_tabs", lambda port: [current])
+    w = watch.Watch(plan)
+    assert w.poll(9238) is False
+    current.update(tab(site.RUN_READY["url"], "Documents"))
+    assert [w.poll(9238) for _ in range(SETTLED)] == [False] * (SETTLED - 1) + [True]
 
 
 def test_a_tab_closed_during_the_count_can_be_replaced(ready_browser, monkeypatch):
