@@ -2305,6 +2305,21 @@ def test_a_paged_attachment_is_downloaded_after_its_source_page_is_checked(tmp_p
     assert out.read_bytes() == PDF
 
 
+def test_a_single_page_can_return_the_same_messages_in_a_different_order(tmp_path):
+    first = entry(1, attachments=[attachment(1)])
+    second = entry(2, read=None, attachments=[attachment(2)])
+    pdf_url = site.API_BASE + "/attachments/" + A[1]
+    page = Page(answers=[served_list(first, second)], served={
+        LIST_URL: served_list(second, first),
+        pdf_url: Resp(pdf_url, PDF, kind="application/pdf"),
+    })
+
+    row, = site.list_documents(page)
+    assert _download(page, tmp_path, row["id"]) is True
+    assert [url for url, _ in page.context.request.gets] == [LIST_URL, pdf_url]
+    assert (tmp_path / "x.pdf").read_bytes() == PDF
+
+
 def test_a_single_page_is_checked_again_before_each_pdf(tmp_path):
     first = entry(1, attachments=[attachment(1)])
     second = entry(2, attachments=[attachment(2)])

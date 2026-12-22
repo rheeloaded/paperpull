@@ -1093,7 +1093,7 @@ def _check_postbox(page, answers):
 
 
 def _same_page(entries, original):
-    # Compare in order, including the types of the read marks.
+    # Keep the types of the read marks when comparing the replies.
     if json.dumps(entries, sort_keys=True) != json.dumps(original, sort_keys=True):
         raise _stop("The AOK Postfach changed while it was read. Refresh it and run again.",
                     "list_changed")
@@ -2043,6 +2043,12 @@ def _confirm_source(page, before, answers, source):
         _check_postbox(page, answers)
         if (page.url or "") != before or not is_postbox(page):
             raise _stop("The AOK postbox moved away while its list was read.", "postbox_moved")
+        if expected is None and len(entries) == len(original):
+            # The whole inbox fits here. Its original ids are unique, so a
+            # missing or duplicate id in the reread leaves a different set.
+            entries = {e["id"]: e for e in entries
+                       if isinstance(e, dict) and isinstance(e.get("id"), str)}
+            original = {e["id"]: e for e in original}
         _same_page(entries, original)
     except ListStopped:
         _SHOWN_READ = _BOUND = None

@@ -20,9 +20,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
 ### Fixed
 
 - AOK checks the Postfach list before each PDF, even in a single-page inbox,
-  and stops if the list changed. Run All checks numbered pages twice and stops
-  if a dialog appears, including inside a frame, or if paging cannot finish
-  safely (#303, thanks @OberstK).
+  and stops if the list changed. A single-page inbox can return the same
+  messages in a different order without stopping the download. Run All checks
+  numbered pages twice and stops if a dialog appears, including inside a
+  frame, or if paging cannot finish safely (#303, thanks @OberstK).
 - **PayPal no longer skips the later of two reports with the same dates
   (#384).** A report made before its period ended can hold less than one made
   after, and both carry the same dates. When two ready reports share their
