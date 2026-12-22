@@ -769,14 +769,22 @@ class App:
             if card_count is None:
                 accounts = {d.get("account") for d in self.discovery.data.values() if d.get("account")}
                 card_count = len(accounts) if accounts else 1
+                # An older one-card archive says nothing about the live switcher.
+                if card_count == 1 and self.stats.get("mode") == "resume":
+                    site.close_file_type_dialog(page, quiet=True)
+                    cards = site.list_cards(page)
+                    if cards:
+                        card_count = len(cards)
+                        self.stats["skipped_without_number"] = sum(not c["digits"] for c in cards)
                 self._card_count = card_count
             if card_count > 1 or self.stats.get("skipped_without_number"):
                 log.info("an unassigned record was left for review")
                 self._record(doc, State.NEEDS_MANUAL_REVIEW,
-                             notes="Record has no account and multiple cards may exist in the switcher")
+                             notes="Record has no account and the switcher may have multiple cards "
+                                   "or an account without a number")
                 self._write_row(doc, "Needs Account", "Needs Manual Review")
                 self.stats["manual_review"] += 1
-                print("  Record has no card account in an archive filed by card - marked for manual review.")
+                print("  The record could not be matched to a numbered card. Marked for manual review.")
                 return
         else:
             if not site.ensure_card(page, doc.account):
@@ -862,20 +870,35 @@ class App:
         if doc.account and not site.names_card(
                 receipt_pdf.pdf_text(out_path), doc.account,
                 require_number_label=site.has_numberless_option(page)):
-            quarantine = unique_path(self.paths.manual_review, out_path.name,
-                                     self.config["max_path_length"])
             try:
+                quarantine = unique_path(self.paths.manual_review, out_path.name,
+                                         self.config["max_path_length"])
                 quarantine = receipt_pdf.move_to_review(
                     out_path, quarantine, self.config["max_path_length"])
-            except OSError:
-                quarantine = out_path
+            except OSError as error:
+                note = "The rejected PDF could not be moved to Manual Review"
+                if not isinstance(error, shared_folder.ReviewSourceChanged):
+                    try:
+                        out_path.unlink(missing_ok=True)
+                    except OSError:
+                        note += " or removed from the download folder"
+                    else:
+                        note += " and was discarded"
+                doc.pdf_path = doc.pdf_filename = ""
+                self._record(doc, State.FAILED, notes=note)
+                self._write_row(doc, "Rejected PDF not filed", State.FAILED.value)
+                self.write_failure('validate the saved pdf', 'the rejected pdf could not be moved')
+                self.stats["failed"] += 1
+                print(f"  !! {note}. The download was not filed.")
+                site.close_file_type_dialog(page, quiet=True)
+                return
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
             self._record(doc, State.NEEDS_MANUAL_REVIEW,
-                         notes=f"The PDF does not name {doc.account}")
+                         notes="The PDF does not name the expected card")
             self._write_row(doc, "Card not named", "Needs Manual Review")
             self.write_failure('validate the saved pdf', 'the saved pdf did not validate')
             self.stats["manual_review"] += 1
-            print(f"  !! The PDF does not name {doc.account}, so it may be another card's. "
+            print("  !! The PDF does not name the expected card, so it may be another card's. "
                   "Moved to Manual Review.\n"
                   "     Delete it there to have the next run try again.")
             site.close_file_type_dialog(page, quiet=True)
@@ -999,12 +1022,11 @@ class App:
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
-        accounts = {d.get("account") for d in self.discovery.data.values() if d.get("account")}
-        self._card_count = len(accounts) if accounts else 1
         # The switcher can be ahead of the list on show after a list that
         # stopped, and only a run that lists goes through a switch's waits, so
         # with statements filed by card this Resume takes nothing.
-        if accounts and listing.last(self) == listing.STOPPED:
+        if any(d.get("account") for d in self.discovery.data.values()) \
+                and listing.last(self) == listing.STOPPED:
             print("\n!! The last run stopped before it read the whole list. With more than one card the")
             print("   list on show may not be the card on show, so nothing was taken.")
             raise listing.say_unread(self)

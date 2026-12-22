@@ -483,7 +483,8 @@ def goto_documents(page) -> bool:
     hard page.goto drops the session and bounces to login - we never use it for
     authenticated pages. Arrival is told by the address, since a card with no
     statements has no Download to arrive by. Whether the list shows is for the
-    caller to read (list_shows).
+    caller to read (list_shows). If the overview offers only a numberless
+    account, leave it there so discovery can count it as skipped.
 
     Each link on the way is pressed once. A press whose page does not come
     stops the run with nothing more pressed (pressing.no_answer), since every
@@ -508,12 +509,15 @@ def goto_documents(page) -> bool:
                         raise pressing.no_answer(
                             "open the card switcher", "the card options did not show",
                             "The card switcher on the overview page was opened and its options did not show.")
-                    for i, opt in enumerate(_shown_options(page)):
+                    options = _shown_options(page)
+                    for i, opt in enumerate(options):
                         card = _option_card(opt, i)
                         if card["digits"]:
                             break
                     else:
                         _close_switcher(page, cb)
+                        if len(options) == 1 and card["label"]:
+                            return True
                         raise pressing.no_answer(
                             "open the dashboard", "no numbered card showed",
                             "The card switcher on the overview page showed no numbered card.")
@@ -1306,19 +1310,27 @@ def names_card(text: str, account: str, require_number_label: bool = False) -> b
     """Whether a PDF's text names the card of `account`, by the digits it
     ends in. A statement prints them after "Account Ending" on its first
     page, and a year-end summary beside its sections, as 127 statements and a
-    summary of one account did. When the label is required, use the whole
-    last digit group of the number it introduces."""
+    summary of one account did. A full card number can have spaces and
+    hyphens between its digits."""
     digits = card_digits(account)
     if not digits:
         return False
+    text = text or ""
+    numbers = [re.sub(r"\D", "", number) for number in re.findall(
+        r"\bcard number\s*:?\s*([\dx*•]+(?:[ \t-]+[\dx*•]+)*)", text, re.I)
+        if not re.search(r"[x*•]", number, re.I)]
+    if numbers:
+        # Four or five digits can be a printed ending on its own.
+        return any(number == digits or (len(number) > 5 and number.endswith(digits))
+                   for number in numbers)
     # A list from an account without a number can come late. Its PDF may
     # contain the same digits as a reference somewhere else on the page.
     if require_number_label:
         endings = re.findall(r"\b(?:account ending|card number|list of card)\s*:?\s*"
                              r"(?:[\dx*•]+[ \t]*-[ \t]*|[x*•]+[ \t]+)*[x*•]*(\d+)",
-                             text or "", re.I)
+                             text, re.I)
         return digits in endings
-    return re.search(re.escape(digits) + r"(?!\d)", text or "") is not None
+    return re.search(re.escape(digits) + r"(?!\d)", text) is not None
 
 
 def ensure_card(page, account: str) -> bool:

@@ -770,7 +770,7 @@ class Nodes(list):
 def switcher_run(tmp_path, capsys, monkeypatch):
     """Drive Run All and Resume with local switcher reads and PDF captures."""
     def run(cards, *, plain=False, untagged=False, stalled=False, redraw_old=False,
-            hidden_list=False, resume=False, overview=False):
+            hidden_list=False, resume=False, overview=False, command=()):
         def node(text="", *, tid="", fields=None):
             return SimpleNamespace(
                 inner_text=lambda: text, is_visible=lambda: True,
@@ -879,7 +879,7 @@ def switcher_run(tmp_path, capsys, monkeypatch):
                 doc.key: dict(doc.to_dict(), state=State.DISCOVERED.value) for doc in docs}),
                 encoding="utf-8")
         try:
-            _, out = run_all(cfg, capsys, *(("--resume",) if resume else ()))
+            _, out = run_all(cfg, capsys, *(command or (("--resume",) if resume else ())))
         finally:
             getattr(site, "_NUMBERLESS_SWITCHERS", {}).pop(id(page), None)
         return out, pressed, captures
@@ -939,6 +939,49 @@ def test_overview_opens_a_numbered_card_past_the_line_of_credit(switcher_run):
     assert (result["stopped"], result["manual_review"], result["new_files"]) == (0, 1, 1)
 
 
+def test_overview_counts_and_skips_its_only_numberless_account(switcher_run, tmp_path):
+    credit = dict(name="Line of Credit", digits="", dates=[])
+    out, pressed, captures = switcher_run([credit], overview=True)
+    result = panel_reads(out)
+    assert (result["stopped"], result["manual_review"], result["new_files"]) == (0, 1, 0), out
+    assert not pressed and not captures
+    assert "Cards skipped without a number: 1" in (
+        tmp_path / "out" / "run-summary.txt").read_text(encoding="utf-8")
+    assert noted_whole(tmp_path) is False
+
+
+def test_resume_leaves_an_unnamed_statement_pending_on_a_line_of_credit(switcher_run, tmp_path):
+    switcher_run([A], command=("--discover",))
+    key, = records(tmp_path, "discovery.json")
+    credit = dict(A, name="Line of Credit", digits="", pdf="Line of Credit Statement")
+    switcher_run([credit], command=("--discover",))
+
+    out, pressed, captures = switcher_run([credit], command=("--resume",))
+    assert not pressed and not captures, out
+    assert panel_reads(out)["new_files"] == 0
+    rec = records(tmp_path, "progress.json")[key]
+    assert rec["state"] == State.NEEDS_MANUAL_REVIEW.value
+    assert not rec["downloaded_ok"] and not rec["pdf_path"]
+
+    out, pressed, captures = switcher_run([A], command=("--resume",))
+    assert not pressed and captures == [0], out
+    assert records(tmp_path, "progress.json")[key]["downloaded_ok"]
+
+
+def test_a_grouped_card_number_is_compared_at_its_end(switcher_run):
+    alpha = dict(A, digits="23456", pdf="Card Number 1234 567890 23456")
+    bravo = dict(B, digits="1234", dates=alpha["dates"])
+    credit = dict(name="Line of Credit", digits="", dates=[])
+    out, pressed, captures = switcher_run([alpha, bravo, credit], redraw_old=True, resume=True)
+    assert pressed == [1] and captures == [0], out
+    result = panel_reads(out)
+    assert (result["manual_review"], result["new_files"]) == (1, 0), out
+    for number in ("1234 567890 23456", "1234-567890-23456", "1234 567890-23456"):
+        for labeled in (True, False):
+            assert site.names_card(f"Card Number {number}", "Alpha Card (23456)", labeled)
+            assert not site.names_card(f"Card Number {number}", "Bravo Card (1234)", labeled)
+
+
 def test_a_labeled_ending_for_another_card_cannot_match_its_shorter_suffix(switcher_run, tmp_path):
     alpha = dict(A, digits="12345")
     bravo = dict(B, digits="2345", dates=alpha["dates"])
@@ -992,6 +1035,29 @@ def test_a_redrawn_credit_line_pdf_needs_more_than_a_matching_reference(switcher
     assert pressed == [1] and captures == [0, 0], out
     assert panel_reads(out)["new_files"] == 0, out
     assert [r["state"] for r in saved(tmp_path).values()] == [State.NEEDS_MANUAL_REVIEW.value] * 2
+
+
+def test_a_rejected_pdf_is_discarded_when_manual_review_cannot_take_it(switcher_run, tmp_path,
+                                                                    monkeypatch):
+    def cannot_move(*args):
+        raise PermissionError("Manual Review is read-only")
+
+    monkeypatch.setattr(app_mod.receipt_pdf, "move_to_review", cannot_move)
+    credit = dict(B, name="Line of Credit", digits="", pdf="Reference 22222")
+    out, pressed, captures = switcher_run([credit, B], redraw_old=True, resume=True)
+    assert pressed == [1] and captures == [0], out
+    assert not list((tmp_path / "out").rglob("*.pdf"))
+    result = panel_reads(out)
+    assert (result["failed"], result["manual_review"], result["new_files"]) == (1, 0, 0), out
+    assert "Moved to Manual Review" not in out
+    rec, = records(tmp_path, "progress.json").values()
+    assert rec["state"] == State.FAILED.value
+    assert not rec["downloaded_ok"] and not rec["pdf_path"] and not rec["pdf_filename"]
+    index, = (tmp_path / "out").glob("*Document Index.csv")
+    with index.open(encoding="utf-8-sig", newline="") as f:
+        row, = csv.DictReader(f)
+    assert row["Processing Status"] == State.FAILED.value
+    assert not row["PDF Full Path"] and not row["PDF Filename"]
 
 
 def test_a_switch_timeout_keeps_the_card_ending_out_of_the_log(switcher_run, tmp_path, caplog):
