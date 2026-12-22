@@ -181,6 +181,23 @@ def test_the_ready_probe_leaves_browser_defaults_alone(ready_browser):
     assert defaults == [True]
 
 
+def test_a_challenge_after_reading_the_tabs_keeps_the_wait_open(ready_browser, monkeypatch):
+    _, browser = ready_browser
+    page = browser.contexts[0].pages[0]
+    postbox = READY["url"] + "?view=all"
+    monkeypatch.setattr(watch, "read_tabs", lambda port: [tab(postbox, "PostBox")])
+    monkeypatch.setattr(watch, "_probe_ready_page",
+                        lambda port, ready, python: watch._shows_ready_page(port, ready))
+
+    w = watch.Watch(dict(BANK, ready=READY))
+    for _ in range(SETTLED - 1):
+        assert w.poll(9238) is False
+    page.url = READY["url"] + "?challenge=otp"
+    assert w.poll(9238) is False
+    page.url = postbox
+    assert w.poll(9238) is True
+
+
 @pytest.mark.parametrize("provider", ["bank", "comdirect"])
 def test_old_playwright_can_start_from_the_documents_address(provider, providers, monkeypatch, capsys):
     from playwright.sync_api import BrowserType
@@ -272,6 +289,29 @@ def test_an_unexpected_ready_probe_error_is_not_treated_as_no_rows(ready_browser
     chromium.connect_over_cdp = broken_connect
     with pytest.raises(Error, match="Unexpected probe error"):
         watch._shows_ready_page(9238, READY)
+
+
+def test_a_reset_during_the_ready_probe_can_be_retried(ready_browser, monkeypatch):
+    from playwright.sync_api import Error
+
+    chromium, browser = ready_browser
+    answers = iter([Error("BrowserType.connect_over_cdp: WebSocket error: read ECONNRESET"), browser])
+
+    def connect(url, *, timeout, no_defaults):
+        answer = next(answers)
+        if isinstance(answer, Error):
+            raise answer
+        return answer
+
+    chromium.connect_over_cdp = connect
+    monkeypatch.setattr(watch, "read_tabs", lambda port: [tab(READY["url"])])
+    monkeypatch.setattr(watch, "_probe_ready_page",
+                        lambda port, ready, python: watch._shows_ready_page(port, ready))
+    w = watch.Watch(dict(BANK, ready=READY))
+    for _ in range(SETTLED - 1):
+        assert w.poll(9238) is False
+    assert w.poll(9238) is False
+    assert w.poll(9238) is True
 
 
 @pytest.mark.parametrize("stage", ["connect", "count", "shutdown"])

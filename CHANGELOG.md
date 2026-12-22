@@ -11,10 +11,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
-- After sign-in, the panel waits for comdirect's PostBox to show documents
-  and for blocking dialogs to close, even if the PostBox reloads. Older
-  installs still start automatically based on the sign-in tab's address
-  and title (#336).
+- The panel waits for comdirect's PostBox to show documents after verification
+  and any blocking dialogs in the page. The wait survives reloads and brief
+  connection resets. Older installs still start automatically from the tab's
+  address and title (#336).
 
 ## [0.81.0] - 2026-12-20
 

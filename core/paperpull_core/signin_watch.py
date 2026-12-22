@@ -306,7 +306,7 @@ def _shows_ready_page(port, ready: dict) -> bool:
     # Get the browser's socket directly, without an HTTP proxy.
     try:
         with open_local("http://%s/json/version" % host, timeout=3) as response:
-            version = json.load(response)
+            version = whole_json(json.load(response))
         address = version.get("webSocketDebuggerUrl") if isinstance(version, dict) else None
         endpoint = urlsplit(address if isinstance(address, str) else "")
     except (OSError, ValueError):
@@ -321,8 +321,9 @@ def _shows_ready_page(port, ready: dict) -> bool:
             if not browser.contexts:
                 return False
             for page in browser.contexts[0].pages:
+                # The tab can move to a sign-in step after the list was read.
                 before = page.url
-                if not _ready_address(before, ready["url"]):
+                if not _ready_address(before, ready["url"]) or _is_sign_in_address(before, ()):
                     continue
                 rows = page.locator(ready["selector"])
                 selectors = ready.get("dialog_selectors")
@@ -332,6 +333,8 @@ def _shows_ready_page(port, ready: dict) -> bool:
     except (PlaywrightTimeout, TargetClosedError):
         return False
     except PlaywrightError as exc:
+        if "WebSocket error: read ECONNRESET" in str(exc):
+            return False
         # A reload can replace the document while the rows are being counted.
         if "Execution context was destroyed" not in str(exc):
             raise
