@@ -405,6 +405,75 @@ def test_password_advice_and_page_numbers_keep_document_steps_readable(context, 
     assert report["requests"][0]["post_keys"] == ["year"] and len(bodies_read) == 1
 
 
+@pytest.mark.parametrize("advice", [
+    "<footer>We will never ask you to enter your password or PIN by email.</footer>",
+    "<p>Enter your PIN at any ATM.</p>",
+])
+def test_numbered_page_buttons_keep_their_places_and_navigation_names(context, advice):
+    page, rec = _start(context)
+    page.evaluate("""markup => {
+      document.body.innerHTML = markup;
+      for (const button of document.querySelectorAll('button')) button.click();
+    }""", advice + "<div><button>Previous</button>" + PAGE_BUTTONS + "<button>Next</button></div>")
+    report = rec.stop()
+    assert "sign_in_seen" not in report["dropped"]
+    assert [step["label"] for step in report["steps"]] == ["Previous", "", "", "", "Next"]
+    for position, step in enumerate(report["steps"][1:4], 1):
+        assert step["locator"] == {"how": "role", "role": "button"}
+        buttons = step["structure"]["root"]["children"][-1]["children"]
+        assert buttons[position]["target"]
+
+
+@pytest.mark.parametrize("control", [
+    '<button aria-label="Account" data-testid="key-A"><span>A</span></button>',
+    '<button aria-label="Account">?</button>',
+    '<a href="#" title="Account">8</a>',
+    '<button value="7">Account</button>',
+    '<input type=button value="8" aria-label="Account">',
+    '<button aria-label="Account"><span>9</span><small>WXYZ</small></button>',
+    '<button>9<small data-testid="key-nine">WXYZ</small></button>',
+    '<button aria-label="A">Account</button>',
+    '<button aria-label="Account"><span hidden>Key</span>8</button>',
+])
+def test_a_single_key_is_unnamed_without_a_sign_in(context, control):
+    page, rec = _start(context)
+    page.evaluate("html => { document.body.innerHTML = html; }", control)
+    page.locator("small" if "<small" in control else "button, a, input").click()
+    report = rec.stop()
+    assert "sign_in_seen" not in report["dropped"]
+    (step,) = report["steps"]
+    assert step["label"] == ""
+    assert step["locator"] == {"how": "role", "role": "link" if "<a " in control else "button"}
+
+
+@pytest.mark.parametrize("marker", ["data-testid", "id", "name", "aria-label"])
+def test_an_unnamed_key_with_only_a_site_marker_still_records_a_step(context, marker):
+    page, rec = _start(context)
+    page.evaluate("""attr => {
+      document.body.innerHTML = '<div>9</div>';
+      document.querySelector('div').setAttribute(attr, 'key-nine');
+    }""", marker)
+    page.click("div")
+    (step,) = rec.stop()["steps"]
+    assert step["action"] == "click" and step["label"] == ""
+    assert step["locator"] == {"how": "unresolved", "tag": "div"}
+
+
+def test_the_page_shape_keeps_a_keys_position_without_reading_its_character(context):
+    page, rec = _start(context)
+    page.evaluate("""() => {
+      document.body.innerHTML = '<button aria-label="Account">&nbsp;7&nbsp;<small>PQRS</small></button>';
+      window.reads = 0;
+      const key = document.querySelector('button');
+      Object.defineProperty(key.firstChild, 'data', {get() { window.reads++; return '7'; }});
+    }""")
+    page.click("button")
+    (step,) = rec.stop()["steps"]
+    assert step["label"] == "" and step["locator"] == {"how": "role", "role": "button"}
+    assert step["structure"]["root"]["children"][0]["target"]
+    assert page.evaluate("window.reads") == 0
+
+
 @pytest.mark.parametrize("label", ["Security", "Security type", "Character set",
                                    "Letter 2 of 5", "Characters 1-20", "Letters 2 to 5",
                                    "Choose your PIN delivery method",
@@ -907,6 +976,49 @@ def test_a_keypad_needs_no_visible_input_to_hide_its_keys(context, bodies_read, 
     assert step["action"] == "click" and step["label"] == ""
     assert step["locator"] == {"how": "unresolved"}
     assert page.evaluate("window.reads") == 0
+
+
+KEY_CELLS = ["<button>%s</button>" % digit for digit in "123456789"]
+LAST_ROW = ["<span></span>", "<button>0</button>", "<button>Del</button>"]
+PAD = "<div>" + "".join(KEY_CELLS) + "</div>"
+ROWS = [KEY_CELLS[i:i + 3] for i in (0, 3, 6)] + [LAST_ROW]
+PROMPT = "<h3>Enter your PIN</h3>"
+
+
+@pytest.mark.parametrize("layout", [
+    PROMPT + "<div>" + "".join(KEY_CELLS + LAST_ROW) + "</div>",
+    PROMPT + "<div>" + "".join("<div>%s</div>" % "".join(row) for row in ROWS) + "</div>",
+    PROMPT + "<table>" + "".join("<tr>" + "".join("<td>%s</td>" % cell for cell in row)
+                                 + "</tr>" for row in ROWS) + "</table>",
+    "<div>" + PROMPT + "</div>" + PAD,
+    PROMPT + "<div><div>" + PAD + "</div></div>",
+    PROMPT + "<div>● ● ● ●</div>" + PAD,
+    PROMPT + "<div role=alert></div>" + PAD,
+    PROMPT + "<p>Use the keypad below.</p>" + PAD,
+    "<div role=dialog><div><div><div>" + PROMPT + "</div></div></div><div><div>● ● ● ●</div>"
+    + PAD + "<div><button>Clear</button><button>OK</button></div></div></div>",
+    PAD + PROMPT,
+    PROMPT + "<div>" + "".join("<button>%s<small>%s</small></button>" % (digit, letters)
+                               for digit, letters in zip("23456789", (
+                                   "ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ")))
+    + "</div>",
+    PROMPT + "<div>" + "".join("<input type=button value=%s>" % digit for digit in "1234567890")
+    + "</div>",
+], ids=["grid-spacer", "row-spacer", "table", "wrapped-prompt", "nested-pad", "pin-dots",
+        "empty-alert", "hint", "dialog", "pad-first", "phone-letters", "input-buttons"])
+def test_keypad_layout_hides_the_keys_and_leaves_the_request_unread(context, bodies_read, layout):
+    page, rec = _start(context)
+    page.evaluate("html => { document.body.innerHTML = html; }", layout)
+    page.locator("button, input[type=button]").first.click()
+    with page.expect_response("**/api/documents"):
+        page.evaluate("send('/api/documents')")
+    report = rec.stop()
+    (step,) = report["steps"]
+    assert step["action"] == "click" and step["label"] == ""
+    assert step["locator"] == {"how": "unresolved"}
+    assert report["dropped"]["sign_in_seen"] == 1
+    _unread(report)
+    assert bodies_read == []
 
 
 @pytest.mark.parametrize("markup", [

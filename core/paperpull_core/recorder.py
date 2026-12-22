@@ -330,15 +330,25 @@ _CAPTURE_JS = r"""
     const style = getComputedStyle(el);
     return style.display === "none" || style.visibility === "hidden";
   };
-  const textOutside = (el, skip, most = Infinity, visible = false) => {
-    if (!el || el.closest(skip) || (visible && hiddenText(el))) return "";
-    const walk = document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+  const domTest = (node, expression) =>
+    document.evaluate(expression, node, null, XPathResult.BOOLEAN_TYPE, null).booleanValue;
+  // XPath only normalizes XML whitespace. A key face can also have
+  // Unicode spaces around it, including a nonbreaking space.
+  const trimmed = "normalize-space(translate(., '" +
+    "\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a" +
+    "\u2028\u2029\u202f\u205f\u3000\ufeff', ''))";
+  const hasText = node => domTest(node, trimmed + " != ''");
+  const textNodes = (el, skip, visible) =>
+    document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
       { acceptNode(node) {
         if (node.nodeType === 3) return NodeFilter.FILTER_ACCEPT;
         if (node.matches(skip + ", script, style") || (visible && hiddenText(node)))
           return NodeFilter.FILTER_REJECT;
         return NodeFilter.FILTER_SKIP;
       } });
+  const textOutside = (el, skip, most = Infinity, visible = false) => {
+    if (!el || el.closest(skip) || (visible && hiddenText(el))) return "";
+    const walk = textNodes(el, skip, visible);
     let text = "";
     while (walk.nextNode()) {
       text += walk.currentNode.data;
@@ -416,10 +426,10 @@ _CAPTURE_JS = r"""
   };
 
   // In preference order. Never a class, never a position among siblings.
-  const locate = (el) => {
+  const locate = (el, words = speaks(el) ? nameOf(el) : "") => {
     const role = roleOf(el);
     const talk = speaks(el);
-    const name = talk ? nameOf(el).slice(0, 80) : "";
+    const name = words.slice(0, 80);
     if (role && name) return { how: "role", role: role, name: name };
     const testid = testIdOf(el);
     if (stable(testid)) return { how: "testid", value: testid };
@@ -520,7 +530,7 @@ _CAPTURE_JS = r"""
         node.visible = box.width >= 1 && box.height >= 1
           && style.display !== "none" && style.visibility !== "hidden";
         node.text = !el.closest(FIELDS) && Array.from(el.childNodes).some(
-          (c) => c.nodeType === 3 && /\S/.test(c.data || ""));
+          (c) => c.nodeType === 3 && hasText(c));
         return node;
       };
       const inside = (el, depth) => {
@@ -604,13 +614,26 @@ _CAPTURE_JS = r"""
     if (told) { unnamedStep("click"); return; }
     const target = clicked(ev);
     if (secretInput(target)) { secretStep("click"); return; }
-    const el = control(target);
+    let el = control(target);
     if (!el) return;
+    // A phone key's small caption can carry its own test id.
+    const button = el.parentElement?.closest(KEYS);
+    if (button && !el.closest(FIELDS) && singleKey(button)) el = button;
     const tag = el.tagName.toLowerCase();
     if (tag === "html" || tag === "body") return;   // a click on nothing
-    send({ action: "click", locator: locate(el), tag: tag,
-           label: speaks(el) ? nameOf(el).slice(0, 120) : "", at: Date.now(),
-           marked: !!testIdOf(el),
+    // A lone key can be the password even on a page with no prompt.
+    const face = singleKey(el);
+    const label = !face && speaks(el) ? nameOf(el) : "";
+    const key = face || /^.$/u.test(label);
+    const role = roleOf(el);
+    const loc = key ? (role ? { how: "role", role } : { how: "unresolved", tag })
+                    : locate(el, label);
+    // A key that had only an id or label still counts as a control.
+    const marked = testIdOf(el) || (key && (stable(el.id) ||
+      stable(el.getAttribute("name")) || el.getAttribute("aria-label")?.trim()));
+    send({ action: "click", locator: loc, tag: tag, key: key,
+           label: key ? "" : label.slice(0, 120), at: Date.now(),
+           marked: !!marked,
            in_shadow: !!(el.getRootNode && el.getRootNode() !== document),
            in_frame: inFrame(),
            structure: shapeOf(ev, el) });
@@ -779,13 +802,21 @@ _CAPTURE_JS = r"""
   const PROMPT_SKIP = LABEL_SKIP + ', a, [role~="button" i], script, style';
   const NUMBERED_LETTERS = /\b(?:provide|tap) (?:the )?letters? \d+\b/i;
   const KEYS = 'button, [role~="button" i], input[type="button" i]';
-  // Ask the DOM whether the key shows a letter or digit. Only a boolean
-  // comes back, never the character or an input button's value.
-  const singleKey = (el) => {
-    if (el.querySelector(FIELDS)) return false;
-    return document.evaluate('string-length(normalize-space(.)) = 1 and ' +
-      'contains("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", normalize-space(.))',
-      el, null, XPathResult.BOOLEAN_TYPE, null).booleanValue;
+  // A phone key shows the digit in its first text node and letters below.
+  // Ask for a boolean. Only buttons can contribute a value attribute.
+  const singleKey = (el, alphanumeric = false) => {
+    let test = "string-length(" + trimmed + ") = 1";
+    if (alphanumeric)
+      test += ' and contains("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", ' + trimmed + ')';
+    if (el.matches('button, input[type="button" i], input[type="submit" i], input[type="reset" i]') &&
+        domTest(el, "@value[" + test + "]")) return true;
+    if (el.closest(FIELDS)) return false;
+    const walk = textNodes(el, FIELDS, true);
+    while (walk.nextNode()) {
+      const node = walk.currentNode;
+      if (hasText(node)) return domTest(node, test);
+    }
+    return false;
   };
   const PAGE_LABEL = /^(?:(?:next|prev(?:ious)?)(?: page)?$|pages?\b)/i;
   const PAGE_NAV = 'nav, [role~="navigation" i], .pagination, [aria-label*="pagination" i], ' +
@@ -797,34 +828,35 @@ _CAPTURE_JS = r"""
                                       40, true).trim());
   };
   const keypad = (beside) => {
-    const isKey = el => el.matches(KEYS);
+    let before = beside.previousElementSibling, after = beside.nextElementSibling;
     const keys = [];
-    let after = beside;
-    if (isKey(beside)) {
-      while (after && isKey(after)) {
+    if (beside.matches(KEYS)) {
+      keys.push(beside);
+      while (before && before.matches(KEYS)) {
+        keys.push(before);
+        before = before.previousElementSibling;
+      }
+      while (after && after.matches(KEYS)) {
         keys.push(after);
         after = after.nextElementSibling;
       }
     } else {
-      // A separate pad can lay the buttons out in rows.
-      for (const row of beside.children) {
-        if (isKey(row)) keys.push(row);
-        else {
-          if (!row.childElementCount || !Array.from(row.children).every(isKey)) return false;
-          keys.push(...row.children);
-        }
-      }
-      after = beside.nextElementSibling;
+      const walk = document.createTreeWalker(beside, NodeFilter.SHOW_ELEMENT);
+      while (walk.nextNode())
+        if (walk.currentNode.matches(KEYS)) keys.push(walk.currentNode);
     }
-    const visible = keys.filter(k => !k.closest(FIELDS) && shown(k));
+    const visible = keys.filter(k =>
+      !k.parentElement?.closest(FIELDS) && !k.matches(EDITABLE) && shown(k));
     const pageText = n => n && n.nodeType === 3 && PAGE_LABEL.test(n.data.trim());
     if (visible.length < 4 || visible.some(k => k.closest(PAGE_NAV) ||
         PAGE_LABEL.test(k.getAttribute("aria-label") || "") ||
         pageText(k.previousSibling) || pageText(k.nextSibling))) return false;
-    const others = visible.filter(k => !singleKey(k));
+    const others = visible.filter(k => !singleKey(k, true));
     const singles = visible.length - others.length;
-    return singles >= 4 && singles > others.length &&
-      !others.concat(beside.previousElementSibling, after).some(pageLabel);
+    if (singles < 4 || singles <= others.length || others.concat(before, after).some(pageLabel))
+      return false;
+    return beside.matches(KEYS) || (!pageLabel(beside) &&
+      !Array.from(beside.getElementsByTagName("a")).some(pageLabel));
   };
   const inlinePrompt = (node) => node.nodeType !== 1 ||
     (node.matches("b, em, i, span, strong") && !node.matches(PROMPT_SKIP) &&
@@ -846,7 +878,6 @@ _CAPTURE_JS = r"""
     }
     if (text.length > 200) return false;
     beside = beside || first.parentElement?.nextElementSibling;
-    if (!beside) return false;
     text = text.replace(/\s+/g, " ");
     const named = CREDENTIAL.test(text);
     const parts = (named && PART.test(text)) || NUMBERED_LETTERS.test(text);
@@ -854,16 +885,27 @@ _CAPTURE_JS = r"""
     const entry = named && (ENTRY.test(text) || DIRECT_CHOICE.test(text));
     if (!parts && !entry && CHOICE.test(text)) return false;
     let control = beside;
-    if (!control.matches("label, select") && control.childElementCount === 1)
+    if (control?.childElementCount === 1 && !control.matches("label, select"))
       control = control.firstElementChild;
-    if (control.localName === "label") {
+    if (control?.localName === "label") {
       const select = control.control;
       if (!select || !(control.contains(select) || control.nextElementSibling === select)) return false;
       control = select;
     }
-    if (control && control.localName === "select" && shown(control))
+    if (control?.localName === "select" && shown(control))
       return PART.test(fieldWords(control)) || (parts && (ENTRY.test(text) || CHOICE.test(text)));
-    return keypad(beside);
+    // The pad and prompt can have separate wrappers inside the same form
+    // or dialog. Keep a footer's or sidebar's advice inside its landmark.
+    for (let at = first, depth = 0; at && depth <= 4; at = at.parentElement, depth++) {
+      if (at.nodeType === 1 && at.matches("body, main, form, dialog, aside, footer, nav, [role=dialog]"))
+        break;
+      for (const side of ["nextElementSibling", "previousElementSibling"]) {
+        let neighbor = at[side];
+        for (let i = 0; neighbor && i < 4; i++, neighbor = neighbor[side])
+          if (keypad(neighbor)) return true;
+      }
+    }
+    return false;
   };
   // Whether this is a frame the page keeps and does not show. One on another
   // host cannot see its own style, so there only its size tells.
@@ -1334,6 +1376,7 @@ class Recorder:
         loc = record.get("locator")
         loc = loc if isinstance(loc, dict) else {}
         label = str(record.get("label") or "")
+        key_click = action == "click" and record.get("key") is True
 
         # A click that landed on nothing nameable, or on a heading or a
         # paragraph, is the mouse wandering rather than a step. Not one on
@@ -1343,7 +1386,7 @@ class Recorder:
             tag = record.get("tag")
             tag = tag if isinstance(tag, str) else ""
             marked = record.get("marked") is True
-            if not label.strip() or (tag in _NOT_A_CONTROL and not marked):
+            if (not label.strip() and not key_click) or (tag in _NOT_A_CONTROL and not marked):
                 self.dropped["unresolved"] += 1
                 self._count_unresolved(record, tag, opened)
                 return
@@ -1392,7 +1435,8 @@ class Recorder:
                                       ("in_opened_tab", opened)) if v is True}
         if where:
             step["where"] = where
-        if self._is_repeat(step):
+        # Adjacent page buttons now have the same unnamed locator.
+        if not key_click and self._is_repeat(step):
             self.dropped["repeat"] += 1
             return
         # The shape of the page around the step, for writing a selector

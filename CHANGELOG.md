@@ -11,9 +11,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
-- Record steps keeps Chase dashboards, PIN preferences and statement filters
-  readable, even on pages with password advice or numbered navigation.
-  A sign-in prompt still hides request details and later control names.
+- Record steps leaves single-character buttons and phone keys unnamed on
+  every page. A PIN pad hides request details and later control names, while
+  Chase dashboards, statement filters and page navigation stay readable.
   Typed text and unrelated tabs stay private (#399).
 - **PayPal no longer skips the later of two reports with the same dates
   (#384).** A report made before its period ended can hold less than one made
