@@ -397,6 +397,15 @@ def load_config(path: Optional[Path] = None) -> dict:
     cfg.setdefault("browser", "auto")
     for key, value in sp.config_defaults.items():
         cfg.setdefault(key, value)
+    if os.environ.get("PAPERPULL_UBUNTU_CDP") == "1":
+        from . import browser, ubuntu
+        if ubuntu.installed():
+            port = ubuntu.cdp_port(cfg.get("cdp_url"))
+            profile = browser.brand_profile(Path(path.parent, cfg["profile_dir"]), "chrome")
+            session = ubuntu.cdp_session(profile, port) if port else None
+            if not session:
+                raise SystemExit(ubuntu.OTHER_WINDOW)
+            cfg["cdp_url"] = session
     # How files are named (#50). Read here because every app loads its
     # config before it names anything, so no app has to remember to.
     set_filename_patterns(cfg)

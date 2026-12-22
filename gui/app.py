@@ -27,6 +27,7 @@ import ast
 import asyncio
 import base64
 import csv
+from functools import lru_cache
 import io
 import hashlib
 import html
@@ -37,6 +38,7 @@ from datetime import date, datetime, timedelta
 import re
 import secrets
 import shutil
+import signal
 import stat
 import subprocess
 import sysconfig
@@ -51,6 +53,7 @@ import sys
 from pathlib import Path
 
 import run_result
+from paperpull_core import ubuntu
 
 from anyio import from_thread, sleep as async_sleep, to_thread
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -149,6 +152,10 @@ def _dev_info(force_refresh: bool = False) -> Optional[dict]:
 _DEFAULT_ROOT = HERE.parent / "apps"
 
 
+def _ubuntu() -> bool:
+    return ubuntu.installed(HERE.parent)
+
+
 def _settings_path() -> Path:
     """Per-user, per-platform, and never inside the install folder, so an
     upgrade that replaces the program does not lose the choice.
@@ -157,6 +164,8 @@ def _settings_path() -> Path:
     installer puts the program itself, and the file sat beside it for two
     releases, surviving only because nothing happened to delete it. A file
     from there is moved across the first time this runs."""
+    if _ubuntu():
+        return ubuntu.xdg("CONFIG") / "settings.json"
     if sys.platform == "win32":
         base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
         new = base / "PaperPull" / "settings.json"
@@ -233,6 +242,8 @@ def _read_settings_whole() -> dict:
 def apps_root() -> Path:
     if _SAMPLE is not None:
         return _SAMPLE
+    if _ubuntu():
+        return ubuntu.xdg("DATA") / "apps"
     env = os.environ.get("APPS_ROOT")
     if env:
         return Path(env).expanduser()
@@ -250,6 +261,8 @@ def apps_root() -> Path:
 def root_source() -> str:
     if _SAMPLE is not None:
         return "sample"
+    if _ubuntu():
+        return "package"
     if os.environ.get("APPS_ROOT"):
         return "environment"
     if _read_settings().get("apps_root"):
@@ -820,7 +833,7 @@ def _not_in_sample() -> None:
 # Before the terms of use are accepted the page asks for these alone, to draw
 # itself behind the dialog and to offer the sample. Every other route of the
 # API carries _terms_first (gui/tests/test_terms.py holds each to it).
-BEFORE_THE_TERMS = {("POST", "/api/terms"), ("POST", "/api/sample"), ("GET", "/api/apps"),
+BEFORE_THE_TERMS = {("POST", "/api/ubuntu/quit"), ("POST", "/api/terms"), ("POST", "/api/sample"), ("GET", "/api/apps"),
                     ("GET", "/api/accounts"), ("GET", "/api/providers")}
 # I understand was pressed in this process, whether or not the answer could
 # be saved. A page whose answer was not saved goes on (api_terms), and the
@@ -901,6 +914,8 @@ def _python_for(app_dir: Path) -> str:
     named 'paperpull_core'`, a sentence about the wrong interpreter that
     tells a tester nothing. The run endpoint refuses that case before it
     gets here (setup_needed)."""
+    if _ubuntu():
+        return sys.executable
     venv = _venv_python(app_dir)
     return str(venv) if venv else sys.executable
 
@@ -1030,7 +1045,7 @@ def discover_apps():
         # A provider folder whose name holds a line break, which Linux and
         # macOS allow, is not one the panel lists or runs, for the reason
         # _accounts gives.
-        if not d.is_dir() or not run_result.on_one_line(d.name):
+        if not d.is_dir() or not run_result.on_one_line(d.name) or (_ubuntu() and d.is_symlink()):
             continue
         script = _entry_script(d)
         if not script:
@@ -1325,7 +1340,7 @@ def api_export_transactions(provider: str = "", csv: str = ""):
             env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8",
                        PAPERPULL_VERSION=VERSION, **{run_result.MARK_ENV: mark})
             try:
-                proc = subprocess.Popen(cmd, cwd=str(tool.parent), stdin=subprocess.DEVNULL,
+                proc = _panel_child(cmd, cwd=str(tool.parent), stdin=subprocess.DEVNULL,
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                         encoding="utf-8", errors="replace", bufsize=1, env=env)
             except Exception as e:
@@ -1357,6 +1372,9 @@ def api_export_transactions(provider: str = "", csv: str = ""):
                         proc.wait(timeout=5)
                     except subprocess.TimeoutExpired:
                         proc.kill()
+                        if _ubuntu():
+                            proc.wait()
+                _ubuntu_child_done(proc)
                 if proc.stdout:
                     proc.stdout.close()
         finally:
@@ -2727,6 +2745,8 @@ def _root_problem(raw: str):
     if not raw:
         return None, "Paste the folder path first."
     root = Path(raw).expanduser()
+    if _ubuntu() and root != apps_root():
+        return None, "This edition has its own provider folder. Use Import history to bring records over."
     if not root.is_absolute():
         return None, "Give the full path, starting from the drive (C:\\) or from /."
     if root.exists() and not root.is_dir():
@@ -2863,6 +2883,8 @@ async def api_root_set(request: Request):
     not refuse an empty folder outright, because pointing at a folder before
     moving the installs into it is a reasonable order of operations.
     """
+    if _ubuntu():
+        raise HTTPException(409, "This edition has its own provider folder. Use Import history to bring records over.")
     if os.environ.get("APPS_ROOT"):
         raise HTTPException(409, "PaperPull was started with APPS_ROOT set, so "
                                  "the folder cannot be changed here. Start it "
@@ -3811,7 +3833,7 @@ def refresh_installs(force: bool = False) -> dict:
         return {}
     root = apps_root()
     key = str(root)
-    seeded = _seed_missing_cores(root)
+    seeded = {} if _ubuntu() else _seed_missing_cores(root)
     if key in _REFRESHED_ROOTS and not force:
         return seeded
     _REFRESHED_ROOTS.add(key)
@@ -3826,7 +3848,7 @@ def refresh_installs(force: bool = False) -> dict:
                 by_entry[script.name] = d
     out = {}
     for d in sorted(root.iterdir()):
-        if not d.is_dir() or d.name in _RUNNING:
+        if not d.is_dir() or d.name in _RUNNING or (_ubuntu() and d.is_symlink()):
             continue
         script = _entry_script(d)
         src = by_entry.get(script.name) if script else None
@@ -3889,7 +3911,7 @@ def api_providers():
             p["stores_set_up"] = _stores_set_up(p, apps)
             p["installed"] = len(p["stores_set_up"]) == len(p["stores"])
     suggested = (server_mode.data_root() if server_mode.enabled()
-                 else Path.home() / "Documents" / "PaperPull")
+                 else apps_root() if _ubuntu() else Path.home() / "Documents" / "PaperPull")
     return {"providers": out, "templates": _templates_root() is not None,
             "suggested_root": str(suggested), "server": server_mode.enabled()}
 
@@ -3906,7 +3928,8 @@ def _create_each(root: Path, slugs: list, stores: dict, owner: str, publish: boo
             continue
         store = stores.get(slug)
         result = create_install(root, slug, owner=owner,
-                                store=store if isinstance(store, str) else "", made=configs)
+                                store=store if isinstance(store, str) else "",
+                                made=None if _ubuntu() else configs)
         (created if result == "created" else existed).append(slug)
     _installs_made()
     if publish:
@@ -3961,7 +3984,7 @@ async def api_create(request: Request):
     shared folder the container was given, whatever the page sent, and
     nothing is remembered, since the image sets that folder every start."""
     server = server_mode.enabled()
-    if os.environ.get("APPS_ROOT") and not server:
+    if os.environ.get("APPS_ROOT") and not server and not _ubuntu():
         raise HTTPException(409, "PaperPull was started with APPS_ROOT set, so "
                                  "the folder cannot be changed here. Start it "
                                  "without APPS_ROOT to change it.")
@@ -3972,6 +3995,8 @@ async def api_create(request: Request):
     raw = str((body or {}).get("root") or "").strip().strip('"')
     if server:
         raw = str(server_mode.data_root())
+    if _ubuntu() and not raw:
+        raw = str(apps_root())
     owner = str((body or {}).get("owner") or "").strip()[:80]
     slugs = (body or {}).get("providers") or []
     if not isinstance(slugs, list) or not slugs:
@@ -3993,7 +4018,7 @@ async def api_create(request: Request):
     # Off the event loop, since a browser save holds what each new config
     # waits for.
     created, existed = await to_thread.run_sync(_create_each, root, slugs, stores, owner,
-                                                not server)
+                                                not server and not _ubuntu())
     global _STATUS_MOD
     _STATUS_MOD = None
     return {"root": str(root.resolve()), "created": created, "existed": existed,
@@ -4474,6 +4499,10 @@ def _history_root(raw: str):
     root the panel is on. (root, whether it was chosen here)."""
     if server_mode.enabled():
         return server_mode.data_root(), False
+    if _ubuntu():
+        if raw and Path(raw).expanduser() != apps_root():
+            raise HTTPException(409, "Import history into this edition's own provider folder.")
+        return apps_root(), False
     # A fresh checkout's apps/ is its templates, so nothing is imported there.
     if _in_fresh_checkout_apps(Path(raw).expanduser() if raw else apps_root()):
         raise HTTPException(400, CHECKOUT_APPS)
@@ -5615,6 +5644,9 @@ def api_sign_in_wait(app: str, account: str = "primary"):
             if _SIGN_IN_PLANS.get(key) is not plan:
                 yield _event("replaced", "ended")
                 return
+            if _ubuntu() and not await to_thread.run_sync(_ubuntu_cdp, meta, account, port):
+                yield _event("no_window", "ended")
+                return
             tabs = await to_thread.run_sync(signin_watch.read_tabs, port)
             if tabs is None:
                 # The browser was closed. Asked again first, as a browser
@@ -5676,6 +5708,49 @@ def _close_own_window(meta: dict, account: str) -> list:
     if not closed.get("closed"):
         return []
     return ["Closed the sign-in window, since this run finished."]
+
+
+def _ubuntu_cdp(meta: dict, account: str, port: int):
+    cfg = _config_of(meta, account)
+    profile = cfg.get("profile_dir")
+    if ubuntu.cdp_port(cfg.get("cdp_url")) != port or not isinstance(profile, str) or not profile:
+        return None
+    try:
+        profile = Path(meta["dir"]) / Path(profile).expanduser()
+        return ubuntu.cdp_session(_browser_core().brand_profile(profile, "chrome"), port)
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+_UBUNTU_WEB_RUNS = ("discover", "pilot", "resume", "all", "diagnose", "record")
+
+
+def _ubuntu_run_problem(apps: dict, meta: dict, app: str, account: str, action: str) -> str:
+    if action in _UBUNTU_WEB_RUNS + ("login",):
+        if not ubuntu.chrome():
+            return ubuntu.MISSING_CHROME
+        port = ubuntu.cdp_port(_config_of(meta, account).get("cdp_url"))
+        if not port:
+            return ("This account needs a local sign-in port. Open Accounts to refresh its settings "
+                    "and try again.")
+        if not _port_is_only_its_own(meta, account):
+            return ubuntu.OTHER_WINDOW
+        if (action != "login" or _browser_core()._port_taken(str(port))) and not _ubuntu_cdp(meta, account, port):
+            return ubuntu.OTHER_WINDOW
+    if action in DOWNLOAD_ACTIONS:
+        cfg = _config_of(meta, account)
+        folder = cfg.get(DOCUMENTS_KEY) if DOCUMENTS_KEY in cfg else _documents_for(meta, account, _documents_root())
+        if folder:
+            problem = "PaperPull could not use the Documents folder. Choose a writable folder in Settings and try again."
+            if _documents_problem(apps, app, account, folder) or cfg.get(DOCUMENTS_KEY) != folder:
+                return problem
+            try:
+                Path(folder).mkdir(parents=True, exist_ok=True)
+                if not _can_make_a_folder_in(Path(folder)):
+                    return problem
+            except OSError:
+                return problem
+    return ""
 
 
 def _start_run(app: str, account: str, action: str, scope_flags, redownload=False,
@@ -5741,6 +5816,9 @@ def _start_run(app: str, account: str, action: str, scope_flags, redownload=Fals
             documents_said = ["Documents stay where they were, since the Documents folder "
                               "could not be applied (%s)." % type(e).__name__]
 
+    if not blocked and _ubuntu():
+        blocked = _ubuntu_run_problem(apps, meta, app, account, action)
+
     if blocked:
         # Said here rather than let the app start under an interpreter
         # that cannot import it. The page already carries a warning, and
@@ -5773,6 +5851,8 @@ def _start_run(app: str, account: str, action: str, scope_flags, redownload=Fals
         # things that keep code on the image side and data on the /data
         # side. On the desktop it only carries the version through.
         env = _run_env(meta)
+        if _ubuntu() and action in _UBUNTU_WEB_RUNS:
+            env["PAPERPULL_UBUNTU_CDP"] = "1"
         # This run's mark, which only its own result line carries, so a
         # line it printed from a name or a provider's text can never be
         # taken for its counts (run_result.parse).
@@ -5860,7 +5940,7 @@ def _start_run(app: str, account: str, action: str, scope_flags, redownload=Fals
             if recording is not None:
                 _RUNS[(app, account)]["recording"] = recording
                 env[RECORDING_ENV] = recording
-            proc = subprocess.Popen(
+            proc = _panel_child(
                 cmd, cwd=meta["dir"],
                 # No stdin. The panel cannot answer a prompt, so an app must
                 # not be able to ask: inheriting this server's terminal makes
@@ -5989,6 +6069,7 @@ def _start_run(app: str, account: str, action: str, scope_flags, redownload=Fals
                             pass
                         note(proc.wait(), result)
                     finally:
+                        _ubuntu_child_done(proc)
                         _RUNS.pop((app, account), None)
                         if not any(a == app for a, _ in _RUNS):
                             _RUNNING.discard(app)
@@ -6019,6 +6100,9 @@ def _start_run(app: str, account: str, action: str, scope_flags, redownload=Fals
                         proc.wait(timeout=5)
                     except subprocess.TimeoutExpired:
                         proc.kill()
+                        if _ubuntu():
+                            proc.wait()
+                _ubuntu_child_done(proc)
                 if proc.stdout:
                     proc.stdout.close()
                 _drop(handed)
@@ -6714,9 +6798,16 @@ def _documents_problem(apps: dict, app_name: str, account: str, folder: str):
     return None
 
 
+@lru_cache(maxsize=1)
+def _ubuntu_documents_default() -> str:
+    return str(ubuntu.documents())
+
+
 def _documents_root() -> str:
     """The one documents folder the page set, or "" for none."""
     value = _read_settings().get(DOCUMENTS_ROOT_KEY)
+    if value is None and _ubuntu():
+        return _ubuntu_documents_default()
     return value if isinstance(value, str) else ""
 
 
@@ -6948,10 +7039,14 @@ def _documents_before_run(apps: dict, app_name: str, account: str) -> list:
     want = _documents_for(meta, account, root)
     problem = _in_root_problem(apps, app_name, account, root) or _root_held_problem(apps, root)
     if problem:
+        if _ubuntu():
+            return []
         return ["Documents stay where they were. %s would get %s inside the Documents "
                 "folder. %s" % (_who(app_name, account), want, problem)]
     missed = []
     if _sync_documents(apps, root, only=(app_name, account), missed=missed):
+        if _ubuntu():
+            return []
         return ["Documents go to %s from this run on, inside the Documents folder "
                 "set in Settings." % want]
     if missed:
@@ -7252,12 +7347,14 @@ def _move_new_documents(meta: dict, account: str, saved: list, env: dict) -> lis
         return []
     cmd = _command(meta, account, ["--rename", "--apply"])
     mark = run_result.new_mark()
+    move_env = dict(env, **{MOVE_DOCUMENTS_ENV: "new", run_result.MARK_ENV: mark})
+    if _ubuntu():
+        move_env.pop("PAPERPULL_UBUNTU_CDP", None)
     try:
-        proc = subprocess.Popen(cmd, cwd=meta["dir"], stdin=subprocess.PIPE,
+        proc = _panel_child(cmd, cwd=meta["dir"], stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                 encoding="utf-8", errors="replace",
-                                env=dict(env, **{MOVE_DOCUMENTS_ENV: "new",
-                                                 run_result.MARK_ENV: mark}))
+                                env=move_env)
     except Exception as e:
         return ["", "The new documents could not be moved to the documents folder (%s). "
                     "Settings, Documents folder, can move them." % type(e).__name__]
@@ -7267,7 +7364,9 @@ def _move_new_documents(meta: dict, account: str, saved: list, env: dict) -> lis
         pass
     said = [line.rstrip() for line in proc.stdout
             if run_result.parse(line.rstrip("\r\n"), mark) is None]
-    if proc.wait():
+    code = proc.wait()
+    _ubuntu_child_done(proc)
+    if code:
         said.append("Not every new document was moved to the documents folder. Settings, "
                     "Documents folder, can move them.")
     return [""] + said
@@ -7689,6 +7788,8 @@ def _browser_choices(*also) -> list:
         brands = _browser_core().installed_brands()
     except Exception:
         brands = []
+    if _ubuntu():
+        return [{"value": "auto", "name": "Google Chrome stable", "installed": "chrome" in brands}]
     values = ["auto"] + list(brands)
     for v in also:
         if v and v not in values:
@@ -7712,7 +7813,12 @@ def _browser_held(meta: dict, account: str) -> str:
     if not port:
         return ""
     try:
-        held = _browser_core().debug_port_holder(str(port))
+        if _ubuntu():
+            if not _ubuntu_cdp(meta, account, port):
+                return ubuntu.OTHER_WINDOW if _browser_core()._port_taken(str(port)) else ""
+            held = True
+        else:
+            held = _browser_core().debug_port_holder(str(port))
     except Exception:
         return ""
     if not held:
@@ -7735,6 +7841,8 @@ def _browser_body(body) -> str:
     known = _browser_value(value) if isinstance(value, str) and value.strip() else None
     if known is None:
         raise HTTPException(400, "browser must be one of %s" % ", ".join(BROWSER_NAMES))
+    if _ubuntu() and known != "auto":
+        raise HTTPException(400, "This edition uses Google Chrome stable for sign-in.")
     return known
 
 
@@ -8204,14 +8312,17 @@ def _update_state() -> dict:
     latest = latest if isinstance(latest, dict) else {}
     ver = latest.get("version")
     newer = bool(updater.parse_version(ver)) and updater.is_newer(ver, VERSION)
+    edition = _update_edition()
+    missing = edition == "ubuntu" and newer and not latest.get("installable")
     ok, why = _can_install_here()
     checked = s.get("update_checked_at") if enabled else 0
     return {
         "current": VERSION,
-        "edition": _update_edition(),
+        "edition": edition,
         "enabled": enabled,
         "checked_at": checked if isinstance(checked, (int, float)) else 0,
-        "newer": newer,
+        "newer": newer and not missing,
+        **({"ubuntu_missing": True} if missing else {}),
         "latest": ver if newer else "",
         "page": updater.RELEASE_PAGE + "v" + ver if newer else "",
         "can_install": bool(newer and ok and latest.get("installable")),
@@ -8289,6 +8400,8 @@ async def api_update_check():
 def api_update_install():
     """Download the new version and prove it is genuine. Nothing is replaced
     until the person presses restart."""
+    if _ubuntu():
+        raise HTTPException(409, updater.can_install(None, "ubuntu")[1])
     state = _update_state()
     if not state["newer"]:
         raise HTTPException(409, "PaperPull is up to date")
@@ -8314,6 +8427,76 @@ def _exit_soon() -> None:
         time.sleep(4.0)
         os._exit(0)
     threading.Thread(target=go, daemon=True).start()
+
+
+_ubuntu_quit = None
+_UBUNTU_CHILDREN = set()
+_UBUNTU_CHILD_LOCK = threading.Lock()
+_UBUNTU_STOPPING = False
+
+
+def _panel_child(*args, **kwargs):
+    if not _ubuntu():
+        return subprocess.Popen(*args, **kwargs)
+    with _UBUNTU_CHILD_LOCK:
+        if _UBUNTU_STOPPING:
+            raise OSError("PaperPull is closing")
+        proc = subprocess.Popen(*args, **kwargs, start_new_session=True)
+        _UBUNTU_CHILDREN.add(proc)
+        return proc
+
+
+def _ubuntu_child_done(proc) -> None:
+    if _ubuntu():
+        with _UBUNTU_CHILD_LOCK:
+            if proc in _UBUNTU_CHILDREN and not _UBUNTU_STOPPING:
+                _signal_run(proc, signal.SIGTERM)
+                _UBUNTU_CHILDREN.discard(proc)
+
+
+def _signal_run(proc, sig) -> None:
+    try:
+        os.killpg(proc.pid, sig)
+    except ProcessLookupError:
+        pass
+
+
+def _ubuntu_stop_children() -> None:
+    global _UBUNTU_STOPPING
+    with _UBUNTU_CHILD_LOCK:
+        _UBUNTU_STOPPING = True
+        children = list(_UBUNTU_CHILDREN)
+    for proc in children:
+        _signal_run(proc, signal.SIGTERM)
+    deadline = time.monotonic() + 5
+    for proc in children:
+        try:
+            proc.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            pass
+        _signal_run(proc, signal.SIGKILL)
+        proc.wait()
+
+
+@app.post("/api/ubuntu/quit", dependencies=[Depends(_same_origin_only), Depends(_desktop_only)])
+async def api_ubuntu_quit():
+    global _UPDATE_RESTARTING
+    if not _ubuntu() or _ubuntu_quit is None:
+        raise HTTPException(404)
+    if _what_an_exit_would_cut():
+        raise HTTPException(409, "Finish or stop the current work, then quit PaperPull.")
+    _UPDATE_RESTARTING = True
+    asyncio.get_running_loop().call_later(0.25, _ubuntu_quit)
+    return {"closing": True}
+
+
+@app.get("/api/ubuntu/chrome", dependencies=[Depends(_same_origin_only), Depends(_terms_first),
+                                              Depends(_desktop_only)])
+def api_ubuntu_chrome():
+    if not _ubuntu():
+        raise HTTPException(404)
+    return {"installed": bool(ubuntu.chrome()), "help": ubuntu.MISSING_CHROME,
+            "page": ubuntu.CHROME_URL}
 
 
 def _what_an_exit_would_cut() -> str:
@@ -8345,6 +8528,8 @@ _RESTARTING_SAYS = "PaperPull is restarting to update. Start this again once it 
                                                Depends(_not_in_sample)])
 def api_update_restart():
     global _UPDATE_RESTARTING
+    if _ubuntu():
+        raise HTTPException(409, updater.can_install(None, "ubuntu")[1])
     why = _what_an_exit_would_cut()
     if why:
         raise HTTPException(409, why)
@@ -8428,6 +8613,7 @@ def index() -> str:
     page = (HTML.replace("__FOOTER__", footer)
             .replace("__VERSION__", VERSION).replace("__SERVER_BAR__", bar)
             .replace("__SERVER__", "true" if server else "false")
+            .replace("__UBUNTU__", "true" if _ubuntu() else "false")
             .replace("__TERMS_VERSION__", TERMS_VERSION)
             .replace("__TERMS_DUE__", "true" if terms_due() else "false"))
     if dev:

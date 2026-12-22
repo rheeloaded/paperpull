@@ -1119,8 +1119,8 @@ def _release_with_record(tmp_path, commit_for_record=None, meanwhile=None):
 def test_release_sh_takes_windows_from_the_signing_record(tmp_path):
     done, calls, root = _release_with_record(tmp_path)
     lists = [c[c.index("--workflow") + 1] for c in calls if c[:2] == ["run", "list"]]
-    assert lists == ["Tests", "macOS package"], done.stderr
-    assert rr._downloads(calls) == ["300"]
+    assert lists == ["Tests", "macOS package", "Ubuntu package"], done.stderr
+    assert rr._downloads(calls) == ["300", "400"]
     assert "record checked" in done.stdout
     took = root / ".release" / "9.9.9" / "Windows package" / "signed"
     assert sorted(p.name for p in took.iterdir()) == ["PaperPull-9.9.9-setup.exe", "PaperPull-9.9.9.zip",

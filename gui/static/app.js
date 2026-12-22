@@ -4,6 +4,7 @@
 'use strict';
 // PaperPull Server, where the panel is in a browser on another computer.
 const SERVER = __SERVER__;
+const UBUNTU = __UBUNTU__;
 // Whether the terms of use are still to be accepted, and which version
 // (gui/app.py). Read as text, so a page served with the placeholders left
 // as they are does not ask.
@@ -952,10 +953,38 @@ function postRun(body, url) {
 // stay to keep the person where they are, sink, an element its output also
 // goes to, onDone, told the exit code, queue, for a run of a round, and
 // then, for a sign-in, the run its page offers next.
+async function checkUbuntuChrome(resume) {
+  const dialog = $('dlg-ubuntu-chrome');
+  try {
+    const chrome = await getJSON('/api/ubuntu/chrome');
+    if (chrome.installed) {
+      if (dialog.open) dialog.close();
+      if (resume) resume();
+      else notice('Google Chrome is ready. Press Open sign-in window to continue.', 'ok');
+      return;
+    }
+    $('chrome-help').textContent = chrome.help;
+    if (!dialog.open) dialog.showModal();
+  } catch (e) { notice(e.message, 'warn'); }
+}
+async function ubuntuQuit() {
+  try {
+    await postJSON('/api/ubuntu/quit', {});
+    const terms = $('dlg-terms');
+    if (terms.open) {
+      $('tm-say').textContent = 'PaperPull has quit. You can close this tab.';
+      $('tm-say').hidden = false;
+    } else notice('PaperPull has quit. You can close this tab.', 'ok');
+  } catch (e) { notice(e.message, 'warn'); }
+}
 function startRun(r, action, opts) {
   opts = opts || {};
   if (RUN.state === 'running') {
     notice('Wait for the run on ' + RUN.provider + ' to finish first.', 'warn');
+    return false;
+  }
+  if (UBUNTU && action === 'login' && !opts.chromeChecked) {
+    checkUbuntuChrome(() => startRun(r, action, {...opts, chromeChecked: true}));
     return false;
   }
   const app = r.app, account = r.account;
@@ -2160,7 +2189,7 @@ async function openWelcome(add) {
   // A copied PaperPull folder brings everything, and typed above it finds
   // its providers. PaperPull Server's folder is its data folder, so there
   // the file is the way in.
-  $('movesay').textContent = SERVER
+  $('movesay').textContent = (SERVER || UBUNTU)
     ? 'On the old computer, use Export history in Settings. Import that file here, and nothing you already have downloads again.'
     : 'Copy your PaperPull folder from the old computer, then type where it is above, and PaperPull finds its providers. ' +
       'No folder to copy? Import a history file, which brings what was downloaded but not the PDFs.';
@@ -2169,6 +2198,13 @@ async function openWelcome(add) {
   }
   if (!$('newroot').value) $('newroot').value = (add ? META.apps_root : PROVIDERS.suggested_root) || '';
   if (add) $('newroot').value = META.apps_root || '';
+  if (UBUNTU) {
+    $('newroot').readOnly = true;
+    $('existinglink').hidden = true;
+    $('newrootlabel').textContent = 'Provider settings and history';
+    $('rootsay').textContent = 'Documents go to ' + (META.documents_root || 'the Documents folder') +
+      '. To choose another folder, open Settings and look for Documents folder.';
+  }
   if (SERVER) {
     $('newroot').readOnly = true;
     $('serverroot').hidden = false; $('rootsay').hidden = true;
@@ -2923,7 +2959,7 @@ function renderSettings() {
     : fresh ? "This copy of PaperPull is its source, and its apps folder holds each provider's template, not your " +
       'documents. Set up from the welcome, or use a folder that already holds your providers.'
     : 'Each provider has a folder of its own in here, holding its documents and its download history.';
-  $('existing').hidden = SERVER || inSample() || META.root_source === 'environment';
+  $('existing').hidden = SERVER || UBUNTU || inSample() || META.root_source === 'environment';
   $('rootinput').value = $('rootinput').value || (fresh ? '' : META.apps_root) || '';
   $('rootinput').placeholder = (META.apps_root || '').startsWith('/') ? '/Users/you/Documents/PaperPull' : 'C:\\Users\\you\\Documents\\PaperPull';
   $('stmove').hidden = inSample();
@@ -3500,6 +3536,9 @@ const DO = {
   'rc-go': () => { $('dlg-support').close(); startRun(DLG_ROW, 'record'); },
   'sp-failure': () => { if (DLG_ROW) revealFailure(DLG_ROW.app, DLG_ROW.account); },
   'tm-go': () => tmGo(),
+  'ubuntu-quit': () => ubuntuQuit(),
+  'chrome-check': () => checkUbuntuChrome(),
+  'chrome-cancel': () => $('dlg-ubuntu-chrome').close(),
   'request': el => openRequest(el.dataset.kind, el.id === 'w-request' ? W.search.trim() : ''),
   'rq-close': () => $('dlg-request').close(),
   'upd-toggle': () => updSetting(!(UPD && UPD.enabled)),
@@ -3695,7 +3734,7 @@ async function updCheck() {
   try { UPD = await postJSON('/api/update/check', {}); }
   catch (e) { $('updmsg').textContent = e.message; return; }
   UPD_HIDDEN = false;
-  $('updmsg').textContent = UPD.newer ? '' : 'PaperPull is up to date.';
+  $('updmsg').textContent = UPD.newer || UPD.ubuntu_missing ? '' : 'PaperPull is up to date.';
   updRender();
 }
 async function updSetting(on) {
@@ -3723,7 +3762,8 @@ function updRender() {
   const inst = UPD.install || {};
   const win = UPD.edition === 'windows';
   const name = SERVER ? 'PaperPull Server ' : 'PaperPull ';
-  const link = '<a class="btn btn-s btn-sm" href="' + esc(UPD.page) + '" target="_blank" rel="noopener">What’s new</a>';
+  const link = '<a class="btn btn-s btn-sm" href="' + esc(UPD.page) + '" target="_blank" rel="noopener">' +
+    (UBUNTU ? 'Open release' : 'What’s new') + '</a>';
   const btn = (act, label, cls) => '<button class="btn ' + (cls || 'btn-s') + ' btn-sm" type="button" data-do="' + act + '">' + label + '</button>';
   let text = '', html = '', tone = '';
   if (inst.phase === 'downloading') {
@@ -3746,9 +3786,12 @@ function updRender() {
     text = 'The update did not install. ' + why.charAt(0).toUpperCase() + why.slice(1) + '. Nothing was changed.';
     html = (UPD.can_install ? btn('upd-install', 'Try the download from github.com again') : '') + link;
     tone = 'warn';
+  } else if (UPD.ubuntu_missing && !UPD_HIDDEN) {
+    text = 'PaperPull ' + UPD.latest + ' has no Ubuntu package. You have ' + UPD.current + '.';
+    html = link + btn('upd-later', 'Later');
   } else if (UPD.newer && !UPD_HIDDEN) {
     text = name + UPD.latest + ' is available. You have ' + UPD.current + '.' +
-      (SERVER ? ' Settings, under Updates, has the steps that take it.' : '');
+      (UBUNTU ? ' ' + UPD.why : SERVER ? ' Settings, under Updates, has the steps that take it.' : '');
     html = (UPD.can_install ? btn('upd-install', 'Download from github.com', 'btn-p') : '') +
       (SERVER ? '<a class="btn btn-s btn-sm" href="#/settings">The steps</a>' : '') + link + btn('upd-later', 'Later');
   }
@@ -3776,10 +3819,17 @@ function updRender() {
   if (how) {
     const newer = UPD.enabled && UPD.newer && !UPD.can_install;
     how.innerHTML = !newer ? '' : SERVER ? updServerSteps(UPD.latest) : (UPD.why ? '<p class="hint">' + esc(UPD.why) + '</p>' : '');
+    if (UBUNTU && (UPD.newer || UPD.ubuntu_missing)) {
+      how.innerHTML = '<p class="hint">' + (UPD.ubuntu_missing
+        ? 'This release has no Ubuntu package.' : esc(UPD.why)) + '</p>' + link;
+    }
     how.hidden = !how.innerHTML;
   }
   clearTimeout(UPD_TIMER);
   if (inst.phase === 'downloading' || inst.phase === 'checking') UPD_TIMER = setTimeout(updLoad, 700);
+}
+if (UBUNTU) {
+  for (const button of document.querySelectorAll('[data-do="ubuntu-quit"]')) button.hidden = false;
 }
 applyTheme();
 serverPage();

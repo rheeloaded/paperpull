@@ -689,6 +689,7 @@ def test_the_lock_tool_resolves_each_lock_for_its_own_platform(bw, bm, lock_tool
     targets = lock_tool.targets()
     want = {mod.lock_file(a) for mod, _ in _builders(lock_tool.build_windows, lock_tool.build_macos)
             for a in mod.ARCHES}
+    want.add(PACKAGING / "requirements-linux-x86_64.txt")
     assert {t["lock"] for t in targets} == want and len(targets) == len(want)
     monkeypatch.setenv("UV_INDEX_URL", "https://example.invalid/simple")
     monkeypatch.setenv("MACOSX_DEPLOYMENT_TARGET", "15.0")

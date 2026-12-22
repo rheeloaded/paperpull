@@ -60,10 +60,10 @@ recording and then several rounds of exactly that.
 - **An account** with the provider, with at least one statement, bill or
   receipt in it. An account you opened yesterday has nothing to download and
   nothing to record.
-- **Windows 10 or 11, or a Mac.** The installers are on the releases page,
-  and the Mac has one for Apple silicon and one for Intel.
+- **Windows 10 or 11, macOS, or Ubuntu 24.04 LTS amd64.** The installers are
+  on the releases page. The Mac has one for Apple silicon and one for Intel.
 - **Edge or Chrome.** Whichever you already have. PaperPull opens it with a
-  separate profile so your normal browsing is untouched.
+  separate profile so your normal browsing is untouched. On Ubuntu, use Google Chrome stable.
 - **Twenty minutes.** Ten of it is the install.
 
 You do **not** need a GitHub account to install and run this. You need one to
@@ -81,6 +81,9 @@ Download the installer for your machine from the
 **Windows protected your PC**, because the installer is not signed by a paid
 certificate. Click **More info**, then **Run anyway**. If you would rather
 not, that is a reasonable position and you can stop here.
+
+**Ubuntu.** Choose `paperpull_<version>_amd64.deb` and follow the
+[Ubuntu installation and Chrome setup guide](install-ubuntu.md).
 
 **Mac.** Open the `.dmg` for your Mac and drag PaperPull to Applications.
 That is `-arm64` when About This Mac shows a Chip line (Apple silicon) and

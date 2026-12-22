@@ -16,8 +16,8 @@ platform other than its own. pip-compile, which server/lock.py runs inside
 the server image's base, resolves only for the Python running it. Only
 versions with built wheels for the platform are chosen, as the builders
 install them, and a Mac lock takes only wheels that run on MACOS_MIN, the
-oldest macOS the bundle opens on. That is why there are three, Windows x64
-and the two Macs. cryptography has no wheel for Intel Macs after 48.0.1
+oldest macOS the bundle opens on. That is why there are four, Windows x64,
+the two Macs, and Ubuntu amd64. cryptography has no wheel for Intel Macs after 48.0.1
 (49.0.0 dropped x86_64 macOS), and pypdfium2's newest needs a newer macOS
 than the bundle promises.
 
@@ -41,6 +41,7 @@ REPO = PACKAGING.parent
 sys.path.insert(0, str(PACKAGING))
 import build_macos  # noqa: E402
 import build_windows  # noqa: E402
+import build_ubuntu  # noqa: E402
 
 UV = "uv==0.12.24"
 AS_OF = "2026-10-29T00:00:00Z"
@@ -61,6 +62,8 @@ def targets() -> list[dict]:
         out.append({"label": "macOS %s" % arch, "platform": build_macos.triple(arch),
                     "python": build_macos.PY_VERSION, "lock": build_macos.lock_file(arch),
                     "macos": build_macos.MACOS_MIN})
+    out.append({"label": "Ubuntu amd64", "platform": build_ubuntu.TRIPLE,
+                "python": build_ubuntu.PY_VERSION, "lock": build_ubuntu.LOCK, "macos": None})
     return out
 
 
@@ -116,14 +119,16 @@ def pins(lock: str) -> int:
 
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if argv not in ([], ["--check"]):
-        print("usage: python packaging/lock.py [--check]", file=sys.stderr)
+    if set(argv) - {"--check", "--linux"}:
+        print("usage: python packaging/lock.py [--check] [--linux]", file=sys.stderr)
         return 2
-    check = argv == ["--check"]
+    check = "--check" in argv
     written = []
     with tempfile.TemporaryDirectory() as tmp:
         uv = install_uv(Path(tmp) / "uv")
         for target in targets():
+            if "--linux" in argv and target["lock"] != build_ubuntu.LOCK:
+                continue
             text = resolve(uv, target)
             if text is None:
                 print("The %s lock could not be resolved, and no lock was written. A version in"

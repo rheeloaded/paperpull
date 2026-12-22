@@ -9,10 +9,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
-### Documentation
+### Added
 
-- [Ubuntu installer design](docs/ubuntu-deb-design.md) describes the planned
-  graphical install and update steps for Ubuntu 24.04 LTS.
+- PaperPull has a desktop package for Ubuntu 24.04 LTS amd64, with Google Chrome stable for provider sign-in.
 
 ### Fixed
 

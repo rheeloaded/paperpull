@@ -132,7 +132,7 @@ binaries, development files, caches and tests.
 
 Use package `paperpull`, architecture `amd64`, section `utils`, priority
 `optional`, homepage `https://github.com/rheeloaded/paperpull` and a
-maintainer-approved name and email. Describe it as a local, read-only
+maintainer field of `PaperPull <support@paperpull.net>`. Describe it as a local, read-only
 downloader for statements and receipts. State the browser requirement.
 Calculate Installed-Size from the stage. Use root ownership, directories
 and programs mode 0755 and ordinary files 0644. No setuid bits, writable
@@ -146,8 +146,8 @@ may need its own repositories to resolve dependencies.
 | `/usr/bin/paperpull` | Start the desktop host with the private Python by absolute path. |
 | `/usr/lib/paperpull/` | `python/bin/python3` and its libraries, `gui/` including the desktop host, static files and provider cards, the installed core, `templates/apps/`, `VERSION`, terms and `paperpull.ico`. Keep a root-owned package marker here for package-only behavior. |
 | `/usr/lib/paperpull/tools/` | Status, both spreadsheet exports, sample, add account and history migration. See the list in `server/Dockerfile` lines 124-139 and lookup in `gui/app.py` lines 1132-1137. |
-| `/usr/share/applications/io.github.rheeloaded.paperpull.desktop` | `Type=Application`, `Name=PaperPull`, `Exec=/usr/bin/paperpull`, `Icon=io.github.rheeloaded.paperpull`, `Terminal=false`, `Categories=Office;Finance;`. No URL or file arguments. |
-| `/usr/share/icons/hicolor/256x256/apps/io.github.rheeloaded.paperpull.png` | Convert the largest entry of `packaging/paperpull.ico` with `packaging/icons.py` lines 14-50. Keep the original for the favicon. |
+| `/usr/share/applications/net.paperpull.PaperPull.desktop` | `Type=Application`, `Name=PaperPull`, `Exec=/usr/bin/paperpull`, `Icon=net.paperpull.PaperPull`, `Terminal=false`, `Categories=Office;Finance;`. No URL or file arguments. |
+| `/usr/share/icons/hicolor/256x256/apps/net.paperpull.PaperPull.png` | Convert the largest entry of `packaging/paperpull.ico` with `packaging/icons.py` lines 14-50. Keep the original for the favicon. |
 | `/usr/share/doc/paperpull/` | `copyright`, compressed changelog, licenses, notices and a link to the matching source. |
 
 Start Depends with `ca-certificates`, `xdg-utils`, `xdg-user-dirs`, `zenity`,
@@ -377,7 +377,7 @@ and 2081-2110, `CHANGELOG.md` lines 5909-5923 and 8035-8046 and
    requests, redistribution, automatic install or
    silent fallback download. Return to the panel, check again and press
    **Open sign-in window**. On sandbox refusal or a disabled debugging
-   port, explain which failed and offer another supported browser.
+   port, explain which failed and give the next step for Chrome stable.
 2. Keep browser acquisition outside PaperPull in the first release.
    A manual web download carries no claim of PaperPull verification.
    If a later version offers a download itself, require explicit consent
@@ -634,19 +634,15 @@ Prove the document, history and settings survive. A maintainer can run a
 read-only pilot on their own account before release. Keep real accounts
 and documents out of build runners, fixtures and test evidence.
 
-## Decisions for the maintainer
+## Maintainer decisions
 
-* Approve the first-release scope of Noble amd64, installed Chrome stable
-  as the supported first-run route, and no browser bundled with the
-  `.deb`. Determine whether the guarded receipt print fallback must ship
-  with the first package or can be called out as a provider limitation.
-* Approve the package name, Debian Maintainer contact, XDG paths, manual
-  history import and stable-release asset requirement. Confirm the first
-  Ubuntu release and whether to add artifact attestation in a later review.
-* Provide an Ubuntu desktop VM snapshot and an administrator for installing
-  packages there. This host has the AppArmor restriction enabled and
-  `desktop-file-validate` on PATH. `lintian` and a local VM runner were
-  unavailable here. Installing host tools or preparing local
-  virtualization needs administrator setup. The graphical installer,
-  Chrome sandbox and exact runtime dependencies remain to be validated
-  on the clean desktop. Check the live issues and PRs before implementation.
+The first release supports Ubuntu 24.04 LTS amd64 and installed Google
+Chrome stable for sign-in. No browser ships in the package. Target receipts
+that need the print fallback must be saved manually. Every stable release
+requires the verified Ubuntu package and its checksum. The package is
+`paperpull`, the desktop and icon ID is `net.paperpull.PaperPull`, and the
+maintainer is `PaperPull <support@paperpull.net>`.
+
+The [build guide](ubuntu-deb-build.md) records the remaining inputs and
+release checks. Graphical installation, the Chrome sandbox and the runtime
+dependencies still need validation on the clean desktop VM.

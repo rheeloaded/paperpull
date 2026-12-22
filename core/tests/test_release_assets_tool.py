@@ -102,6 +102,7 @@ def test_the_release_files_come_in_the_downloads_order_with_the_dmgs_together():
     files = release_assets.release_files("1.2.3")
     assert files == ["PaperPull-1.2.3-setup.exe", "PaperPull-1.2.3.zip",
                      "PaperPull-1.2.3-arm64.dmg", "PaperPull-1.2.3-x86_64.dmg",
+                     "paperpull_1.2.3_amd64.deb", "SHA256SUMS-ubuntu.txt",
                      "PaperPull-Server-1.2.3.zip"]
     section = release_assets.downloads_section("1.2.3")
     assert [section.index("`%s`" % n) for n in files] == \
@@ -185,7 +186,8 @@ def test_a_suffixed_prereleases_own_downloads_section_may_not_name_windows():
             release_assets.with_downloads(mine + line + "\n", v)
     later = mine + "\n## Known issues\n\n- **Windows** users of 0.30 should update first.\n"
     assert release_assets.with_downloads(later, v) == later, "only the Downloads section counts"
-    assert "- **Windows" in release_assets.with_downloads(mine.replace(v, "0.31.0") + "- **Windows**, x\n", "0.31.0")
+    regular = release_assets.downloads_section("0.31.0")
+    assert "- **Windows" in release_assets.with_downloads(regular, "0.31.0")
 
 
 def test_only_the_downloads_heading_itself_starts_the_section():
@@ -196,3 +198,15 @@ def test_only_the_downloads_heading_itself_starts_the_section():
         release_assets.with_downloads(notes, v)
     inline_only = "Notes. See ## Downloads, coming.\n"
     assert release_assets.with_downloads(inline_only, "0.31.0").count("## Downloads\n") == 1
+
+
+def test_ubuntu_downloads_must_name_the_right_package_and_instructions():
+    notes = release_assets.downloads_section("1.2.3")
+    assert release_assets.with_downloads(notes, "1.2.3") == notes
+    for bad in (notes.replace("_amd64", "_arm64"), notes.replace("1.2.3_amd64", "1.2.4_amd64"),
+                notes.replace("Google Chrome stable", "Firefox"),
+                notes.replace("SHA256SUMS-ubuntu.txt", "checksums")):
+        with pytest.raises(ValueError, match="expected Ubuntu"):
+            release_assets.with_downloads(bad, "1.2.3")
+    with pytest.raises(ValueError, match="no Ubuntu package"):
+        release_assets.with_downloads(notes, "1.2.3-beta.1")

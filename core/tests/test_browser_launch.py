@@ -26,7 +26,7 @@ from paperpull_core import browser  # noqa: E402
 def no_waiting(monkeypatch):
     """The port never answers, so every launch is a failed one unless a
     test says otherwise."""
-    monkeypatch.setattr(browser, "wait_for_debug_port", lambda port, timeout=20.0: False)
+    monkeypatch.setattr(browser, "wait_for_debug_port", lambda port, timeout=20.0, alive=None: False)
 
 
 def test_a_browser_that_will_not_start_is_not_a_traceback(monkeypatch, tmp_path, no_waiting):

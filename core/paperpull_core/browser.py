@@ -31,6 +31,8 @@ import sys
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+from paperpull_core import ubuntu
+
 CHROMIUM = "Chromium"
 EDGE = "Microsoft Edge"
 CHROME = "Google Chrome"
@@ -351,6 +353,9 @@ def find_browser(prefer_real: bool = False) -> Tuple[Optional[str], Optional[str
     in chrome-linux (_real_first).
     """
     real = _real_browsers()
+    if ubuntu.installed():
+        path = ubuntu.chrome()
+        return (CHROME, path) if path else (None, None)
     bundled = _bundled_chromium()
     if _real_first(prefer_real, bundled) and real:
         return real[0]
@@ -420,6 +425,8 @@ def installed_brands() -> List[str]:
     them and in BRANDS' order, for the panel to offer (#302). A brand is
     installed when a sign-in set to it would find it (browser_candidates),
     so on Linux a distro Chromium counts as chrome there too."""
+    if ubuntu.installed():
+        return ["chrome"] if ubuntu.chrome() else []
     names = {name for name, _path in _real_browsers()}
     return [key for key, name in BRANDS.items() if name in names]
 
@@ -438,6 +445,9 @@ def browser_candidates(prefer_real: bool = False, mode: str = AUTO):
     which is only discoverable by launching it, so the caller works down this
     list until one actually answers.
     """
+    if ubuntu.installed():
+        path = ubuntu.chrome()
+        return [(CHROME, path)] if path and mode in (AUTO, INSTALLED, "chrome") else []
     found = _bundled_chromium()
     # Only the newest bundled build. Playwright leaves older ones behind. An
     # older one never runs on a profile a newer one may have used, since a
@@ -669,6 +679,9 @@ def fetch_bundled_chromium(assume_yes: bool = False) -> bool:
 
     Returns True only if a browser is present afterwards.
     """
+    if ubuntu.installed():
+        print(ubuntu.MISSING_CHROME)
+        return False
     if bundled_chromium_present():
         return True
 
@@ -1263,6 +1276,11 @@ def _on_disk(chromium, kwargs: dict) -> dict:
     build of its own that stopped partway counts as missing here, and a
     finished build is named where there is one. With none, the launch is left
     as it is and Playwright starts that folder."""
+    if ubuntu.installed():
+        path = ubuntu.chrome()
+        if not path:
+            raise NoOwnChromium(ubuntu.MISSING_CHROME)
+        return dict(kwargs, executable_path=path, channel=None)
     if kwargs.get("executable_path") or kwargs.get("channel"):
         return kwargs
     own = _playwrights_own(chromium)
@@ -1508,6 +1526,8 @@ def signin_browser_pid(profile_dir, port) -> Optional[int]:
     both its debugging port and its profile folder on its command line, so
     a person's everyday browser, or another account's window, is never one.
     On Windows there is no such listing here, and the answer is None."""
+    if ubuntu.installed():
+        return ubuntu.listener_pid(brand_profile(profile_dir, "chrome"), int(port))
     if sys.platform == "win32":
         return None
     try:
@@ -1630,6 +1650,8 @@ def open_signin_browser(profile_dir, port: str, url: str,
     if not signin_address_ok(url):
         print(NOT_AN_ADDRESS)
         return None
+    if ubuntu.installed():
+        return _open_ubuntu_signin(profile_dir, port, url)
     _say_shared_port(port)
     held = debug_port_holder(port)
     if not held and _port_taken(port):
@@ -1725,6 +1747,28 @@ def open_signin_browser(profile_dir, port: str, url: str,
             if fresh:
                 return _try_each(fresh, profile_dir, port, url, fallback=True, mode=mode)
     return None
+
+
+def _open_ubuntu_signin(profile_dir, port: str, url: str) -> Optional[str]:
+    exe = ubuntu.chrome()
+    if not exe:
+        print(ubuntu.MISSING_CHROME)
+        return None
+    if not str(port).isdecimal() or not 0 < int(port) <= 65535:
+        print(ubuntu.OTHER_WINDOW)
+        return None
+    profile = brand_profile(profile_dir, "chrome")
+    if ubuntu.cdp_session(profile, int(port)):
+        if _open_tab_in(port, url):
+            print("The sign-in page is open in a new tab there.")
+            bring_forward(port)
+            return ALREADY_ON_PORT
+        print(ubuntu.OTHER_WINDOW)
+        return None
+    if _port_taken(port):
+        print(ubuntu.OTHER_WINDOW)
+        return None
+    return _launch(exe, CHROME, profile, port, url, mode="chrome")
 
 
 def _say_unknown_setting() -> None:
@@ -1961,6 +2005,7 @@ def _launch(exe: str, name: str, profile_dir, port: str,
     # give it its sandbox (#110), but its sign-in windows stay open for days,
     # so what it writes is kept to its start (_KeptStart).
     on_server = os.environ.get("PAPERPULL_SERVER") == "1"
+    on_ubuntu = ubuntu.installed()
     # A host without the seccomp-bpf filter would let it start with half its
     # sandbox, so it is not started there at all.
     refusal = server_refusal() if on_server else ""
@@ -1970,12 +2015,14 @@ def _launch(exe: str, name: str, profile_dir, port: str,
     said = None
     if on_server:
         said = _KeptStart.begin()
-    elif name == CHROMIUM and sys.platform not in ("win32", "darwin"):
+    elif on_ubuntu or (name == CHROMIUM and sys.platform not in ("win32", "darwin")):
         said = _startup_log()
     gpu, gpu_env = server_gpu()
     try:
         proc = subprocess.Popen([exe, f"--user-data-dir={profile_path}",
-                                 f"--remote-debugging-port={port}", "--no-first-run",
+                                 f"--remote-debugging-port={port}",
+                                 *(["--remote-debugging-address=127.0.0.1"] if on_ubuntu else []),
+                                 "--no-first-run",
                                  "--no-default-browser-check", *gpu, "--", url],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=_handed(said), start_new_session=True,
@@ -1999,6 +2046,23 @@ def _launch(exe: str, name: str, profile_dir, port: str,
     # the wrong browser. So the port is confirmed here, where it can still be
     # explained.
     try:
+        if on_ubuntu:
+            import time
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                if ubuntu.cdp_session(profile_path, int(port)):
+                    print(profile_note(name))
+                    print("Close the PaperPull sign-in window when you finish.")
+                    return name
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.25)
+            wrote = _read_quietly(said)
+            if proc.poll() is None:
+                proc.terminate()
+            print(ubuntu.SANDBOX if any(mark in wrote for mark in SERVER_NO_SANDBOX)
+                  else ubuntu.NO_DEBUGGING)
+            return None
         if said is None:
             answered = wait_for_debug_port(port)
         else:

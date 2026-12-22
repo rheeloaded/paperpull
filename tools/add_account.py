@@ -113,6 +113,14 @@ def ports_in_use(app_dirs) -> set:
     return used
 
 
+def _ubuntu_port_taken(port: int) -> bool:
+    try:
+        from paperpull_core import browser, ubuntu
+    except ImportError:
+        return False
+    return ubuntu.installed() and browser._port_taken(str(port))
+
+
 def free_cdp_url(app_dir: Path, cdp_url) -> str | None:
     """cdp_url moved up to a port no install beside app_dir uses, or None
     when its own port is free. The control panel asks this of an install it
@@ -127,11 +135,11 @@ def free_cdp_url(app_dir: Path, cdp_url) -> str | None:
     here = Path(app_dir).resolve()
     taken = ports_in_use([d for d in paperpull.list_apps(Path(app_dir).parent)
                           if d.resolve() != here])
-    if base not in taken:
-        return None
     port = base
-    while port in taken:
+    while port in taken or _ubuntu_port_taken(port):
         port += 1
+    if port == base:
+        return None
     return re.sub(r":%d\b" % base, ":%d" % port, cdp_url, count=1)
 
 
@@ -205,7 +213,7 @@ def make_config(app_dir: Path, name: str, port_offset: int | None = None,
         taken = taken if taken is not None else ports_in_use(
             list(paperpull.list_apps(Path(app_dir).parent)) + [app_dir])
         port = PEOPLE_PORTS if port_offset is None else base + port_offset
-        while port in taken or port == base:
+        while port in taken or port == base or _ubuntu_port_taken(port):
             port += 1
         taken.add(port)
         cfg["cdp_url"] = re.sub(r":%d\b" % base, ":%d" % port, cfg["cdp_url"], count=1)
