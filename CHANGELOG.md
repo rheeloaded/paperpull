@@ -25,6 +25,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   draw. With only Next, the app checks each page it revisits after reloading.
   Diagnose uses the same monthly answer throughout.
 
+- **PayPal names the business settings page when it opens instead of
+  statements and the reports page fails to open (#346).**
+
 ## [0.81.0] - 2026-12-20
 
 Santander Bank in the United States is a new app, contributed and run on a

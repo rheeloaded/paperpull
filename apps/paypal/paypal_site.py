@@ -1866,7 +1866,7 @@ def why_unlisted(page, view: Reports, landed: str = "") -> Exception:
     stops on. `landed` is the address the statements address landed on
     before, said when the business statements page did not open at all."""
     url = page.url or ""
-    if url == "about:blank" or url.startswith("chrome-error:"):
+    if not landed and (url == "about:blank" or url.startswith("chrome-error:")):
         return ReportsUnread(page_named(REPORTS_PAGE), seen=view.seen, browser=True)
     if looks_signed_out(page):
         return SessionExpired("PayPal showed a sign-in page")
