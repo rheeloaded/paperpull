@@ -74,6 +74,53 @@ def test_a_row_too_thin_to_name_does_not_stop_the_rest(tmp_path):
     assert not changes[1].renaming and "could not work out a name" in changes[1].reason
 
 
+def test_planning_reads_each_folders_names_once(tmp_path, monkeypatch):
+    folder = str(tmp_path)
+    rows = [row(tmp_path, f"old-{i}.pdf", want=f"new-{i}.pdf") for i in range(5_000)]
+    missing = [{PATH: str(tmp_path / r["want"]), "want": r["want"]} for r in rows]
+    same_file = renaming._same_file
+    iterdir = Path.iterdir
+    folder_reads = []
+    directory_reads = []
+
+    def counted(raw):
+        if raw == folder:
+            folder_reads.append(raw)
+        return same_file(raw)
+
+    def listed(path):
+        if path == tmp_path:
+            directory_reads.append(path)
+        return iterdir(path)
+
+    monkeypatch.setattr(renaming, "_same_file", counted)
+    monkeypatch.setattr(Path, "iterdir", listed)
+    changes = renaming.plan(rows + missing, lambda r: r["want"], folders=[tmp_path])
+    assert [c.new_name for c in changes if c.renaming] == [
+        f"new-{i} (2).pdf" for i in range(len(rows))]
+    assert len(directory_reads) == 1
+    assert len(folder_reads) == 1
+
+
+def test_a_rename_reserves_a_recorded_name_in_another_unicode_form(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    other = row(tmp_path, "Other.pdf", want="CAFE\u0301.pdf")
+    missing = {PATH: str(tmp_path / "Café.pdf"), "want": "Café.pdf"}
+    [change, _] = renaming.plan([other, missing], lambda r: r["want"], folders=[tmp_path])
+    assert change.new_name == "CAFE\u0301 (2).pdf"
+
+
+def test_moving_one_unicode_spelling_does_not_free_another_files_name(tmp_path):
+    other = row(tmp_path, "Other.pdf", want="Café.pdf")
+    moving = row(tmp_path, "Cafe\u0301.pdf", want="Moved.pdf")
+    missing = tmp_path / "Café.pdf"
+    if missing.exists():
+        pytest.skip("this folder treats both spellings as one file")
+    rows = [other, moving, {PATH: str(missing), "want": missing.name}]
+    changes = renaming.plan(rows, lambda r: r["want"], folders=[tmp_path])
+    assert changes[0].new_name == "Café (2).pdf"
+
+
 # -- doing it ----------------------------------------------------------------
 
 def test_the_file_is_renamed_and_nothing_else_moves(tmp_path):
@@ -161,6 +208,34 @@ def test_a_chain_or_ring_of_renames_lands_as_the_preview_said(tmp_path, wants, o
     renaming.update_rows(rows, result)
     assert not any(c.renaming for c in _plan_wanted(tmp_path, rows)), \
         "a second Rename finds nothing to do"
+
+
+@pytest.mark.parametrize("wanted", ["B.pdf", "b.pdf"])
+def test_a_name_stays_taken_if_its_file_disappears_after_planning(tmp_path, wanted):
+    rows = _wanting(tmp_path, [("A.pdf", wanted), ("B.pdf", "C.pdf")])
+    changes = _plan_wanted(tmp_path, rows)
+    (tmp_path / "B.pdf").unlink()
+
+    result = renaming.apply(changes, say=lambda *_: None)
+
+    assert result.renamed == 0
+    assert _holding(tmp_path) == {"A.pdf": "A.pdf"}
+
+
+@pytest.mark.parametrize("wants", [CASE_ONLY, CROSSED_CASE], ids=["case_only", "crossed_case"])
+def test_planning_accepts_a_moving_name_in_another_case(tmp_path, monkeypatch, wants):
+    rows = _wanting(tmp_path, wants)
+    sources = {old.lower(): tmp_path / old for old, _ in wants}
+    stat = os.stat
+
+    def stat_ignoring_case(path, *args, **kwargs):
+        if isinstance(path, (str, Path)) and Path(path).parent == tmp_path:
+            path = sources.get(Path(path).name.lower(), path)
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat_ignoring_case)
+    changes = _plan_wanted(tmp_path, rows)
+    assert [(c.old_name, c.new_path.name) for c in changes if c.renaming] == list(wants)
 
 
 @pytest.mark.parametrize("wants", [CASE_ONLY, CROSSED_CASE], ids=["case_only", "crossed_case"])
@@ -1872,3 +1947,14 @@ def test_an_old_copy_whose_ending_would_be_cut_to_fit_settles_after_one_rename(t
                for _run in range(4)]
     assert renamed == [len(rows), 0, 0, 0], renamed
     assert sorted(p.read_bytes() for p in tmp_path.glob("*.pdf")) == bodies
+
+
+def test_a_moving_row_releases_only_its_own_claim(tmp_path):
+    rows = _wanting(tmp_path, CHAIN_OF_TWO)
+    for r in rows:
+        r["Document Key"] = storage.document_digest(r[NAME])
+    records = {r[NAME]: {"pdf_path": r[PATH]} for r in rows}
+    records["deleted"] = {"pdf_path": str(tmp_path / "B.pdf")}
+    changes = renaming.plan(rows, lambda r: r["want"], folders=[tmp_path],
+                            recorded=renaming.recorded_names(rows, records))
+    assert [c.new_name for c in changes] == ["B (2).pdf", "C.pdf"]

@@ -880,7 +880,7 @@ class App:
                     self._say_sent_elsewhere(e)
                 listing.read_again_stopped(self)
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
+                log.error("Document download failed: %s", type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
@@ -1091,7 +1091,7 @@ class App:
         try:
             out_path.unlink()
         except OSError as e:
-            log.info("could not remove the refused statement: %s", e)
+            log.info("could not remove the refused statement: %s", type(e).__name__)
             return False
         return True
 
