@@ -360,8 +360,8 @@ _COUNTED = re.compile(r"(?<![\d.,])(%s)\s*(?:[^\W\d_]+\s+)?(?:dokument\w*|docume
 _REGION = "t => t.closest('main') || t.closest('form') || t"
 # What no word is read of, a dialog among them, whose text may be a code
 # asked for.
-_UNREAD_PARTS = ("script, style, template, noscript, [role=\"dialog\"], "
-                 "[role=\"alertdialog\"], dialog")
+_DIALOG_PARTS = '[role="dialog"], [role="alertdialog"], dialog'
+_UNREAD_PARTS = "script, style, template, noscript, " + _DIALOG_PARTS
 # The shown words of that part outside every document row, its headings,
 # the table's caption and foot among them.
 _PART_WORDS_JS = r"""(sel) => {
@@ -456,7 +456,11 @@ _DIALOG_SHAPE_JS = r"""
     || (d.tagName === 'DIALOG' && d.matches(':modal'));
   const fixed = d => getComputedStyle(d).position === 'fixed';
   const area = window.innerWidth * window.innerHeight;
-  const overWindow = box => area > 0 && box.width * box.height >= area / 2;
+  const overWindow = box => {
+    const width = Math.max(0, Math.min(window.innerWidth, box.right) - Math.max(0, box.left));
+    const height = Math.max(0, Math.min(window.innerHeight, box.bottom) - Math.max(0, box.top));
+    return area > 0 && width * height >= area / 2;
+  };
   // An inline panel may occupy part of its own row. Check its title and
   // menu for coverage, and the whole of each other row. Overlapping boxes
   // can also sit behind the list, so check what is on top at the overlap.
@@ -477,12 +481,15 @@ _DIALOG_SHAPE_JS = r"""
 """ % {"menu": repr(ROW_MENU), "controls": repr(TITLE_LINK + ", " + ROW_MENU)}
 
 # With no visible rows, a shown notice still gets the same PostBox and TAN
-# guidance. A dialog that asks for a one-time code still stops above a list.
+# guidance. A dialog can ask for a TAN in a plain input without marking it
+# as a one-time code.
 _DIALOG_JS = "(sel) => {" + _DIALOG_SHAPE_JS + r"""
   return all.some(d => {
     if (!shown(d) || own(d, d.closest(sel))) return false;
     if (!rows.length || alert(d) || modal(d) || fixed(d)
-        || Array.from(d.querySelectorAll('input[autocomplete~="one-time-code" i]')).some(shown))
+        || Array.from(d.querySelectorAll('input')).some(el => shown(el)
+          && (el.matches('[autocomplete~="one-time-code" i]')
+            || ['text', 'tel', 'number'].includes(el.type))))
       return true;
     const box = d.getBoundingClientRect();
     return overWindow(box) || coversList(d, box);
@@ -573,23 +580,31 @@ _ROWS_JS = (r"""(sel) => {
   if ((""" + _DIALOG_JS + r""")(sel))
     return {rows: [], tables: 0, strays: 0, busy: false, filtered: false, dialog: true,
             moreRows: false};
-  const dialogPart = '[role="dialog"], [role="alertdialog"], dialog';
+  const dialogPart = %(dialog)s;
   // A cell's date and status come from the row outside its inline panels.
+  // Keep adjacent inline text together and preserve breaks between blocks.
+  const outsidePanels = el => {
+    const style = getComputedStyle(el);
+    if (style.display === 'none') return '';
+    const inline = style.display.startsWith('inline') || style.display === 'contents';
+    if (el.matches(dialogPart)) return inline ? '' : ' ';
+    if (el.tagName === 'BR') return ' ';
+    const text = Array.from(el.childNodes).map(n => {
+      if (n.nodeType === Node.ELEMENT_NODE) return outsidePanels(n);
+      return n.nodeType === Node.TEXT_NODE && style.visibility === 'visible' ? n.data : '';
+    }).join('');
+    return inline ? text : ' ' + text + ' ';
+  };
   const cellText = cell => {
     if (!cell.querySelector(dialogPart)) return cell.innerText || '';
-    const walk = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT, {acceptNode: n =>
-      !n.parentElement.closest(dialogPart) && shown(n.parentElement)
-        ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT});
-    const words = [];
-    for (let n = walk.nextNode(); n; n = walk.nextNode()) words.push(n.data);
-    return words.join(' ');
+    return outsidePanels(cell);
   };
   const all = Array.from(document.querySelectorAll(sel));
   const tables = [];
   const rows = all.map((row, index) => {
     // ROWS takes no row that holds a row, so every element in it is its own.
     const own = q => Array.from(row.querySelectorAll(q));
-    const links = own(%(title)s);
+    const links = own(%(title)s).filter(a => !a.closest(dialogPart));
     const link = links.length === 1 ? links[0] : null;
     const titleCell = link ? link.closest('td,th') : null;
     const text = Array.from(row.cells).filter(c => c !== titleCell && shown(c))
@@ -731,34 +746,35 @@ _ROWS_JS = (r"""(sel) => {
     region.querySelectorAll('[aria-busy="true"], [role="progressbar"], [class*="spinner" i], ' +
                             '[class*="loading" i]')).some(shown));
   const dialog = false;
-  // A search or filter around the list that is set, so the rows may be
-  // only what it matched: a search field, a date field or a text field
-  // named for a search that holds anything, a list box on another than
-  // its first choice, or a tick box that is ticked. No other field is
-  // read, a password, a code or a name never, and nothing in a dialog.
+  // A set search or filter around the list can leave only matching rows.
+  // A shown filter field in a panel stops the list, using its attributes
+  // alone.
   const credential = /one-time-code|password|username|cc-|email|tel/i;
   const searchLike = /such|search|filter|query|^q$/i;
   const fields = region ? Array.from(region.querySelectorAll('input, select, textarea')).filter(el =>
-    !el.closest(sel) && !el.closest('[role="dialog"], [role="alertdialog"], dialog')
+    !el.closest(sel)
     && !credential.test(el.getAttribute('autocomplete') || '')) : [];
   const allChoice = t => /^(alle|alle dokumente|all|all documents)$/i.test(
     (t || '').replace(/\s+/g, ' ').trim());
   // A button, tab or link around the list that says it is pressed, chosen
   // or current is a filter unless it says all (review of 2833a881).
+  // In a panel, the control's words are never read.
   const chosenControl = region ? Array.from(region.querySelectorAll(
     '[aria-pressed="true"], [aria-selected="true"], ' +
     '[aria-current]:not([aria-current="false"]):not([aria-current=""])')).some(el =>
-      !el.closest(sel) && !el.closest('[role="dialog"], [role="alertdialog"], dialog')
-      && !allChoice(el.getAttribute('aria-label') || el.textContent || '')) : false;
+      !el.closest(sel) && (el.closest(dialogPart) ? shown(el)
+        : !allChoice(el.getAttribute('aria-label') || el.textContent || ''))) : false;
   const filtered = chosenControl || fields.some(el => {
+    const inPanel = !!el.closest(dialogPart);
+    if (inPanel && !shown(el)) return false;
     const type = (el.getAttribute('type') || 'text').toLowerCase();
     // A list box is taken for no filter only when its chosen option says
     // all, Alle, Alle Dokumente or All. Any other choice is a filter.
     if (el.tagName === 'SELECT')
-      return !allChoice(el.selectedIndex >= 0 ? el.options[el.selectedIndex].text : '');
-    if (type === 'checkbox') return el.checked;
+      return inPanel || !allChoice(el.selectedIndex >= 0 ? el.options[el.selectedIndex].text : '');
+    if (type === 'checkbox') return inPanel || el.checked;
     // A chosen radio button is a filter unless its label says all.
-    if (type === 'radio') return el.checked && !allChoice(
+    if (type === 'radio') return inPanel || el.checked && !allChoice(
       (el.labels && el.labels.length ? el.labels[0].textContent : '')
       || el.getAttribute('aria-label') || '');
     const named = [el.name, el.id, el.getAttribute('placeholder'), el.getAttribute('aria-label')]
@@ -766,7 +782,7 @@ _ROWS_JS = (r"""(sel) => {
     const typed = type === 'search' || el.getAttribute('role') === 'searchbox'
       || ['date', 'month', 'week'].includes(type)
       || (['text', ''].includes(type) || el.tagName === 'TEXTAREA') && named;
-    return typed && (el.value || '').trim() !== '';
+    return typed && (inPanel || (el.value || '').trim() !== '');
   });
   // A table that says it has more rows than it holds, as a list drawn a
   // part at a time does.
@@ -774,7 +790,7 @@ _ROWS_JS = (r"""(sel) => {
   const moreRows = rowcount !== null && !(parseInt(rowcount, 10) >= 0
     && parseInt(rowcount, 10) <= tables[0].rows.length);
   return {rows, tables: tables.length + dated.size, strays, busy, filtered, dialog, moreRows};
-}""") % {"title": repr(TITLE_LINK), "menu": repr(ROW_MENU)}
+}""") % {"title": repr(TITLE_LINK), "menu": repr(ROW_MENU), "dialog": repr(_DIALOG_PARTS)}
 
 # How many listed rows the last read left aside, by why. Counts only.
 _left = {"unread": 0}
@@ -904,13 +920,12 @@ def _settled_rows(page) -> dict:
 
 
 def _shows_more(page, shown: int) -> bool:
-    """True when the page shows a pager, a control for more rows outside a
-    document row, in the table's foot or a row of its own as much as around
-    the table, or a count of the list that is more than the rows shown. A
-    document row's own panel says nothing of a further page."""
+    """True when the page shows a pager, a count larger than the number of
+    rows shown, or a control for more rows outside document rows and dialogs.
+    A control in the table's foot or a row of its own counts too."""
     more = [control for role in ("button", "link")
             for control in page.get_by_role(role, name=MORE_LABEL).all()
-            if not control.evaluate("(el, sel) => !!el.closest(sel)", ROWS)]
+            if not control.evaluate("(el, sel) => !!el.closest(sel)", ROWS + ", " + _DIALOG_PARTS)]
     if any(control.is_visible() for control in more):
         return True
     # A pager stops the list, unless all it holds is a one-page pager's

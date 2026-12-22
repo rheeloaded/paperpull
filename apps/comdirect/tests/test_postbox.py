@@ -1470,7 +1470,7 @@ def test_a_page_whose_requests_never_settle_stops_the_list(browser, asked):
     '<dialog id="prompt"><p>Sitzung</p></dialog><script>'
     'document.getElementById("prompt").showModal()</script>',
     '<div role="dialog" style="position:fixed;right:0;bottom:0">Hinweis</div>',
-    '<div role="dialog" style="width:100vw;height:50vh">Hinweis</div>',
+    '<div role="dialog" style="position:absolute;left:0;top:25vh;width:100vw;height:50vh">Hinweis</div>',
 ])
 def test_a_blocking_dialog_stops_the_list_unread(open_page, dialog):
     html = page_html(row("one")).replace("</main>", "</main>" + dialog + TRAP)
@@ -1990,6 +1990,79 @@ def test_an_inline_dialog_in_a_cell_stops_only_when_blocking(open_page, attribut
     else:
         assert [(d["date"], d["unread"]) for d in site.list_documents(page)] == [
             ("2026-06-30", False), ("2026-06-30", False)]
+
+
+def test_a_tan_field_with_autocomplete_off_stops_the_list_unread(open_page):
+    dialog = ('<div role="dialog"><label for="tan">TAN</label>'
+              '<input id="tan" autocomplete="off" data-trap></div>')
+    html = page_html(row("one")).replace("</main>", "</main>" + dialog + TRAP)
+    page = open_page(Served(html))
+    _stops(page, "dialog_shown")
+    assert site.dialog_block(page)[0] == "dialog_shown"
+    assert page.evaluate("window.reads") == page.evaluate("window.clicks") == 0
+
+
+@pytest.mark.parametrize("field", [
+    '<select name="zeitraum"><option>Alle</option><option selected>Letzte 30 Tage</option></select>',
+    '<input data-trap type="search" name="query" value="Steuer">',
+    '<button type="button" aria-pressed="true" data-dialog-trap>Kontoauszüge</button>',
+])
+def test_a_filter_in_a_panel_stops_even_when_its_results_say_one_page(open_page, field):
+    panel = f'<div role="dialog" aria-label="PostBox Filter">{field}</div>'
+    trap = DIALOG_TRAP if 'data-dialog-trap' in field else TRAP
+    page = open_page(Served(page_html(row("one"), after=panel + trap)))
+    _stops(page, "list_filtered")
+    assert page.evaluate("window.reads") == page.evaluate("window.clicks") == 0
+
+
+@pytest.mark.parametrize("hidden", ["", " hidden"])
+def test_a_panel_in_the_date_cell_leaves_an_inline_date_whole(open_page, hidden):
+    panel = f'<div role="dialog"{hidden}>Neu am 01.01.2001</div>'
+    date = "<div>Datum</div><span>30.</span><span>06.2026</span>"
+    html = page_html(row("one", date=date, status=panel))
+    assert [(d["date"], d["unread"]) for d in site.list_documents(open_page(Served(html)))] == [
+        ("2026-06-30", False)]
+
+
+def test_a_panel_in_the_status_cell_leaves_an_inline_unread_mark_whole(open_page, tmp_path, asked):
+    status = (' <span>Un</span><span>gelesen</span>'
+              '<div role="dialog" hidden>Info</div>')
+    page = open_page(Served(page_html(row("one", status=status), row("two"))))
+    assert [d["id"] for d in site.collect_documents(page)] == [IDS["two"]]
+    assert site.left_aside() == {"unread": 1}
+    assert _download(page, tmp_path) == site.LEFT_UNREAD
+    assert asked == []
+
+
+@pytest.mark.parametrize("title_label", [True, False])
+def test_a_help_link_in_an_inline_panel_is_never_a_title(open_page, title_label):
+    panel = ('<div role="dialog"><a href="/hilfe" target="_blank" '
+             'aria-label="Hilfe">Hilfe</a></div>')
+    html = row("one").replace('</a></div></td>', '</a></div>' + panel + '</td>', 1)
+    if not title_label:
+        html = html.replace('aria-label="Dokument: Finanzreport one"', '')
+    page = open_page(Served(page_html(html)))
+    if title_label:
+        assert [(d["title"], d["id"]) for d in site.list_documents(page)] == [
+            ("Finanzreport one", IDS["one"])]
+    else:
+        _stops(page, "unrecognized_title")
+
+
+@pytest.mark.parametrize("top", ["90vh", "110vh"])
+def test_a_large_panel_counts_only_where_it_is_inside_the_viewport(open_page, top):
+    panel = (f'<div role="dialog" style="position:absolute;left:0;top:{top};'
+             'width:100vw;height:60vh">Info</div>')
+    page = open_page(Served(page_html(row("one"), after=panel)))
+    assert len(site.list_documents(page)) == 1
+    assert site.dialog_facts(page)["other_over_the_window"] == 0
+
+
+def test_a_weiter_button_in_a_side_panel_is_no_sign_of_another_page(open_page):
+    panel = '<div role="dialog" aria-label="Info"><button type="button">Weiter</button></div>'
+    page = open_page(Served(page_html(row("one"), after=panel)))
+    assert len(site.list_documents(page)) == 1
+    assert site.postbox_facts(page)["further_page_shown"] is False
 
 
 def test_the_postbox_reads_through_the_inline_panels_from_the_failure_shape(open_page, asked):
