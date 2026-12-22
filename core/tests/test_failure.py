@@ -303,7 +303,7 @@ def test_a_password_field_says_the_session_probably_ended():
     assert "session" in said
 
 
-@pytest.mark.parametrize("name", ["Page", "Title", "Url", "Bill", "Status"])
+@pytest.mark.parametrize("name", ["Page", "Title", "Url", "Bill", "Status", "Number"])
 def test_an_owner_word_is_shaped_in_report_text_and_kept_in_field_names(tmp_path, name):
     config = tmp_path / "config.json"
     config.write_text(json.dumps({"owner": name + " Turner"}), encoding="utf-8")
@@ -364,6 +364,22 @@ def test_an_identity_verdict_stays_readable_when_the_owner_is_named_refused(tmp_
                                 say=lambda *_: None)
     report = json.loads(Path(out).read_text(encoding="utf-8"))
     assert report["identity"]["outcome"] == "refused"
+
+
+def test_an_identity_date_refusal_keeps_the_checked_field_name(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text('{"owner": "Morgan Date"}', encoding="utf-8")
+    storage.load_config(config)
+    verdict = identity.verify(None, identity.Identity(date="2031-02-04"),
+                              text="Monthly statement for the account. " * 10)
+    assert verdict.outcome == identity.REFUSED
+
+    out = failure.write_failure(tmp_path, "run", "verify the file",
+                                identity=verdict, say=lambda *_: None)
+
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert report["identity"]["checked"] == ["date"]
+    assert any("none of the date" in line for line in failure.summarize(report))
 
 
 def test_a_refusal_in_failure_extra_keeps_its_outcome(tmp_path):

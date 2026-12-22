@@ -48,7 +48,8 @@ from paperpull_core.api_census import Requests
 from paperpull_core.redact import mask_owner
 from paperpull_core.run_reporting import (NEW_LIST_NOTE, NOTHING_OPENED, NOTHING_RECORDED,
                                           after_sign_in, lists_what_it_saved, not_signed_in, report_run_result)
-from paperpull_core.words import Fixed, shape_label, shape_tree, shape_url, words_for, write_shaped
+from paperpull_core.words import (Fixed, _fixed_fields, shape_label, shape_tree,
+                                  shape_url, words_for, write_shaped)
 from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, JsonStore, Paths,
                      atomic_write_text, build_pdf_filename, load_config,
                      now_iso, sanitize_component, unique_path)
@@ -777,7 +778,7 @@ class App:
             # The page would not open, and nothing past the stop is
             # pressed. What the window shows is written all the same.
             stopped = stop
-            said_stop = {"step": stop.step, "reason": stop.reason, "facts": stop.facts}
+            said_stop = _fixed_fields(step=stop.step, reason=stop.reason, facts=stop.facts)
             found = False
         print(f"Current URL: {shape_url(page.url, words)}")
         title = page.title()
@@ -801,9 +802,9 @@ class App:
                           ("all links", "a"),
                           ("all buttons", "button")]:
             try:
-                info["row_counts"][name] = page.locator(sel).count()
+                info["row_counts"][Fixed(name)] = page.locator(sel).count()
             except Exception as e:
-                info["row_counts"][name] = f"ERR {e}"
+                info["row_counts"][Fixed(name)] = f"ERR {e}"
 
         # The history's pages are walked through its page picker, whose
         # option is pressed through paperpull_core.pressing.press_once. A
@@ -816,11 +817,11 @@ class App:
             if stopped is None:
                 docs = site.collect_download_docs(page)
         except pressing.Stop as stop:
-            info["stopped"] = {"step": stop.step, "reason": stop.reason, "facts": stop.facts}
+            info["stopped"] = _fixed_fields(step=stop.step, reason=stop.reason, facts=stop.facts)
             stopped = stop
             docs = []
         info["collected"] = len(docs)
-        info["samples"] = docs[:8]
+        info["samples"] = [_fixed_fields(**doc) for doc in docs[:8]]
 
         controls = []
         for role in ("button", "link"):
@@ -832,7 +833,8 @@ class App:
                     except Exception:
                         t = ""
                     if t:
-                        controls.append({"role": role, "text": t, "safe": site.is_safe_control(t)})
+                        controls.append(_fixed_fields(role=Fixed(role), text=t,
+                                                      safe=site.is_safe_control(t)))
             except Exception:
                 pass
         info["controls"] = controls
@@ -847,11 +849,11 @@ class App:
 
         self._diagnose_stopped = stopped
         out = self.paths.diagnostics / "diagnose-documents.json"
-        write_shaped(out, info, words)
+        write_shaped(out, _fixed_fields(**info), words)
         if stopped is not None:
             # The stop's own words, as a run says them (pressing.say).
             pressing.say(stopped)
-        print(f"Wrote diagnostic report: {out}")
+        print(f"Wrote diagnostic report: {mask_owner(str(out))}")
         print("  That is the detailed file, for repairing this provider. Any word")
         print("  in it that is not on PaperPull's fixed list is written as its")
         print("  shape, a for a letter and 9 for a digit, so it can be attached")

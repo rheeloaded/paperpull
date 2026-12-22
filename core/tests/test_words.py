@@ -95,6 +95,7 @@ def test_a_combining_mark_is_part_of_the_owner_name_in_shaped_text(tmp_path):
 
     assert W.shape("May") == "May"
     assert W.shape("May\u0301 Smith") == "aaa? aaaaa"
+    assert W.shape("Maý Smith", {"maý"}) == "aaa aaaaa"
 
 
 def test_a_letter_alone_is_kept_and_an_initial_inside_a_name_is_not():

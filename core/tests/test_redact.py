@@ -158,6 +158,21 @@ def test_only_the_configured_owner_is_split_at_punctuation(tmp_path):
     assert redact("May Day") == "[name] [name]"
 
 
+def test_owner_mask_keeps_unrelated_words():
+    from paperpull_core.redact import mask_owner, set_owner_words
+
+    set_owner_words("Ann Smith")
+    assert mask_owner("Annual Summary.pdf") == "Annual Summary.pdf"
+    assert mask_owner("Ann_Smith's Annual Summary.pdf") == "[name]_[name]'s Annual Summary.pdf"
+
+
+def test_owner_mask_compares_casefolded_names():
+    from paperpull_core.redact import mask_owner, set_owner_words
+
+    set_owner_words("Ilse Straße")
+    assert mask_owner("ILSE STRASSE") == "[name] [name]"
+
+
 # -- and no app may grow its own again -----------------------------------------
 
 def test_no_app_defines_its_own_redaction():

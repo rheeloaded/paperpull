@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from itertools import groupby
 
 # An account, a phone, a claim or a policy number. Six is low enough to
 # catch them and high enough to leave a year, a dollar amount or a count.
@@ -109,15 +110,27 @@ def add_private_words(words) -> None:
                 _PRIVATE_WORDS.append(part)
 
 
+def _name_character(ch: str) -> bool:
+    return ch.isalnum() or unicodedata.category(ch).startswith("M")
+
+
+def _name_parts(text: str):
+    return ((word, "".join(run)) for word, run in groupby(text, _name_character))
+
+
+def _fold_name(text: str) -> str:
+    return unicodedata.normalize("NFC", text).casefold()
+
+
 def set_owner_words(name) -> None:
     """Register the configured name, including its parts at punctuation.
 
     A Han, kana or Hangul letter can be a name on its own."""
     # Vowel marks and decomposed accents belong to the letters they follow.
-    parts = "".join(ch if ch.isalnum() or unicodedata.category(ch).startswith("M") else " "
-                    for ch in str(name or "")).split()
+    name = unicodedata.normalize("NFC", str(name or ""))
+    parts = (part for word, part in _name_parts(name) if word)
     _OWNER_WORDS[:] = dict.fromkeys(
-        part for part in parts if part.lower() not in _NOT_A_NAME and
+        part for part in parts if part.casefold() not in _NOT_A_NAME and
         (len(part) >= 2 or part.isalpha() and
          unicodedata.name(part, "").startswith(_EAST_ASIAN_LETTERS)))
 
@@ -128,9 +141,15 @@ def owner_words() -> list:
 
 def mask_owner(text: str) -> str:
     """Mask the owner's name in text the app would otherwise print as is."""
-    for word in _OWNER_WORDS:
-        text = re.sub(re.escape(word), "[name]", text, flags=re.I)
-    return text
+    if not _OWNER_WORDS:
+        return text
+    words = {word.casefold() for word in _OWNER_WORDS}
+    pieces = []
+    for word, piece in _name_parts(text):
+        if word and _fold_name(piece) in words:
+            piece = "[name]"
+        pieces.append(piece)
+    return "".join(pieces)
 
 
 def set_private_alias_words(names) -> None:

@@ -133,15 +133,15 @@ def shape_of(value, depth: int = 0):
         return [Fixed("%d item(s)" % len(value)),
                 shape_of(value[0], depth + 1) if value else None]
     if value is None:
-        return "null"
+        return Fixed("null")
     if isinstance(value, bool):
-        return "bool"
+        return Fixed("bool")
     if isinstance(value, (int, float)):
-        return "number"
+        return Fixed("number")
     if isinstance(value, str):
         # Its length is a fact about the answer's shape. Its content is
         # a fact about the account.
-        return "string"
+        return Fixed("string")
     return type(value).__name__
 
 

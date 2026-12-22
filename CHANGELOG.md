@@ -56,11 +56,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
 - Rocket Mortgage Record steps requires a sign-out control and accepts
   document pages with a sign-in address in a query parameter. Diagnose
   leaves response bodies unread.
-- Logs, console output and diagnostics mask the configured account holder's
-  name, including names with combining marks. This covers PG&E and Citi's
-  printed filenames, report paths and Capital One's refusal logs. Diagnose
-  shapes headings and titles, and failure reports keep their field names,
-  status labels and hidden-dialog clues.
+- PaperPull masks the account holder's name in diagnostic and recording
+  announcements, pilot summaries and refusal logs, including accented names
+  written with combining marks. Record and Diagnose keep their report fields,
+  and a document refusal still says what was checked.
 
 ## [0.81.0] - 2026-12-20
 

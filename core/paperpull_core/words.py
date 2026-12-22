@@ -591,7 +591,7 @@ def _private(include_owner=True) -> tuple:
 
 def _owner() -> tuple:
     from .redact import owner_words
-    return tuple(sorted({w.lower() for w in owner_words()}))
+    return tuple(sorted({w.casefold() for w in owner_words()}))
 
 
 def _alias() -> tuple:
@@ -927,7 +927,7 @@ def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
     # Keep a lone letter used as an element tag or step key unless it is
     # a private word. A letter inside a longer string can be an initial.
     stripped = text.strip()
-    if len(stripped) == 1 and stripped.isalpha() and stripped.lower() not in owner:
+    if len(stripped) == 1 and stripped.isalpha() and stripped.casefold() not in owner:
         return stripped if collapse else text
     text = _emails(text)
     text = _MONEY_RE.sub(AMOUNT, text)
@@ -941,11 +941,15 @@ def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
                  + _base64_spans(text, vocab)):
         whole[a:b] = b"\x01" * (b - a)
     # A combining mark can split a name across the shaper's tokens.
-    for word in owner:
-        if not word.isalnum():
-            for match in re.finditer(re.escape(word), text, re.I):
-                a, b = match.span()
-                whole[a:b] = b"\x01" * (b - a)
+    # Compare whole words in NFC and keep the lengths of the original spans.
+    if owner and not text.isascii():
+        from .redact import _fold_name, _name_parts
+        start = 0
+        for word, part in _name_parts(text):
+            end = start + len(part)
+            if word and _fold_name(part) in owner:
+                whole[start:end] = b"\x01" * len(part)
+            start = end
     out = []
     before = ""        # the token before this one, as the page wrote it
     word_kept = False  # whether the last run of letters and digits was kept
@@ -954,7 +958,7 @@ def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
         if tok[0].isspace():
             out.append(" " if collapse else " " * len(tok))
         elif tok[0].isalnum():
-            if tok.lower() in owner or any(whole[m.start():m.end()]):
+            if tok.casefold() in owner or any(whole[m.start():m.end()]):
                 out.append(_whole(tok))
                 word_kept = False
                 before = tok
@@ -1197,11 +1201,13 @@ def _text(text: str, words: frozenset, mode: str) -> str:
     return (shape_label(text, words) if mode == LABEL else shape(text, words))[:_MAX_TEXT]
 
 
-def write_shaped(path, value, words: Iterable = (), *, full_list: bool = False) -> None:
+def write_shaped(path, value, words: Iterable = (), *, full_list: bool = False,
+                 mask_owner_keys: bool = True) -> None:
     """The one way a file a tester may post is written. Whatever the app
     gathered goes through shape_tree on the way to the disk."""
     from .storage import atomic_write_text
-    atomic_write_text(path, json.dumps(shape_tree(value, words, full_list=full_list), indent=2))
+    shaped = shape_tree(value, words, full_list=full_list, mask_owner_keys=mask_owner_keys)
+    atomic_write_text(path, json.dumps(shaped, indent=2))
     _note_what_was_read(path, value)
 
 

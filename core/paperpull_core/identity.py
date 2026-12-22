@@ -364,8 +364,13 @@ class Verdict:
         outcome = self.outcome
         if outcome in (VERIFIED, REFUSED, UNREADABLE, UNCHECKED):
             outcome = Fixed(outcome)
-        return _fixed_fields(outcome=outcome, checked=sorted(self.checked),
-                             matched=sorted(self.matched),
+
+        def field_names(names):
+            return [Fixed(name) if name in ("number", "date", "start", "period", "total", "label")
+                    or re.fullmatch(r"extra\d+", name) else name for name in sorted(names)]
+
+        return _fixed_fields(outcome=outcome, checked=field_names(self.checked),
+                             matched=field_names(self.matched),
                              text_chars=min(int(self.text_chars), 1_000_000))
 
     def say(self) -> str:

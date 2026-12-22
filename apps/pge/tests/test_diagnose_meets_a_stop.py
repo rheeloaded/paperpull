@@ -22,10 +22,15 @@ import pge_docs
 from paperpull_core import pressing
 
 
-def test_diagnose_keeps_the_title_field_when_the_owner_is_named_title(
-        tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("owner, directory", [
+    ("Title Turner", "out"),
+    ("Morgan Page", "out"),
+    ("June Price", "June Price"),
+])
+def test_diagnose_keeps_its_fields_and_masks_the_announced_path(
+        tmp_path, monkeypatch, capsys, owner, directory):
     config = tmp_path / "config.json"
-    config.write_text(json.dumps({"owner": "Title Turner", "output_dir": str(tmp_path / "out")}),
+    config.write_text(json.dumps({"owner": owner, "output_dir": str(tmp_path / directory)}),
                       encoding="utf-8")
     monkeypatch.setattr(pge_docs.App, "_setup_logging", lambda _: None)
     app = pge_docs.App(pge_docs.build_parser().parse_args(["--config", str(config), "--diagnose"]))
@@ -40,10 +45,14 @@ def test_diagnose_keeps_the_title_field_when_the_owner_is_named_title(
 
     app.cmd_diagnose()
 
-    assert "Page title: aaaaa aaaa" in capsys.readouterr().out
-    report = json.loads((app.paths.diagnostics / "diagnose-documents.json").read_text(
-        encoding="utf-8"))
+    said = capsys.readouterr().out
+    assert "Page title: aaaaa aaaa" in said
+    path = app.paths.diagnostics / "diagnose-documents.json"
+    assert path.is_relative_to(tmp_path / directory)
+    assert f"Wrote diagnostic report: {str(path).replace('June Price', '[name] [name]')}" in said
+    report = json.loads(path.read_text(encoding="utf-8"))
     assert report["title"] == "aaaaa aaaa"
+    assert report["documents_page_found"] is True
 
 
 def test_diagnose_that_meets_a_stop_still_writes_its_files(tmp_path, monkeypatch, capsys):

@@ -113,10 +113,10 @@ class Page:
 
 @pytest.fixture
 def make_app(tmp_path, monkeypatch):
-    def build(page, *argv, filename_owner=""):
+    def build(page, *argv, filename_owner="", owner="Test Person"):
         cfg = tmp_path / "config.json"
         cfg.write_text(json.dumps({
-            "owner": filename_owner or "Test Person", "owner_in_filename": bool(filename_owner),
+            "owner": filename_owner or owner, "owner_in_filename": bool(filename_owner),
             "output_dir": str(tmp_path / "out"),
             "profile_dir": str(tmp_path / "profile"), "cdp_url": "",
             "document_types": ["Statement"], "default_start_date": "",
@@ -154,6 +154,26 @@ def test_the_pilot_keeps_the_owner_out_of_filenames(make_app, capsys, dry_run):
         record, = app.progress.data.values()
         assert "June Price" in record["pdf_filename"]
         assert Path(record["pdf_path"]).read_bytes() == PDF
+
+
+@pytest.mark.parametrize("check", ["pilot output", "refusal log"])
+def test_the_card_nickname_is_masked_when_it_names_the_owner(make_app, capsys, caplog, check):
+    page = Page(cards=[dict(CARD, accountNickname="June Price")],
+                regular={CARD["accountId"]: _regular("09/22/2026")},
+                pdf={"status": 500, "ct": "application/json"})
+    app = make_app(page, "--pilot", owner="June Price")
+
+    with caplog.at_level("INFO", logger=site.log.name):
+        app.cmd_pilot()
+
+    assert page.pdf_bodies()
+    if check == "pilot output":
+        said = capsys.readouterr().out
+        assert "Statement  [name] [name]" in said
+    else:
+        said = caplog.text
+        assert "no PDF for [name] [name]" in said
+    assert "June" not in said and "Price" not in said
 
 
 def _by_month(app):
