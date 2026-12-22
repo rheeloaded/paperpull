@@ -656,7 +656,7 @@ def _monthly_docs(statements) -> List[RawDoc]:
 
 
 def collect_download_docs(page, page_forward: bool = True,
-                          monthly: List[RawDoc] | ListAbsent | None = None) -> List[RawDoc]:
+                          monthly: List[RawDoc] | ListRefused | None = None) -> List[RawDoc]:
     """Every monthly statement the site lists. `href` is the download
     address, built back from the month so nothing else rides along.
 
@@ -665,7 +665,7 @@ def collect_download_docs(page, page_forward: bool = True,
     address instead and its own list is read (business_statements). Another
     PayPal page that is not a sign-in page or a security check raises
     SentElsewhere. A sign-in page, a check, or a page off paypal.com raises
-    SessionExpired. Diagnose can pass the monthly list or its absence."""
+    SessionExpired. Diagnose can pass the monthly list or its refusal."""
     if monthly is None and not goto_documents(page, fresh=True):
         if is_business_page(page.url or ""):
             return business_statements(page, landed=page.url or "", page_forward=page_forward)
@@ -681,7 +681,7 @@ def collect_download_docs(page, page_forward: bool = True,
     # a page that drew a notice but whose list still comes is read as it
     # always was. Only a list that did not come is put down to that page.
     try:
-        if isinstance(monthly, ListAbsent):
+        if isinstance(monthly, ListRefused):
             raise monthly
         found = _listed(page) if monthly is None else monthly
     except (SessionExpired, PlaywrightError) as e:
@@ -882,7 +882,7 @@ BUSINESS_FALLBACK = {
 PAGINATION_SELECTOR = ("table tfoot button, table tfoot a, table tfoot [role='button'], "
                        "[aria-label*='pagination' i] button, [aria-label*='pagination' i] a")
 PREVIOUS_PAGE_RE = re.compile(
-    r"^(?:(?:go to )?previous page|previous|<|<<|‹|‹‹|«|←)$", re.I)
+    r"^(?:(?:go to )?previous page|previous|<|‹|←)$", re.I)
 
 # A control that downloads one statement, matched whole. The tester's said
 # Download.
@@ -1601,8 +1601,9 @@ def open_reports(page, wait_ms: Optional[int] = None) -> Reports:
     is never asked for here. A session is proven by that list, so this
     waits for it, and stops waiting at a sign-in page or a security check."""
     view = Reports(page)
-    listening = _ListAnswers(page, opening=True)
     before = getattr(page, "url", "") or ""
+    before_load = _reports_load(page)
+    listening = _ListAnswers(page, opening=True)
     try:
         try:
             page.goto(REPORTS_PAGE, wait_until="domcontentloaded", timeout=60000)
@@ -1614,8 +1615,10 @@ def open_reports(page, wait_ms: Optional[int] = None) -> Reports:
         _wait_for_list(page, listening, REPORTS_WAIT_MS if wait_ms is None else wait_ms)
     finally:
         listening.stop()
-    if view.stayed_at is None:
-        view.load = _reports_load(page)
+    load = _reports_load(page)
+    # A navigation timeout can come after the new page has drawn its list.
+    if view.stayed_at is None or load != before_load:
+        view.load = load
         view.take(listening.by_load.get(view.load, ()))
     return view
 
@@ -1709,6 +1712,19 @@ def more_reports(page, view: Reports) -> bool:
     return view.on_load(page) and view.take(listening.got) > 0 and not view.unread
 
 
+def _wait_for_report_rows(page, view: Reports, before, checked) -> bool:
+    """Wait for the table to replace the rows shown before the press."""
+    waited = 0
+    while view.on_load(page):
+        rows = _drawn_rows(page)
+        if rows and rows != before and (not checked or rows == checked):
+            return True
+        if waited >= REPORTS_WAIT_MS or not _pause(page, 500):
+            break
+        waited += 500
+    return False
+
+
 def show_report_page(page, view: Reports, target: int) -> bool:
     """Return to a page of the checked list using its own pagination.
     Either direction can redraw the checked rows from the page's cache."""
@@ -1724,8 +1740,9 @@ def show_report_page(page, view: Reports, target: int) -> bool:
             listening.got.clear()
             listening.requested = False
             index = view.current + step
+            before = _drawn_rows(page)
             cached_rows = view.checked_rows.get(index)
-            if cached_rows and cached_rows == _drawn_rows(page):
+            if cached_rows == before:
                 cached_rows = None
             if not _press_pagination(page, allowed) or not _wait_for_list(
                     page, listening, REPORTS_WAIT_MS, cached_rows=cached_rows):
@@ -1733,6 +1750,8 @@ def show_report_page(page, view: Reports, target: int) -> bool:
             if not view.on_load(page):
                 return False
             if listening.got:
+                if not _wait_for_report_rows(page, view, before, cached_rows):
+                    return False
                 reread = Reports(page)
                 reread.take(listening.got)
                 if reread.unread or reread.pages != [view.pages[index]]:
@@ -2151,9 +2170,9 @@ def _page_summary(page) -> dict:
     return out
 
 
-def survey(page, dwell_ms: int = 2000, max_follow: int = 0) -> Tuple[dict, List[RawDoc] | ListAbsent | None]:
+def survey(page, dwell_ms: int = 2000, max_follow: int = 0) -> Tuple[dict, List[RawDoc] | ListRefused | None]:
     """The statements page and what the list answers, without downloading
-    anything. Diagnose reuses a readable or absent monthly list. Nothing
+    anything. Diagnose reuses the monthly list or its refusal. Nothing
     is clicked."""
     report = {"page": _page_summary(page), "accounts": [], "api": {}}
     docs = None
@@ -2168,10 +2187,8 @@ def survey(page, dwell_ms: int = 2000, max_follow: int = 0) -> Tuple[dict, List[
             "shape": _shape(answer.get("data") or {})}
         try:
             docs = _monthly_docs(_statements_from_answer(r))
-        except ListAbsent as e:
+        except ListRefused as e:
             docs = e
-        except ListRefused:
-            pass
     except Exception as e:
         report["error"] = str(e)[:200]
     return report, docs

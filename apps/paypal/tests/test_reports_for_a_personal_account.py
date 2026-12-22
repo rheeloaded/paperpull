@@ -855,7 +855,8 @@ def test_a_reload_while_looking_for_a_row_does_not_mark_it_for_review(tmp_path, 
 @pytest.mark.parametrize("row", [READY, PENDING], ids=["same page", "changed page"])
 def test_returning_to_a_checked_page_requires_the_same_list(monkeypatch, row):
     el = _El("Previous page", tag="button", type="button")
-    page = _Footer(el)
+    page = _PagingTable(el)
+    page.rows = ["Jul 1, 2031 - Jul 31, 2031 PDF Processing"]
     view = _view(READY, more=True, page=page)
     view.take([(200, [{"reports": [PENDING], "hasMore": False}])])
     assert view.drawn == [PENDING]
@@ -864,6 +865,7 @@ def test_returning_to_a_checked_page_requires_the_same_list(monkeypatch, row):
     monkeypatch.setattr(site, "looks_signed_out", lambda page: False)
 
     def wait(page, listening, wait_ms, cached_rows=()):
+        page.rows = ["Aug 1, 2031 - Aug 31, 2031 PDF Download"]
         listening.got.append((200, [{"reports": [row], "hasMore": True}]))
         return True
 
@@ -977,6 +979,25 @@ def test_diagnose_uses_one_monthly_list_for_the_survey_documents_and_samples(
     assert page.calls == [site.LIST_API]
 
 
+def test_diagnose_keeps_a_refused_monthly_answer(tmp_path, monkeypatch, reports):
+    class Page(_Page):
+        def evaluate(self, js, url):
+            answer = super().evaluate(js, url)
+            self.answer = _answer(body=MONTHLY)
+            return answer
+
+    app = _app(tmp_path, monkeypatch, None)
+    page = Page(_answer(503))
+    monkeypatch.setattr(app, "page", lambda: page)
+    app.cmd_diagnose()
+    out = json.loads((app.paths.diagnostics / "diagnose-documents.json").read_text("utf-8"))
+
+    assert out["survey"]["api"]["statements"]["status"] == 503
+    assert not out.get("documents_recognized") and not out.get("samples")
+    assert reports.asked == 0
+    assert page.calls == [site.LIST_API]
+
+
 def test_a_file_that_cannot_be_read_back_is_logged_by_its_type_only(monkeypatch, tmp_path, caplog):
     href = "https://www.paypal.com/reports/apis/rux/reports/download/x"
     monkeypatch.setattr(site.blob_capture, "saved_links", lambda page: [href])
@@ -1053,6 +1074,26 @@ class _PagingTable(_Table):
             url=site.BASE + site.REPORTS_LIST_PATH, request=SimpleNamespace(method="POST"),
             status=status, headers={"content-type": "application/json"},
             json=lambda: [{"reports": list(rows), "hasMore": more}]))
+
+
+@pytest.mark.parametrize("start", [site.STATEMENTS_PAGE, site.REPORTS_PAGE],
+                         ids=["different URL", "same URL"])
+def test_a_reports_list_that_renders_before_the_navigation_times_out_is_kept(start):
+    class SlowPage(_PagingTable):
+        def goto(self, url, **kwargs):
+            self.url = url
+            self.load += 1
+            self.rows = ["Aug 1, 2031 - Aug 31, 2031 PDF Download"]
+            self.answer(200, [READY])
+            raise site.PlaywrightError("Timeout waiting for DOMContentLoaded")
+
+    page = SlowPage()
+    page.url = start
+    view = site.open_reports(page, wait_ms=1000)
+
+    assert view.whole and view.drawn == [READY]
+    assert view.seen == 1 and view.on_load(page)
+    assert page.listeners == {}
 
 
 @pytest.mark.parametrize("first_answer", [False, True], ids=["no first answer", "first answer"])
@@ -1132,6 +1173,104 @@ def test_next_can_return_to_the_checked_last_page_from_cache():
     assert site.show_report_page(page, view, 1)
     assert next_button.clicked == 2 and view.drawn == [second]
     assert page.listeners == {}
+
+
+@pytest.mark.parametrize("redraw", [True, False], ids=["late redraw", "no redraw"])
+def test_previous_waits_for_the_checked_table_or_stops_without_changing_the_record(
+        tmp_path, monkeypatch, capsys, redraw):
+    download, previous = _El("Download"), _El("Previous")
+    page = _PagingTable(download)
+    first_rows = ["Aug 1, 2031 - Aug 31, 2031 PDF Download"]
+    page.rows = first_rows
+    view = _view(READY, more=True, page=page)
+
+    def next_page(tab):
+        tab.rows = ["Jul 1, 2031 - Jul 31, 2031 PDF Processing"]
+        tab.els = (previous,)
+        tab.answer(200, [PENDING])
+        return True
+
+    def previous_page():
+        previous.clicked += 1
+        page.answer(200, [READY], more=True)
+
+    def wait(ms):
+        nonlocal waited
+        if previous.clicked:
+            waited += ms
+            if redraw and waited > 500 + site.REPORTS_SETTLE_MS:
+                page.rows, page.els = first_rows, (download,)
+
+    waited = 0
+    previous.click = previous_page
+    page.wait_for_timeout = wait
+    download.click = lambda timeout=None: setattr(download, "clicked", download.clicked + 1)
+    monkeypatch.setattr(site, "next_reports_page", next_page)
+    monkeypatch.setattr(site, "_table_drawn", lambda tab: bool(tab.rows))
+    monkeypatch.setattr(site.blob_capture, "arm", lambda tab: None)
+    app = _app_for_download(tmp_path, monkeypatch)
+    app._reports = view
+    app._dl_dir = tmp_path
+    raw, = site.listing_of(view)
+    app._record_rawdoc(raw, site.REPORTS_PAGE)
+    doc, = app._select()
+    app._record(doc, paypal_docs.State.FAILED, notes="Earlier attempt")
+    paths = app.paths.progress_json, app.paths.discovery_json
+    before = [p.read_bytes() for p in paths]
+    monkeypatch.setattr(app, "_on_its_site", lambda: page)
+    pdf = text_pdf(["PayPal", "Statement period 08/01/2031 to 08/31/2031"])
+
+    def deliver(tab, request, path, **kwargs):
+        request.trigger()
+        return paypal_docs.delivery.place(pdf, path, expect=request.expect)
+
+    monkeypatch.setattr(paypal_docs.delivery, "deliver", deliver)
+    if redraw:
+        app.process([doc])
+        saved, = app.paths.folder_for(doc.category).glob("*.pdf")
+        assert saved.read_bytes() == pdf and download.clicked == 1
+        assert view.current == 0
+    else:
+        with pytest.raises(SystemExit):
+            app.process([doc])
+        assert "could not page" in capsys.readouterr().out
+        assert [p.read_bytes() for p in paths] == before
+        assert not list(app.paths.folder_for(doc.category).glob("*.pdf"))
+        assert download.clicked == 0 and view.current == 1
+    assert previous.clicked == 1
+
+
+@pytest.mark.parametrize("first_icon", ["«", "<<", "‹‹"])
+def test_icon_only_previous_steps_back_one_page_past_the_first_button(first_icon):
+    first, previous = _El(first_icon), _El("‹")
+    page = _PagingTable(first, previous)
+    pages = [READY, PENDING, CSV]
+    rows = [["August"], ["July"], ["June"]]
+    view = _view(READY, more=True, page=page)
+    view.take([(200, [{"reports": [PENDING], "hasMore": True}]),
+               (200, [{"reports": [CSV], "hasMore": False}])])
+    view.checked_rows = dict(enumerate(rows))
+    page.rows = rows[2]
+    current = 2
+
+    def go(index):
+        nonlocal current
+        current = index
+        page.rows = rows[index]
+        page.answer(200, [pages[index]], more=True)
+
+    def first_page():
+        first.clicked += 1
+        go(0)
+
+    def previous_page():
+        previous.clicked += 1
+        go(current - 1)
+
+    first.click, previous.click = first_page, previous_page
+    assert site.show_report_page(page, view, 0)
+    assert first.clicked == 0 and previous.clicked == 2
+    assert view.drawn == [READY] and page.rows == rows[0]
 
 
 def test_an_undrawn_table_on_a_next_only_reload_stops_and_keeps_the_record(
