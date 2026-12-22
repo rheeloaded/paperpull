@@ -227,7 +227,7 @@ def recording_refusal(page) -> Optional[str]:
 # name of a second step, which a settings menu on any page may show.
 _VERIFICATION_WORDS = re.compile(
     r"\b(security|verification|one[- ]?time|access|authentication|confirmation|"
-    r"sms|text|email)\s+(pass)?code\b|\benter\s+(the|your|a)\s+([\w-]+\s+)?code\b|"
+    r"sms|text|email)\s+(pass)?code\b|\benter\s+((the|your|a)\s+)?([\w-]+\s+)?code\b|"
     r"\b(texted|sent|emailed|called)\s+(you\s+)?a\s+code\b|"
     r"\bcode\s+(we|was)\s+(just\s+)?sent\b|\bpasscode\b|"
     r"\b(receive|get|send|deliver|text|call)\s+(you\s+|me\s+)?(your|the|a)\s+([\w-]+\s+)?code\b|"
@@ -236,6 +236,7 @@ _VERIFICATION_WORDS = re.compile(
 _CODE_FIELDS = ", ".join("input[%s]:visible" % a for a in (
     "autocomplete~='one-time-code' i", "name*='otp' i", "id*='otp' i",
     "name*='passcode' i", "id*='passcode' i", "name*='verification' i",
+    "name='code' i", "id='code' i",
     "id*='verification' i"))
 # Words in the address of another site's frame that mark it as a check of
 # who is there: a CAPTCHA, a bot check or a sign-in. Its text is never read.
@@ -266,7 +267,7 @@ def _verification_in_view(page) -> bool:
         # The page's own address is judged before this, with its own message.
         top = frame is page or frame is getattr(page, "main_frame", None)
         if (not top and url and not url.startswith(("about:", "data:"))
-                and is_safe_url(url) and looks_signed_out(url)):
+                and is_safe_url(url) and looks_signed_out(owner)):
             return True
         if url and not url.startswith(("about:", "data:")) and not is_safe_url(url):
             if _CHECK_FRAME_WORDS.search(url):

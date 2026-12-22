@@ -666,3 +666,20 @@ def test_record_never_reads_a_blank_frame_inside_another_sites_frame():
     page = _framed(child)
     assert site.recording_refusal(page) is None
     assert child.asked == []
+
+
+def test_record_starts_beside_an_ordinary_frame_of_rockets_own():
+    page = _framed(Page("https://www.rocket.com/help/panel", text="Questions about your loan"))
+    assert site.recording_refusal(page) is None
+
+
+@pytest.mark.parametrize("text", ["Two-step verification Enter code", "Enter 6-digit code"])
+def test_record_never_starts_at_a_bare_enter_code_prompt(text):
+    page = Page("https://www.rocket.com/a", sign_out=True, text=text)
+    assert site.recording_refusal(page) is not None
+
+
+def test_record_never_starts_beside_a_password_field_in_a_frame_of_rockets_own():
+    frame = Page("https://www.rocket.com/help/panel", text="Questions")
+    frame.password = 1
+    assert site.recording_refusal(_framed(frame)) is not None
