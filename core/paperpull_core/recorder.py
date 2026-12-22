@@ -743,6 +743,7 @@ _CAPTURE_JS = r"""
       if (boxes.length >= 4) return boxes.length <= 8;
     }
     const own = fieldWords(el);
+    if (/^[tm]pin$/i.test(el.name)) return true;
     if (PIN.test(own) || OTP.test(own) || secretField(own) || says(CODE, own)) return true;
     // One called a code in any words, unless it is a code of another kind.
     if (/(^|[^a-z])codes?([^a-z]|$)/i.test(own) &&
@@ -778,40 +779,91 @@ _CAPTURE_JS = r"""
   const PROMPT_SKIP = LABEL_SKIP + ', a, [role~="button" i], script, style';
   const NUMBERED_LETTERS = /\b(?:provide|tap) (?:the )?letters? \d+\b/i;
   const KEYS = 'button, [role~="button" i], input[type="button" i]';
-  // A bare credential heading can name a keypad. Check the length of a key
-  // without asking for its text or an input button's value.
+  // Ask the DOM whether the key shows a letter or digit. Only a boolean
+  // comes back, never the character or an input button's value.
   const singleKey = (el) => {
-    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-    const node = walk.nextNode();
-    return node && node.length === 1 && !walk.nextNode();
+    if (el.querySelector(FIELDS)) return false;
+    return document.evaluate('string-length(normalize-space(.)) = 1 and ' +
+      'contains("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", normalize-space(.))',
+      el, null, XPathResult.BOOLEAN_TYPE, null).booleanValue;
   };
+  const PAGE_LABEL = /^(?:(?:next|prev(?:ious)?)(?: page)?$|pages?\b)/i;
+  const PAGE_NAV = 'nav, [role~="navigation" i], .pagination, [aria-label*="pagination" i], ' +
+    '[aria-label^="page " i], [aria-label="pages" i]';
+  const pageLabel = (el) => {
+    if (!el || !shown(el)) return false;
+    if (PAGE_LABEL.test(el.getAttribute("aria-label") || "")) return true;
+    return PAGE_LABEL.test(textOutside(el, el.matches(KEYS + ", a") ? FIELDS : PROMPT_SKIP,
+                                      40, true).trim());
+  };
+  const keypad = (beside) => {
+    const isKey = el => el.matches(KEYS);
+    const keys = [];
+    let after = beside;
+    if (isKey(beside)) {
+      while (after && isKey(after)) {
+        keys.push(after);
+        after = after.nextElementSibling;
+      }
+    } else {
+      // A separate pad can lay the buttons out in rows.
+      for (const row of beside.children) {
+        if (isKey(row)) keys.push(row);
+        else {
+          if (!row.childElementCount || !Array.from(row.children).every(isKey)) return false;
+          keys.push(...row.children);
+        }
+      }
+      after = beside.nextElementSibling;
+    }
+    const visible = keys.filter(k => !k.closest(FIELDS) && shown(k));
+    const pageText = n => n && n.nodeType === 3 && PAGE_LABEL.test(n.data.trim());
+    if (visible.length < 4 || visible.some(k => k.closest(PAGE_NAV) ||
+        PAGE_LABEL.test(k.getAttribute("aria-label") || "") ||
+        pageText(k.previousSibling) || pageText(k.nextSibling))) return false;
+    const others = visible.filter(k => !singleKey(k));
+    const singles = visible.length - others.length;
+    return singles >= 4 && singles > others.length &&
+      !others.concat(beside.previousElementSibling, after).some(pageLabel);
+  };
+  const inlinePrompt = (node) => node.nodeType !== 1 ||
+    (node.matches("b, em, i, span, strong") && !node.matches(PROMPT_SKIP) &&
+     !node.querySelector(KEYS + ", select"));
   const keypadPrompt = (el) => {
     if (!el.firstChild || el.closest(PROMPT_SKIP)) return false;
-    const clue = Array.from(el.childNodes).some(n => n.nodeType === 3 &&
+    const clue = Array.from(el.childNodes).find(n => n.nodeType === 3 &&
       (CREDENTIAL.test(n.data) || ENTRY.test(n.data) || CHOICE.test(n.data)));
     if (!clue || !shown(el)) return false;
-    const text = textOutside(el, PROMPT_SKIP, 200, true).replace(/\s+/g, " ");
+    // Collect just the text and emphasis beside the control.
+    let first = clue;
+    while (first.parentElement && inlinePrompt(first.parentElement)) first = first.parentElement;
+    while (first.previousSibling && inlinePrompt(first.previousSibling)) first = first.previousSibling;
+    let text = "", beside = first;
+    while (beside && inlinePrompt(beside) && text.length <= 200) {
+      if (beside.nodeType === 3) text += beside.data;
+      if (beside.nodeType === 1) text += textOutside(beside, PROMPT_SKIP, 200, true);
+      beside = beside.nextSibling;
+    }
+    if (text.length > 200) return false;
+    beside = beside || first.parentElement?.nextElementSibling;
+    if (!beside) return false;
+    text = text.replace(/\s+/g, " ");
     const named = CREDENTIAL.test(text);
     const parts = (named && PART.test(text)) || NUMBERED_LETTERS.test(text);
     if (!named && !parts) return false;
     const entry = named && (ENTRY.test(text) || DIRECT_CHOICE.test(text));
     if (!parts && !entry && CHOICE.test(text)) return false;
-    const parent = el.parentElement || el;
-    const group = parent.parentElement || parent;
-    const walk = document.createTreeWalker(group, NodeFilter.SHOW_ELEMENT);
-    let keys = 0;
-    while (walk.nextNode()) {
-      const control = walk.currentNode;
-      if (!control.matches(KEYS + ", select") || !shown(control)) continue;
-      if (control.localName === "select") {
-        if (parts || PART.test(fieldWords(control))) return true;
-      } else {
-        if (parts || entry) return true;
-        if (singleKey(control)) keys++;
-        if (keys >= 2) return true;
-      }
+    let control = beside;
+    if (!control.matches("label, select") && control.childElementCount === 1)
+      control = control.firstElementChild;
+    if (control.localName === "label") {
+      const select = control.control;
+      if (!select || !(control.contains(select) || control.nextElementSibling === select)) return false;
+      control = select;
     }
-    return false;
+    if (control && control.localName === "select" && shown(control))
+      return PART.test(fieldWords(control)) || (parts && (ENTRY.test(text) || CHOICE.test(text)));
+    return keypad(beside);
   };
   // Whether this is a frame the page keeps and does not show. One on another
   // host cannot see its own style, so there only its size tells.

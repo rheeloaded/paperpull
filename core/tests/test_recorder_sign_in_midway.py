@@ -359,6 +359,52 @@ def test_an_ordinary_page_keeps_its_click_and_request(context, bodies_read, mark
     assert "post_keys" in report["requests"][0] and len(bodies_read) == 1
 
 
+PAGE_BUTTONS = "<button>1</button><button>2</button><button>3</button>"
+FOUR_BUTTONS = PAGE_BUTTONS + "<button>4</button>"
+
+
+@pytest.mark.parametrize("markup", [
+    "<footer>We will never ask you to enter your password or PIN by email.</footer>",
+    "<p>Never enter your password on a site you don't trust.</p>",
+    "<aside>You can type your password with the on-screen keyboard<button>Dismiss</button></aside>",
+    "<p>Enter your PIN at any ATM to activate your card.</p>",
+    "<p>Your PIN must be 4 digits.<button>Learn more</button></p>",
+    "<p>Forgot your password? Provide your email...<button>Help</button></p>",
+    "<h2>Password</h2><p>Last changed 2024.</p>" + PAGE_BUTTONS,
+    "<h2>Manage card PIN</h2><p>You can change your PIN at any time.</p>" + PAGE_BUTTONS,
+    "<p>Enter your PIN at any ATM.</p>" + PAGE_BUTTONS,
+    "<h2>Password</h2><div>" + FOUR_BUTTONS + "<button>Next</button></div>",
+    "<h2>Password</h2><div>" + FOUR_BUTTONS + "</div><button>Next</button>",
+    "<h2>Password</h2><div><button>Previous</button>" + FOUR_BUTTONS + "</div>",
+    "<h2>Password</h2><div>Page 1 of 4 " + FOUR_BUTTONS + "</div>",
+    "<h2>Password</h2><nav>" + FOUR_BUTTONS + "</nav>",
+    "<h2>Password</h2><div aria-label=Pagination>" + FOUR_BUTTONS + "</div>",
+    "<aside><p>Enter your PIN</p></aside><div>" + FOUR_BUTTONS + "</div>",
+    "<p>Enter characters from your password</p><label for=account>Account</label><h2>Statements</h2>",
+    "<h2>Password</h2><div><button>?</button><button>+</button><button>-</button><button>1</button></div>",
+], ids=["email-footer", "safety-advice", "keyboard-tip", "atm-instruction", "pin-length",
+        "password-help", "password-history", "manage-pin", "atm-and-pages", "next",
+        "next-beside-group", "previous", "page-label", "nav", "pagination", "separate-buttons",
+        "separate-select", "symbol-buttons"])
+def test_password_advice_and_page_numbers_keep_document_steps_readable(context, bodies_read, markup):
+    page, rec = _start(context)
+    page.evaluate("""markup => {
+      document.body.innerHTML = markup + '<main><label>Account <select id=account><option>All</option>' +
+        '<option>Other</option></select></label><button id=go>Download</button>' +
+        '<button id=next>Next</button></main>';
+      document.getElementById('go').onclick = () => send('/api/documents');
+    }""", markup)
+    page.select_option("select", index=1)
+    _press(page, page)
+    page.click("#next")
+    report = rec.stop()
+    assert "sign_in_seen" not in report["dropped"]
+    selected, download, later = report["steps"]
+    assert selected["label"] == "Account" and selected["option"] == "Other"
+    assert download["label"] == "Download" and later["label"] == "Next"
+    assert report["requests"][0]["post_keys"] == ["year"] and len(bodies_read) == 1
+
+
 @pytest.mark.parametrize("label", ["Security", "Security type", "Character set",
                                    "Letter 2 of 5", "Characters 1-20", "Letters 2 to 5",
                                    "Choose your PIN delivery method",
@@ -833,17 +879,22 @@ def test_a_sign_in_keypad_click_keeps_no_name(context, navigate):
                      "Enter your PIN and press OK", "Tap your passcode digits",
                      "Enter your PIN for card ending 1234", "Enter your 6-digit passcode")],
     '<h2>Card PIN</h2><button>Help</button><button>3</button>',
-    '<h2>Choose characters from your memorable word</h2>',
-    '<h2>Tap the letters of your memorable word</h2>',
+    '<h2>Choose characters from your memorable word</h2><div id=pad></div>',
+    '<h2>Tap the letters of your memorable word</h2><div><div><button>A</button>'
+    '<button>B</button></div><div id=pad></div></div>',
     '<h2>Please provide letters 2 and 5</h2>',
 ])
 def test_a_keypad_needs_no_visible_input_to_hide_its_keys(context, bodies_read, markup):
     page, rec = _start(context)
     page.evaluate("""markup => {
-      document.body.innerHTML = markup + '<button id=key>7</button>';
+      document.body.innerHTML = markup;
+      const pad = document.getElementById('pad') || document.body;
+      pad.insertAdjacentHTML('beforeend', '<button>1</button><button> 2 </button>' +
+        '<button>4</button><button id=key>7</button>');
       const key = document.getElementById('key');
       window.reads = 0;
       Object.defineProperty(key, 'innerText', {get() { window.reads++; return '7'; }});
+      Object.defineProperty(key.firstChild, 'data', {get() { window.reads++; return '7'; }});
     }""", markup)
     with page.expect_response("**/api/documents"):
         page.evaluate("send('/api/documents')")
@@ -1000,6 +1051,8 @@ def test_a_secret_field_protects_a_post_to_a_generic_address(context, bodies_rea
     ('<label>Card PIN <input></label>', 'cardPin'),
     ('<label>Your PIN <input name=userPin></label>', 'customerPin'),
     ('<label>Transaction PIN <input type=tel name=tpin></label>', 'tpin'),
+    ('<input name=tpin>', 'tpin'),
+    ('<input name=mpin>', 'mpin'),
     ('<input name=otp placeholder=OTP>', 'otp'),
     ('<label>OTP <input name=otp></label>', 'otp'),
     ('<input name=otpcode>', 'otp'),
