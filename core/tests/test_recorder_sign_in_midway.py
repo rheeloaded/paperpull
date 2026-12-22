@@ -319,6 +319,15 @@ def test_a_field_nobody_entered_is_seen_before_it_goes(context, bodies_read, pat
     assert bodies_read == []
 
 
+def test_a_pin_code_field_keeps_the_sign_in_unread(context, bodies_read):
+    page, rec = _start(context)
+    page.evaluate("""() => document.body.insertAdjacentHTML('beforeend',
+      '<input name="pin_code" aria-label="PIN code">')""")
+    _press(page, page, "#list")
+    _unread(rec.stop())
+    assert bodies_read == []
+
+
 def test_what_a_sign_in_tab_hands_to_its_opener_is_not_read(context, bodies_read):
     page, rec = _start(context)
     with page.expect_popup() as opened:
@@ -350,7 +359,7 @@ def test_a_page_about_one_time_payments_is_no_sign_in(context, bodies_read):
 
 
 @pytest.mark.parametrize("markup", [
-    '<label>Enter your Pin code <input></label>',
+    '<label>Enter your postal PIN code <input></label>',
     '<input name=pincode>',
     '<label>Secret <input name=secret></label>',
     '<label>Pinned notes <input></label>',
@@ -708,7 +717,9 @@ def test_nothing_looks_for_a_field_once_the_recording_is_over(context):
     assert page.evaluate("window.walks") == 0
 
 
-def test_a_later_recording_of_the_same_document_hears_it_again(tmp_path_factory, bodies_read):
+@pytest.mark.parametrize("first_saw_sign_in", [False, True], ids=["ordinary", "after-sign-in"])
+def test_a_later_recording_of_the_same_document_hears_it_again(
+        tmp_path_factory, first_saw_sign_in):
     """As it is done, each one attached to the same open browser anew."""
     from paperpull_core import browser as browser_launcher, testkit
     pw = pytest.importorskip("playwright.sync_api")
@@ -728,12 +739,17 @@ def test_a_later_recording_of_the_same_document_hears_it_again(tmp_path_factory,
                 rec.start()
                 page.click("#list")
                 page.wait_for_timeout(300)
+                if not turn and first_saw_sign_in:
+                    page.goto(HOST + "/welcome")
+                    page.wait_for_timeout(200)
+                    page.goto(HOST + "/docs")
                 if turn:
                     page.evaluate("document.body.insertAdjacentHTML('beforeend', '%s')" % FORM)
                     page.wait_for_timeout(200)
                 report = rec.stop()
                 assert [s["action"] for s in report["steps"]] == ["click"], turn
-                assert bool(report["dropped"].get("sign_in_seen")) is bool(turn)
+                assert report["steps"][0]["label"] == "Show"
+                assert bool(report["dropped"].get("sign_in_seen")) is (bool(turn) or first_saw_sign_in)
                 browser.close()
     except testkit.NoDebugPort:
         pytest.skip("the browser opened no debugging port")
@@ -1908,12 +1924,12 @@ def test_a_multipart_password_with_an_unusual_header_is_not_read(context, decode
     assert CANARY.lower() not in json.dumps(report).lower() and decoded == []
 
 
-def test_a_tab_opened_by_a_tab_nobody_recorded_is_not_recorded(context):
+def test_an_off_site_tab_opened_by_a_tab_nobody_recorded_is_not_recorded(context):
     other = context.new_page()
     other.goto(HOST + "/docs")
     page, rec = _start(context)
     with context.expect_page() as opened:
-        other.evaluate("window.open('/docs')")
+        other.evaluate("window.open('https://elsewhere.test/docs')")
     popup = opened.value
     popup.wait_for_load_state()
     popup.click("#list")

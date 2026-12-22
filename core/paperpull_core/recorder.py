@@ -417,10 +417,10 @@ _SHAPE_MAX_STEPS = 80
 # It names the control it fired on and posts that back. It reads no page
 # text beyond the control's own label, and never reads an input value.
 _CAPTURE_JS = r"""
-(bindingName) => {
+(bindingName, fresh) => {
   if (window.__ppRecorderInstalled) {
     // The same document in a later recording, which looks for itself.
-    if (window.__ppRecorderAgain) window.__ppRecorderAgain();
+    if (window.__ppRecorderAgain) window.__ppRecorderAgain(fresh);
     return "already";
   }
   window.__ppRecorderInstalled = true;
@@ -993,6 +993,10 @@ _CAPTURE_JS = r"""
     const own = fieldWords(el);
     if (/^[tm]pin$/i.test(el.name)) return true;
     if (PIN.test(own) || OTP.test(own) || secretField(own) || says(CODE, own)) return true;
+    // A field named for a PIN can ask for one even when it says "code".
+    const pinCode = /(^|[^a-z])pin[ _-]+codes?(?![a-z])/gi;
+    const withoutPin = own.replace(pinCode, "$1");
+    if (withoutPin !== own && !OTHER.test(withoutPin.toLowerCase())) return true;
     // One called a code in any words, unless it is a code of another kind.
     if (/(^|[^a-z])codes?([^a-z]|$)/i.test(own)) {
       // What else is beside it is read only when it may name another kind.
@@ -1378,9 +1382,10 @@ _CAPTURE_JS = r"""
   try {
     watch = new MutationObserver(changed);
   } catch (e) {}
-  const begin = () => {
+  const begin = (fresh) => {
     post = window[bindingName];
     window.__ppRecorderOver = false;
+    if (fresh) window.__ppRecorderSignedInBefore = false;
     told = !!window.__ppRecorderSignedInBefore;
     notice(document);
     look();
@@ -1389,7 +1394,7 @@ _CAPTURE_JS = r"""
   window.__ppRecorderLook = look;
   // The recording saw a sign-in in another document. This one keeps no name.
   window.__ppRecorderSignedIn = () => { window.__ppRecorderSignedInBefore = told = true; };
-  begin();
+  begin(fresh);
 
   document.addEventListener("submit", (ev) => {
     // On a pad of one form for each key, which form went is the key.
@@ -1424,6 +1429,7 @@ def _fill_capture_js(js: str) -> str:
 
 
 _CAPTURE_JS = _fill_capture_js(_CAPTURE_JS)
+_FRESH_CAPTURE_JS = "bindingName => (%s)(bindingName, true)" % _CAPTURE_JS.strip()
 
 # Once a sign-in showed, every document is told as it starts, so a later one
 # never sends a control's name, an option or a key to be blanked here (#399).
@@ -1604,9 +1610,9 @@ class Recorder:
         self.dropped = {"repeat": 0, "unresolved": 0, "off_host_request": 0,
                         "malformed": 0}
         self._binding = "__ppRecorderPost"
-        # Every tab being recorded, the one this started on and any the
-        # provider opened from it.
+        # Every tab being recorded, and new tabs waiting for an address.
         self._watched: list = []
+        self._unaddressed: set = set()
         # Each request sent and not answered yet, with whether the page that
         # sent it was at a sign-in. None until that is known.
         self._sent: dict = {}
@@ -1614,8 +1620,8 @@ class Recorder:
         # began. From then on no request and no answer is read, in any tab,
         # since what a sign-in gives may be handed from one to another.
         self._sign_in_seen = False
-        # The tabs whose documents to come are told of it as they start.
-        self._told_pages: list = []
+        # The init scripts that tell later documents about this sign-in.
+        self._told_pages: dict = {}
         self._began_at = None
         self._signed_in_paths = tuple(signed_in_paths)
         self._sign_in_hosts = frozenset(sign_in_hosts)
@@ -1669,7 +1675,7 @@ class Recorder:
             self._began_at = _without_query(self.page.url)     # it said signed in
         self.page.expose_binding(self._binding, self._on_event)
         self._arm()
-        self._install()
+        self._install_in(self.page, fresh=True)
         self.page.on("framenavigated", self._on_navigated)
         self.page.on("request", self._on_request)
         self.page.on("response", self._on_response)
@@ -1724,11 +1730,11 @@ class Recorder:
         except Exception:
             return [page]
 
-    def _install_in(self, page) -> None:
+    def _install_in(self, page, *, fresh: bool = False) -> None:
         """In each frame the page already holds, since a sign-in may open in
         one, and an init script reaches only the documents to come."""
         for frame in self._frames_of(page):
-            self._run_in(frame, _CAPTURE_JS)
+            self._run_in(frame, _FRESH_CAPTURE_JS if fresh else _CAPTURE_JS)
             # Once a sign-in showed, a document that came after it is told,
             # here as it is noticed and from then on as each one starts, so
             # none sends a name, an option or a key to be blanked (#399).
@@ -1736,9 +1742,9 @@ class Recorder:
             if self._sign_in_seen:
                 self._run_in(frame, _SIGNED_IN_JS)
         if self._sign_in_seen and page not in self._told_pages:
-            self._told_pages.append(page)
+            self._told_pages[page] = None
             try:
-                page.add_init_script("(%s)();" % _SIGNED_IN_JS)
+                self._told_pages[page] = page.add_init_script("(%s)();" % _SIGNED_IN_JS)
             except Exception:
                 pass
 
@@ -1748,6 +1754,8 @@ class Recorder:
         # Each call below waits on the browser, and what happens meanwhile is
         # handed out, so nothing new is taken up from here on.
         self._stopping = True
+        for page in self._unaddressed.copy():
+            self._leave_unaddressed(page)
         for watched in list(self._watched):
             for event, handler in (("framenavigated", self._on_navigated),
                                    ("request", self._on_request),
@@ -1770,6 +1778,13 @@ class Recorder:
         if self.page not in self._watched:
             self._end_in(self.page)
         self._stopped = True
+        for script in self._told_pages.values():
+            if script is not None:
+                try:
+                    script.dispose()
+                except Exception:
+                    pass
+        self._told_pages.clear()
         self._sent.clear()
         return self.report()
 
@@ -1779,7 +1794,8 @@ class Recorder:
         # taken any more.
         try:
             page.evaluate("() => { window.__ppRecorderPost = () => {};"
-                          " window.__ppRecorderOver = true; }")
+                          " window.__ppRecorderOver = true;"
+                          " window.__ppRecorderSignedInBefore = false; }")
         except Exception:
             pass
 
@@ -2048,18 +2064,51 @@ class Recorder:
     def _on_new_tab(self, page) -> None:
         if page in self._watched or self._stopping:
             return
-        on_host = False
         try:
-            on_host = self._is_safe_url(page.url or "")
-        except Exception:
-            pass
-        # Only a tab a recorded one opened. Another tab on the provider's site,
-        # or one it opened, is the person's own and not part of this trip.
-        try:
-            if page.opener() not in self._watched:
-                return
+            url = page.url or ""
+            opened = page.opener() in self._watched
         except Exception:
             return
+        no_address = self._no_address_yet(url)
+        on_host = False
+        try:
+            on_host = not no_address and self._is_safe_url(url)
+        except Exception:
+            pass
+        if opened or on_host:
+            self._watch_new_tab(page, on_host)
+        elif no_address and page not in self._unaddressed:
+            self._unaddressed.add(page)
+            try:
+                page.on("framenavigated", self._on_first_address)
+            except Exception:
+                self._unaddressed.discard(page)
+
+    @staticmethod
+    def _no_address_yet(url: str) -> bool:
+        return url in ("", "about:blank", "chrome://newtab/", "chrome://new-tab-page/",
+                       "edge://newtab/")
+
+    def _leave_unaddressed(self, page) -> None:
+        self._unaddressed.discard(page)
+        try:
+            page.remove_listener("framenavigated", self._on_first_address)
+        except Exception:
+            pass
+
+    def _on_first_address(self, frame) -> None:
+        try:
+            page, url = frame.page, frame.url or ""
+            if page not in self._unaddressed or frame != page.main_frame or self._no_address_yet(url):
+                return
+            self._leave_unaddressed(page)
+            if not self._stopping and self._is_safe_url(url):
+                self._watch_new_tab(page, on_host=True)
+                self._opened_tab_navigated(frame)
+        except Exception:
+            pass
+
+    def _watch_new_tab(self, page, on_host: bool) -> None:
         step = self._current()
         if step is not None:
             step["effect"]["new_tab"] = True
@@ -2067,8 +2116,7 @@ class Recorder:
         self._watch(page)
 
     def _watch(self, page) -> None:
-        """Record what happens in a tab the provider opened, as well as in
-        the one it was opened from.
+        """Record what happens in another tab in the same trip.
 
         A recording used to note that a tab had opened and then hear
         nothing more, because every listener and the binding the capture
@@ -2121,7 +2169,7 @@ class Recorder:
                 "(%s)(%s);" % (_CAPTURE_JS.strip(), _json.dumps(self._binding)))
         except Exception:
             pass
-        self._install_in(page)
+        self._install_in(page, fresh=True)
 
     def _on_download(self, download) -> None:
         """That a step set off a download, and the shape of the file's name.

@@ -61,6 +61,7 @@ class FakePage:
         self.evaluated = []
         self.init_scripts = []
         self.main_frame = FakeFrame(url)
+        self.main_frame.page = self
         self.context = self
         self.removed = []
         self.opened_by = None
@@ -641,6 +642,32 @@ def test_an_unrelated_tab_gets_no_capture_script():
         page.emit("page", tab)
         assert not (tab.init_scripts or tab.evaluated or tab.bindings or tab.handlers)
     assert r.steps[0]["effect"]["new_tab"] is False
+
+
+def test_the_first_address_decides_whether_an_unrelated_tab_is_recorded():
+    r, page = rec()
+
+    def navigate(tab, url):
+        tab.url = tab.main_frame.url = url
+        tab.emit("framenavigated", tab.main_frame)
+
+    provider = FakePage(url="about:blank")
+    elsewhere = FakePage(url="chrome://newtab/")
+    for tab in (provider, elsewhere):
+        page.emit("page", tab)
+        assert not (tab.init_scripts or tab.evaluated or tab.bindings)
+
+    navigate(elsewhere, "https://elsewhere.test/")
+    navigate(elsewhere, "https://bank.example/documents")
+    assert not (elsewhere.init_scripts or elsewhere.evaluated or elsewhere.bindings)
+
+    navigate(provider, "https://bank.example/documents")
+    provider.fire({"action": "click", "label": "Download", "at": 1})
+    direct = FakePage(url="https://bank.example/documents")
+    direct.opened_by = FakePage()
+    page.emit("page", direct)
+    direct.fire({"action": "click", "label": "Statements", "at": 1000})
+    assert [step["label"] for step in r.stop()["steps"]] == ["Download", "Statements"]
 
 
 def test_a_tab_the_provider_opened_says_where_it_landed_as_a_shape():

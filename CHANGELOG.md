@@ -33,11 +33,13 @@ All notable changes to PaperPull are recorded here. Versioning follows
   line that repeats a search is not read. Icon buttons named in words, buttons
   such as Download or a Next that sends a page number, links such as "3
   Documents", Chase dashboards, statement filters and page navigation stay
-  readable. A tab that a recorded tab did not open is not recorded. Record
-  still reads a JSON answer whole before keeping only its shape, keeps other
-  address values that are on PaperPull's word list, and cannot recognize every
-  way a page can draw a keypad or echo a search, so read the file before you
-  share it (#399).
+  readable. Tabs that first land off the provider's site need a recorded
+  opener. Record still reads a JSON answer whole before keeping only its
+  shape, keeps other address values that are on PaperPull's word list, and
+  cannot recognize every way a page can draw a keypad or echo a search, so
+  read the file before you share it (#399).
+- Record steps follows provider tabs you open yourself, starts fresh after
+  you stop, and protects fields labeled PIN code (#399).
 - **PayPal no longer skips the later of two reports with the same dates
   (#384).** A report made before its period ended can hold less than one made
   after, and both carry the same dates. When two ready reports share their
