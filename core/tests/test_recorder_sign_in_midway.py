@@ -329,15 +329,22 @@ def test_a_page_about_one_time_payments_is_no_sign_in(context, bodies_read):
 
 @pytest.mark.parametrize("markup", [
     '<label>Enter your Pin code <input></label>',
+    '<input name=pincode>',
     '<label>Secret <input name=secret></label>',
-    '<p>Select the accounts you want to pin</p>',
+    '<label>Pinned notes <input></label>',
+    '<p>Select the accounts you want to pin</p><button>1</button><button>2</button>',
     '<p>Choose Change PIN to update your card PIN</p>',
-    '<p>Choose your PIN delivery method</p><button>Continue</button>',
+    '<p>Choose your PIN delivery method</p><button>?</button><button>Continue</button>',
     '<p>Select your PIN reminder preference below.</p><button>Continue</button>',
     '<aside><div><p>Enter your PIN</p></div></aside>',
     '<input type=hidden name=otp_enabled>',
     '<input type=hidden name=pin_required>',
+    '<input type=hidden name=has_password>',
+    '<input type=hidden name=show_password>',
+    '<input type=hidden name=current_password>',
     '<label>Answer to question 3 <input></label>',
+    '<h2>Statements</h2><label>Account <select><option>All</option></select></label>'
+    '<label>Year <select><option>All</option></select></label><input placeholder=Search>',
     '<p>What is your first name?</p>'
     '<label>Your answer to question 3 <input></label>',
 ])
@@ -353,7 +360,9 @@ def test_an_ordinary_page_keeps_its_click_and_request(context, bodies_read, mark
 
 
 @pytest.mark.parametrize("label", ["Security", "Security type", "Character set",
-                                   "Letter 2 of 5", "Characters 1-20", "Letters 2 to 5"])
+                                   "Letter 2 of 5", "Characters 1-20", "Letters 2 to 5",
+                                   "Choose your PIN delivery method",
+                                   "Select your PIN reminder preference below."])
 def test_an_ordinary_select_keeps_its_option_and_request(context, bodies_read, label):
     page, rec = _start(context)
     page.evaluate("""label => document.body.insertAdjacentHTML('beforeend', '<label>' + label +
@@ -808,6 +817,7 @@ def test_a_sign_in_keypad_click_keeps_no_name(context, navigate):
 
 @pytest.mark.parametrize("markup", [
     '<input type=hidden name=pin>',
+    '<input type=hidden name=pinBlock>',
     '<input type=hidden id=loginPasscode>',
     '<input type=hidden name=memorable>',
     '<input type=hidden id=secret>',
@@ -818,11 +828,16 @@ def test_a_sign_in_keypad_click_keeps_no_name(context, navigate):
     '<input type=hidden name=encrypted_pass_phrase>',
     'Select your passcode',
     '<p>Enter your <strong>PIN</strong></p>',
+    *["<h2>%s</h2><button>3</button>" % prompt
+      for prompt in ("Enter your PIN number", "Enter your passcode with the keypad",
+                     "Enter your PIN and press OK", "Tap your passcode digits",
+                     "Enter your PIN for card ending 1234", "Enter your 6-digit passcode")],
+    '<h2>Card PIN</h2><button>Help</button><button>3</button>',
     '<h2>Choose characters from your memorable word</h2>',
     '<h2>Tap the letters of your memorable word</h2>',
     '<h2>Please provide letters 2 and 5</h2>',
 ])
-def test_a_keypad_needs_no_visible_input_to_hide_its_keys(context, markup):
+def test_a_keypad_needs_no_visible_input_to_hide_its_keys(context, bodies_read, markup):
     page, rec = _start(context)
     page.evaluate("""markup => {
       document.body.innerHTML = markup + '<button id=key>7</button>';
@@ -830,32 +845,48 @@ def test_a_keypad_needs_no_visible_input_to_hide_its_keys(context, markup):
       window.reads = 0;
       Object.defineProperty(key, 'innerText', {get() { window.reads++; return '7'; }});
     }""", markup)
+    with page.expect_response("**/api/documents"):
+        page.evaluate("send('/api/documents')")
     page.click("#key")
     report = rec.stop()
-    (step,) = report["steps"]
+    _unread(report)
+    assert bodies_read == []
     assert report["dropped"]["sign_in_seen"] == 1
+    (step,) = report["steps"]
     assert step["action"] == "click" and step["label"] == ""
     assert step["locator"] == {"how": "unresolved"}
     assert page.evaluate("window.reads") == 0
 
 
-@pytest.mark.parametrize("label", ["Character 2", "Memorable word", "Secret character",
-                                   "PIN", "Passcode", "Security question", "2nd letter", "Letter 2"])
-def test_a_secret_select_never_reads_its_option(context, label):
+@pytest.mark.parametrize("markup", [
+    *["<label>%s <select></select></label>" % label
+      for label in ("Character 2", "Memorable word", "Secret character", "PIN", "Passcode",
+                    "Security question", "2nd letter", "Letter 2", "PIN digit 1",
+                    "Character 2 of your memorable word", "Letter 2 - password")],
+    "<select name=pin></select>",
+    "<h2>Enter characters from your password</h2><label>Character 3 of 8 <select></select></label>",
+    "<h2>Password</h2><label>Character 3 of 8 <select></select></label>",
+])
+def test_a_secret_select_never_reads_its_option(context, bodies_read, markup):
     page, rec = _start(context)
-    page.evaluate("""label => {
-      document.body.innerHTML = '<label>' + label +
-          ' <select id=choice><option>x</option><option>q</option></select></label>';
-      const opt = document.getElementById('choice').options[1];
+    page.evaluate("""markup => {
+      document.body.insertAdjacentHTML('beforeend', markup);
+      const choice = document.querySelector('select');
+      choice.innerHTML = '<option>x</option><option>q</option>';
+      const opt = choice.options[1];
       window.reads = 0;
       Object.defineProperty(opt, 'textContent', {get() { window.reads++; return 'q'; }});
-    }""", label)
-    page.select_option("#choice", index=1)
+    }""", markup)
+    page.select_option("select", index=1)
+    _press(page, page, "#list")
     report = rec.stop()
-    (step,) = report["steps"]
+    _unread(report)
+    assert bodies_read == []
+    step, click = report["steps"]
     assert report["dropped"]["sign_in_seen"] == 1
     assert step["action"] == "select" and step["option"] == "" and step["label"] == ""
     assert step["locator"] == {"how": "unresolved"}
+    assert click["action"] == "click" and click["label"] == "" and click["locator"] == {"how": "unresolved"}
     assert page.evaluate("window.reads") == 0
 
 

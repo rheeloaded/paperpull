@@ -153,9 +153,11 @@ def _secret_pattern(words):
 _SECRET_KEY = re.compile(_secret_pattern(_SECRET_WORDS + "|" + _AMBIGUOUS_SECRET_WORDS + r"|answers?"), re.I)
 _SIGN_IN_KEY = re.compile(_secret_pattern(_SECRET_WORDS + r"|account[\s_-]*pin|client[\s_-]*secrets?"), re.I)
 _SECRET_FIELD = _secret_pattern(_SECRET_WORDS + r"|account[\s_-]*(?:pin|secrets?)|client[\s_-]*secrets?")
+# A hidden field has no prompt. Match the whole name of a credential or its encoded form.
 _HIDDEN_SECRET = (r"^(?:(?:log|sign)[\s_-]*in[\s_-]*)?(?:" + _SECRET_WORDS +
-                  r"|[a-z][a-z0-9]*[\s_-]+pass[\s_-]*(?:word|code|phrase)"
-                  r"|pin|otp(?:[\s_-]*code)?|secret|account[\s_-]*(?:pin|secret)|client[\s_-]*secret)$")
+                  r"|encrypted[\s_-]*pass[\s_-]*(?:word|code|phrase)|j_password"
+                  r"|pin(?:[\s_-]*block)?|otp(?:[\s_-]*code)?|secret"
+                  r"|account[\s_-]*(?:pin|secret)|client[\s_-]*secret)$")
 # In a request, a bare PIN or answer needs a field identifying the signer.
 _CREDENTIAL_KEY = re.compile(r"(?:user|login)(?:[\s_-]*(?:name|id))?|email(?:[\s_-]*address)?", re.I)
 _SIGN_IN_OPERATION = re.compile(r"(?<![a-z])(?:(?:log|sign)[ _-]*in|authenticate)(?![a-z])", re.I)
@@ -699,13 +701,17 @@ _CAPTURE_JS = r"""
   const ambiguous = (text) =>
     PIN.test(text) || OTP.test(text) || /(^|[^a-z])secrets?(?![a-z])/i.test(text);
   const SIGN_IN = /(^|[^a-z])(?:(?:log|sign)[\s_-]*in|authentication|verify your identity)(?![a-z])/i;
-  const ASK = /\b(enter|select|choose|type|pick|key in|tap|provide)\b/i;
-  const ASK_SECRET = new RegExp(ASK.source + " (?:the |your )?" +
-    "(?:pin(?![ _-]*codes?\\b)|pass[ _-]*code|memorable[ _-]+word)\\b" +
+  const CREDENTIAL = /\b(?:pin(?![ _-]*codes?\b)|pass[ _-]*(?:word|code)|memorable[ _-]+word)\b/i;
+  const ENTRY = /\b(?:enter|type|key in|tap|provide)\b/i;
+  const CHOICE = /\b(?:choose|select|pick)\b/i;
+  // A choice can ask for a preference. With no other evidence, the object
+  // of the choice has to be the credential itself.
+  const DIRECT_CHOICE = new RegExp(CHOICE.source + " (?:the |your )?" + CREDENTIAL.source +
     "(?=\\s*(?:$|\\p{P}|(?:to|below|now|again|using|on)\\b))", "iu");
+  const PART = /\b(?:characters?|letters?|digits?)\b/i;
   const ANSWER = /(^|[^a-z])answers?(?![a-z])/i;
   const ANSWER_CONTEXT = /(^|[^a-z])(?:security|secret|memorable)(?![a-z])/i;
-  const secretField = (own) => SECRET.test(own) || ASK_SECRET.test(own) ||
+  const secretField = (own) => SECRET.test(own) ||
     (SIGN_IN.test(own) && ambiguous(own)) || (PIN.test(own) && OTP.test(own)) ||
     (/\bquestions?\b/i.test(own) && /\bsecurity\b/i.test(own)) ||
     (ANSWER.test(own) && ANSWER_CONTEXT.test(own));
@@ -715,7 +721,9 @@ _CAPTURE_JS = r"""
     "(?![a-z0-9]|\\s*(?:-|(?:of|to)\\b))", "i");
   const secretSelect = (el) => {
     const own = fieldWords(el);
-    return secretField(own) || SELECT_SECRET.test(own) || /^pin$/i.test(nameOf(el));
+    return secretField(own) || SELECT_SECRET.test(own) || namedSecret(el, /^pin$/i) ||
+      (PIN.test(own) && (ENTRY.test(own) || PART.test(own) || DIRECT_CHOICE.test(own))) ||
+      /^pin$/i.test(nameOf(el).trim());
   };
   // A short personal-history question beside an answer field.
   const QUESTION = /^(?:what (?:was|is) (?:the name of )?your (?:first (?:pet|school|car|job)|mother['’]s maiden name)|in what city were you born)\b[^?]*\?$/i;
@@ -768,23 +776,40 @@ _CAPTURE_JS = r"""
   // A keypad may have only an instruction and buttons. Read the prompt
   // outside controls, including when part of it is in an inline element.
   const PROMPT_SKIP = LABEL_SKIP + ', a, [role~="button" i], script, style';
-  const WORD_LETTERS = new RegExp(ASK.source +
-    " (?:the )?(?:\\d+(?:st|nd|rd|th)?(?:, | and | ))*" + LETTER + " " +
-    "(?:of|from|in) your memorable[ _-]+word\\b", "i");
   const NUMBERED_LETTERS = /\b(?:provide|tap) (?:the )?letters? \d+\b/i;
   const KEYS = 'button, [role~="button" i], input[type="button" i]';
+  // A bare credential heading can name a keypad. Check the length of a key
+  // without asking for its text or an input button's value.
+  const singleKey = (el) => {
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    const node = walk.nextNode();
+    return node && node.length === 1 && !walk.nextNode();
+  };
   const keypadPrompt = (el) => {
     if (!el.firstChild || el.closest(PROMPT_SKIP)) return false;
-    const asks = Array.from(el.childNodes).some(node => node.nodeType === 3 && ASK.test(node.data));
-    if (!asks || !shown(el)) return false;
+    const clue = Array.from(el.childNodes).some(n => n.nodeType === 3 &&
+      (CREDENTIAL.test(n.data) || ENTRY.test(n.data) || CHOICE.test(n.data)));
+    if (!clue || !shown(el)) return false;
     const text = textOutside(el, PROMPT_SKIP, 200, true).replace(/\s+/g, " ");
-    const letters = WORD_LETTERS.test(text) || NUMBERED_LETTERS.test(text);
-    if (!letters && !ASK_SECRET.test(text)) return false;
-    const controls = letters ? KEYS + ", select" : KEYS;
-    let group = el;
-    for (let i = 0; group && i < 3; i++, group = group.parentElement) {
-      const key = group.querySelector(controls);
-      if (key && shown(key)) return true;
+    const named = CREDENTIAL.test(text);
+    const parts = (named && PART.test(text)) || NUMBERED_LETTERS.test(text);
+    if (!named && !parts) return false;
+    const entry = named && (ENTRY.test(text) || DIRECT_CHOICE.test(text));
+    if (!parts && !entry && CHOICE.test(text)) return false;
+    const parent = el.parentElement || el;
+    const group = parent.parentElement || parent;
+    const walk = document.createTreeWalker(group, NodeFilter.SHOW_ELEMENT);
+    let keys = 0;
+    while (walk.nextNode()) {
+      const control = walk.currentNode;
+      if (!control.matches(KEYS + ", select") || !shown(control)) continue;
+      if (control.localName === "select") {
+        if (parts || PART.test(fieldWords(control))) return true;
+      } else {
+        if (parts || entry) return true;
+        if (singleKey(control)) keys++;
+        if (keys >= 2) return true;
+      }
     }
     return false;
   };
@@ -1821,10 +1846,9 @@ class Recorder:
             return False
         import json as _json
         try:
-            parsed = _json.loads(body)
-            if self._has_sign_in_fields(parsed):
+            parsed = whole_json(self._ordinary_body(_json.loads(body)))
+            if parsed is None:
                 return None
-            parsed = whole_json(parsed)
         except (ValueError, RecursionError):
             return False
         found: dict = {}
@@ -1852,7 +1876,8 @@ class Recorder:
         return "batch" in found
 
     @staticmethod
-    def _has_sign_in_fields(body) -> bool:
+    def _ordinary_body(body):
+        """Keep sign-in bodies out of text normalization and the request description."""
         pending = [body]
         keys = []
         while pending:
@@ -1861,12 +1886,12 @@ class Recorder:
                 operation = part.get("operationName")
                 if isinstance(operation, str) and _SIGN_IN_OPERATION.search(
                         _CAMEL_WORD.sub(" ", operation)):
-                    return True
+                    return None
                 keys.extend(part)
                 pending.extend(part.values())
             elif isinstance(part, list):
                 pending.extend(part)
-        return _has_sign_in_keys(keys)
+        return None if _has_sign_in_keys(keys) else body
 
     def _keys_of(self, obj: dict) -> list:
         return sorted(shape(str(k), self.words)[:40] for k in obj)[:30]
