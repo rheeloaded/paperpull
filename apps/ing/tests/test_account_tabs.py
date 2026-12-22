@@ -99,6 +99,8 @@ class TabbedBank(Bank):
         self.answer = None
 
     def goto(self, url, **kw):
+        if self.cdp is not None:
+            return self.guarded_goto(url)
         m = TAB_HREF.search(urlsplit(url).query) if urlsplit(url).query else None
         area = site._list_area(url)
         if m and area:
@@ -219,7 +221,8 @@ class TabHome(Home):
         assert self.bank.acted == []
         # Only the two lists, by their own addresses, and tab links of the
         # page on screen are ever opened.
-        assert set(self.bank.gotos) - set(self.bank.tab_gotos) <= {POSTBOX, ARCHIVE}
+        assert set(self.bank.gotos) - set(self.bank.tab_gotos) - set(self.bank.guarded_gotos) <= {POSTBOX, ARCHIVE}
+        assert set(self.bank.guarded_gotos) <= set(self.bank.manual_gets)
         return code, said
 
     def files(self) -> dict:
@@ -244,13 +247,17 @@ def home(tmp_path, monkeypatch, capsys):
     site.remember_home("")
 
 
-def home_only(home, said, why):
-    """The listing read the account the Postbox opens on alone, said why,
-    followed no tab and left a failure file for mapping the page."""
-    known = home.store("discovery.json")
-    assert known and all(not k.startswith("@") for k in known)
+def unverified_stop(home, said, why):
+    """No complete listing may be recorded for an unverified account row."""
+    assert home.stopped is not None
+    assert not home.listed_whole()
+    assert home.store("discovery.json") == {}
+    assert home.store("progress.json") == {}
+    assert home.files() == {} and home.bank.fetched == []
     assert home.bank.tab_gotos == []
-    assert "Only the account the Postbox opens on was read, since %s" % why in said
+    assert home.bank.manual_gets == [] and home.bank.guarded_gotos == []
+    assert "The ING list could not be read whole" in said
+    assert why in said
     assert list((home.out / "Diagnostics").glob("failure-*.json"))
     assert names_said(said) == []
 
@@ -375,13 +382,13 @@ def test_each_way_the_selected_tab_is_marked_is_read(home, mark):
 
 
 @pytest.mark.parametrize("mark", ["none", "two"])
-def test_a_selected_tab_that_cannot_be_told_reads_only_the_home_account_and_says_so(
+def test_a_selected_tab_that_cannot_be_told_stops_and_says_why(
         home, mark):
     three_accounts(home)
     home.bank.mark = mark
     code, said = home.run("--discover")
-    assert code == 0, said
-    home_only(home, said, "which account tab is selected cannot be told")
+    assert code == 1, said
+    unverified_stop(home, said, "which account tab is selected cannot be told")
 
 
 def test_a_tab_that_opens_another_account_stops_the_listing(home):
@@ -472,31 +479,31 @@ def test_a_postbox_of_one_account_writes_no_home_and_reads_as_always(home):
     ([OWN, ""], "carries no name"),
     ([OWN, "x" * 121], "carries no name"),
 ])
-def test_tabs_this_app_does_not_read_as_accounts_leave_only_the_home_account_read(
+def test_tabs_this_app_does_not_read_as_accounts_stop_the_listing(
         home, labels, why):
     home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
     home.bank.labels_shown = labels
     code, said = home.run("--discover")
-    assert code == 0, said
+    assert code == 1, said
     assert why in said
-    home_only(home, said, "")
+    unverified_stop(home, said, "")
 
 
-def test_more_tabs_than_this_app_reads_leave_only_the_home_account_read(home):
+def test_more_tabs_than_this_app_reads_stop_the_listing(home):
     home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
     home.bank.labels_shown = [OWN] + ["Kind %d" % n for n in range(20)]
     code, said = home.run("--discover")
-    assert code == 0 and "more account tabs than this app reads" in said
-    home_only(home, said, "")
+    assert code == 1 and "more account tabs than this app reads" in said
+    unverified_stop(home, said, "")
 
 
-def test_two_tab_bars_leave_only_the_home_account_read(home):
+def test_two_tab_bars_stop_the_listing(home):
     home.configure(read_marked_account_row=True)
     home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
     home.bank.bars = 2
     code, said = home.run("--discover")
-    assert code == 0 and "more than one row of account tabs" in said
-    home_only(home, said, "")
+    assert code == 1 and "more than one row of account tabs" in said
+    unverified_stop(home, said, "")
 
 
 @pytest.mark.parametrize("first", [True, False])
@@ -518,15 +525,15 @@ def test_a_second_row_of_two_links_none_selected_is_passed_over_for_the_account_
 
 
 @pytest.mark.parametrize("button_rows", [1, None])
-def test_a_row_of_buttons_beside_two_rows_still_leaves_only_the_home_account_read(
+def test_a_row_of_buttons_beside_two_rows_still_stops_the_listing(
         home, button_rows):
     home.configure(read_marked_account_row=True)
     three_accounts(home)
     home.bank.extra_rows = [(2, 0)]
     home.bank.button_rows = button_rows
     code, said = home.run("--discover")
-    assert code == 0, said
-    home_only(home, said, "the Postbox shows more than one row of account tabs")
+    assert code == 1, said
+    unverified_stop(home, said, "the Postbox shows more than one row of account tabs")
 
 
 def test_one_row_of_accounts_says_nothing_of_rows_passed_over(home):
@@ -550,8 +557,8 @@ def test_a_filter_row_marking_its_current_link_is_never_read_as_accounts(home):
                               _pill("Ungelesen", POSTBOX + "?x=f2"),
                               _pill("Gelesen", POSTBOX + "?x=f3")]}]}
     code, said = home.run("--discover")
-    assert code == 0, said
-    home_only(home, said, "the Postbox shows more than one row of account tabs")
+    assert code == 1, said
+    unverified_stop(home, said, "the Postbox shows more than one row of account tabs")
     assert not home.bank.tab_gotos
     assert "ING also showed" not in said
 
@@ -570,8 +577,8 @@ def test_the_marked_row_is_not_read_unless_the_setting_is_true_and_the_row_is_sa
     if setting is not None:
         home.configure(read_marked_account_row=setting)
     code, said = home.run("--discover")
-    assert code == 0, said
-    home_only(home, said, "the Postbox shows more than one row of account tabs")
+    assert code == 1, said
+    unverified_stop(home, said, "the Postbox shows more than one row of account tabs")
     assert "One of the rows of links shows exactly one link selected" in said
     assert "read_marked_account_row" in said
     assert not home.bank.tab_gotos
@@ -606,7 +613,8 @@ def test_no_hint_of_the_setting_when_the_row_would_then_be_refused(home):
     _marked_row_page(home)
     home.bank.labels_shown = [OWN, MIA, MIA]
     code, said = home.run("--discover")
-    assert code == 0, said
+    assert code == 1, said
+    unverified_stop(home, said, "the Postbox shows more than one row of account tabs")
     assert "read_marked_account_row" not in said
 
 
@@ -623,7 +631,8 @@ def test_no_hint_of_the_setting_when_no_row_would_have_been_chosen(home):
     three_accounts(home)
     home.bank.extra_rows = [(2, 1)]
     code, said = home.run("--discover")
-    assert code == 0, said
+    assert code == 1, said
+    unverified_stop(home, said, "the Postbox shows more than one row of account tabs")
     assert "read_marked_account_row" not in said
 
 
@@ -649,14 +658,14 @@ def test_a_tab_whose_page_moves_on_to_another_host_is_blocked_before_any_request
     [(3, 1), (2, 0)],    # a second row with one selected, and a third none
     [(2, 0), (2, 1)],    # two rows are so
 ])
-def test_several_rows_with_one_selected_or_none_still_leave_only_the_home_account_read(
+def test_several_rows_with_one_selected_or_none_still_stop_the_listing(
         home, rows):
     home.configure(read_marked_account_row=True)
     three_accounts(home)
     home.bank.extra_rows = rows
     code, said = home.run("--discover")
-    assert code == 0, said
-    home_only(home, said, "the Postbox shows more than one row of account tabs")
+    assert code == 1, said
+    unverified_stop(home, said, "the Postbox shows more than one row of account tabs")
     assert failure_file(home)["extra"]["tabs"]["why"] == "two rows of account tabs"
 
 
@@ -666,8 +675,8 @@ def test_a_row_selected_by_class_and_a_stray_row_with_one_marked_link_still_refu
     home.bank.mark = "superset"
     home.bank.extra_rows = [(2, 1)]
     code, said = home.run("--discover")
-    assert code == 0, said
-    home_only(home, said, "the Postbox shows more than one row of account tabs")
+    assert code == 1, said
+    unverified_stop(home, said, "the Postbox shows more than one row of account tabs")
 
 
 def test_a_row_selected_by_class_beside_a_row_with_none_selected_is_read(home):
@@ -690,8 +699,8 @@ def test_a_row_kept_short_of_its_links_beside_a_marked_row_still_refuses(home):
         {"count": n, "tabs": long_row[:site._MAX_TABS + 1]},
         {"count": 2, "tabs": [_pill(MIA, POSTBOX + "?x=s1", True), _pill(LEO, POSTBOX + "?x=s2")]}]}
     code, said = home.run("--discover")
-    assert code == 0, said
-    home_only(home, said, "the Postbox shows more than one row of account tabs")
+    assert code == 1, said
+    unverified_stop(home, said, "the Postbox shows more than one row of account tabs")
 
 
 def test_links_outside_the_rows_beside_two_rows_still_refuse(home):
@@ -700,18 +709,18 @@ def test_links_outside_the_rows_beside_two_rows_still_refuse(home):
     home.bank.extra_rows = [(2, 0)]
     home.bank.loose = 1
     code, said = home.run("--discover")
-    assert code == 0, said
-    home_only(home, said, "the Postbox shows more than one row of account tabs")
+    assert code == 1, said
+    unverified_stop(home, said, "the Postbox shows more than one row of account tabs")
 
 
-def test_two_rows_none_of_them_selected_still_leave_only_the_home_account_read(home):
+def test_two_rows_none_of_them_selected_still_stop_the_listing(home):
     home.configure(read_marked_account_row=True)
     three_accounts(home)
     home.bank.mark = "none"
     home.bank.extra_rows = [(2, 0)]
     code, said = home.run("--discover")
-    assert code == 0, said
-    home_only(home, said, "the Postbox shows more than one row of account tabs")
+    assert code == 1, said
+    unverified_stop(home, said, "the Postbox shows more than one row of account tabs")
 
 
 def test_a_childs_tab_read_with_an_unread_count_keeps_its_key_and_folder(home):
@@ -731,8 +740,8 @@ def test_a_tab_name_the_folder_rule_would_change_again_is_not_an_account_folder(
     home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
     home.bank.labels_shown = [OWN, "Con.x"]
     code, said = home.run("--discover")
-    assert code == 0 and "leaves no folder name" in said
-    home_only(home, said, "")
+    assert code == 1 and "leaves no folder name" in said
+    unverified_stop(home, said, "")
 
 
 def test_tabs_gone_after_a_home_account_was_remembered_stop_and_say_how_to_go_on(home):
@@ -780,7 +789,9 @@ def test_after_a_tab_was_followed_a_list_with_no_tabs_is_not_read_as_yours(home)
         bank.bars = 0
     b.at_fetch["M1"] = tabs_gone
     home.run("--resume")
-    assert "M1" in home.files().values()
+    assert home.stopped is not None and not home.listed_whole()
+    assert b.fetched == ["M1"]
+    assert home.files() == {} and home.held() == {}
     assert "O1" not in home.files().values() and "O1" not in b.fetched
 
 
@@ -1033,7 +1044,8 @@ def test_the_failure_file_of_a_tab_stop_says_which_and_counts_the_bars(home, set
     home.bank.sections = [SWITCH]
     setup(home.bank)
     ran, said = home.run("--discover")
-    assert ran == 0 and why in said, said
+    assert ran == 1 and why in said, said
+    unverified_stop(home, said, why)
     report = failure_file(home)
     assert report["step"] == "read the account tabs"
     assert report["reason"] == "the account tabs could not be read"
@@ -1119,8 +1131,8 @@ def test_a_row_of_names_with_a_section_word_says_those_accounts_were_not_read(ho
     home.bank.bars = 0
     home.bank.sections = [[MIA, LEO, "Archiv"]]
     code, said = home.run("--discover")
-    assert code == 0, said
-    home_only(home, said, "a row of account tabs also holds a link to a Postbox section")
+    assert code == 1, said
+    unverified_stop(home, said, "a row of account tabs also holds a link to a Postbox section")
     tabs = failure_file(home)["extra"]["tabs"]
     assert tabs["why"] == "a section link in a tab row"
     assert tabs["section_rows"] == 1 and tabs["section_rows_with_names"] == 1
@@ -1177,7 +1189,7 @@ def test_a_section_word_with_a_count_or_selected_word_in_brackets_is_a_section(l
 def test_a_row_of_section_words_each_naming_an_account_stops_as_a_mixed_row(home):
     """F1's recheck read this row as accounts. A section word beside a name
     is a row this app cannot tell from the switch, so since H1 it is mixed
-    and only the home account is read, with the notice (#169)."""
+    and the guarded listing stops with the notice (#169)."""
     first, second = "Postfach (Alex)", "Postfach (Mia)"
     home.bank.accounts = [first, second]
     home.bank.by_account = {first: {"postbox": [statement("O1", 1)], "archive": []},
@@ -1185,11 +1197,10 @@ def test_a_row_of_section_words_each_naming_an_account_stops_as_a_mixed_row(home
     home.bank.current = first
     home.bank.lists = home.bank.by_account[first]
     code, said = home.run_all()
-    assert code == 0, said
-    assert ("Only the account the Postbox opens on was read, since a row of account tabs "
-            "also holds a link to a Postbox section") in said
+    assert code == 1, said
+    unverified_stop(home, said, MIXED)
     assert "accounts as tabs" not in said
-    assert list(home.files().values()) == ["O1"]
+    assert home.files() == {} and home.bank.fetched == []
     assert all("/" not in p.split("Kontoauszuege/", 1)[1] for p in home.files())
     assert home.bank.tab_gotos == []
 
@@ -1333,13 +1344,13 @@ def test_a_home_remembered_as_another_name_still_stops_beside_any_switch(home, s
     assert "opens on another account than it did before" in said
 
 
-def test_a_row_of_a_section_label_and_a_name_alone_reads_only_home(home):
+def test_a_row_of_a_section_label_and_a_name_alone_stops_the_listing(home):
     three_accounts(home)
     home.bank.bars = 0
     home.bank.sections = [[OBERSTK[1], MIA]]
     code, said = home.run("--discover")
-    assert code == 0, said
-    home_only(home, said, MIXED)
+    assert code == 1, said
+    unverified_stop(home, said, MIXED)
     tabs = failure_file(home)["extra"]["tabs"]
     assert tabs["why"] == "a section link in a tab row"
     assert tabs["section_labels_per_row"] == [1]
@@ -1356,9 +1367,9 @@ def test_a_child_named_with_a_section_word_as_a_token_is_never_a_section(home, c
                     child: {"postbox": [statement("C1", 3)], "archive": []}}
     b.sections = [SWITCH]
     code, said = home.run_all()
-    assert code == 0, said
-    assert "Only the account the Postbox opens on was read, since %s" % MIXED in said
-    assert list(home.files().values()) == ["O1"]
+    assert code == 1, said
+    unverified_stop(home, said, MIXED)
+    assert home.files() == {} and home.bank.fetched == []
     assert all("/" not in p.split("Kontoauszuege/", 1)[1] for p in home.files())
     assert not any(p.is_dir() and p.parent.name == "Kontoauszuege" for p in home.out.rglob("*"))
     assert b.tab_gotos == []
@@ -1396,9 +1407,10 @@ def test_records_0_72_0_filed_under_a_child_holding_a_section_word_are_kept(home
     b.sections = [SWITCH]
     code, said = home.run_all()
     assert "an earlier version listed under a Postbox section" not in said
-    assert "Only the account the Postbox opens on was read, since %s" % MIXED in said
-    assert stale in home.store("discovery.json")
-    assert list(home.files().values()) == ["O1"]
+    assert code == 1 and home.stopped is not None and not home.listed_whole()
+    assert MIXED in said
+    assert home.store("discovery.json") == known
+    assert home.files() == {} and home.bank.fetched == []
     assert b.tab_gotos == []
     no_section_followed(home)
 
@@ -1407,8 +1419,8 @@ def test_a_switch_of_unknown_words_says_none_of_its_labels_is_a_section(home):
     three_accounts(home)
     home.bank.sections = [["Einstellungen", "Hilfe"]]
     code, said = home.run("--discover")
-    assert code == 0, said
-    home_only(home, said, "the Postbox shows more than one row of account tabs")
+    assert code == 1, said
+    unverified_stop(home, said, "the Postbox shows more than one row of account tabs")
     tabs = failure_file(home)["extra"]["tabs"]
     assert tabs["why"] == "two rows of account tabs" and tabs["rows"] == 2
     assert tabs["section_labels_per_row"] == [0, 0]
@@ -1424,7 +1436,8 @@ def test_no_name_or_section_word_reaches_any_file_beside_a_variant_switch(home):
     b.sections = [OBERSTK]
     for flags in (("--discover",), ("--all", "--yes")):
         code, said = home.run(*flags)
-        assert code == 0, said
+        assert code == 1, said
+        unverified_stop(home, said, MIXED)
         assert names_said(said) == [] and not any(w in said for w in SECTION_TEXT)
     text = home.everything_said()
     assert names_said(text) == [] and not any(w in text for w in SECTION_TEXT)
@@ -1487,8 +1500,8 @@ def test_no_notice_of_missing_tabs_when_tabs_are_seen_but_not_read(home):
     three_accounts(home)
     home.bank.bars = 2
     code, said = home.run("--discover")
-    assert code == 0, said
-    assert "Only the account the Postbox opens on was read, since" in said
+    assert code == 1, said
+    unverified_stop(home, said, "the Postbox shows more than one row of account tabs")
     assert NO_TABS not in said
 
 
@@ -1507,8 +1520,8 @@ def test_the_failure_file_says_per_row_what_settles_a_second_row(home):
         {"count": 2, "tabs": [_pill(MIA, mia, True, ("menu-entry",)),
                               _pill(LEO, leo, classes=("menu-entry",))]}]}
     code, said = home.run("--discover")
-    assert code == 0, said
-    home_only(home, said, "the Postbox shows more than one row of account tabs")
+    assert code == 1, said
+    unverified_stop(home, said, "the Postbox shows more than one row of account tabs")
     tabs = failure_file(home)["extra"]["tabs"]
     assert tabs["why"] == "two rows of account tabs"
     assert tabs["read_on"] == "postbox"
@@ -1536,7 +1549,8 @@ def test_the_failure_file_counts_empty_and_count_only_labels_and_alike_rows(home
                               _pill(LEO, POSTBOX + "?x=a3")]},
         {"count": 2, "tabs": [_pill("", POSTBOX + "?x=b1", True), _pill("99+", POSTBOX + "?x=b2")]}]}
     code, said = home.run("--discover")
-    assert code == 0, said
+    assert code == 1, said
+    unverified_stop(home, said, "the Postbox shows more than one row of account tabs")
     tabs = failure_file(home)["extra"]["tabs"]
     assert tabs["why"] == "two rows of account tabs"
     assert tabs["empty_labels_in_each_row"] == [0, 1]
@@ -1545,3 +1559,32 @@ def test_the_failure_file_counts_empty_and_count_only_labels_and_alike_rows(home
     assert tabs["same_labels_in_each_row"] == [0, 0]
     assert tabs["same_classes_in_each_row"] == [1, 1]
     assert (tabs["button_links"], tabs["button_rows"], tabs["script_links"]) == (3, 1, 2)
+
+
+def test_supervised_discovery_stops_with_existing_marked_row_hint(home):
+    _marked_row_page(home)
+    code, said = home.run("--discover")
+    assert code == 1
+    assert "One of the rows of links shows exactly one link selected" in said
+    assert "read_marked_account_row" in said
+    assert not home.bank.tab_gotos and not home.bank.fetched
+    assert failure_file(home)["extra"]["tabs"]["why"] == "two rows of account tabs"
+
+
+def test_supervised_discovery_stops_without_hint_for_refused_row(home):
+    _marked_row_page(home)
+    home.bank.labels_shown = [OWN, MIA, MIA]
+    code, said = home.run("--discover")
+    assert code == 1
+    assert "read_marked_account_row" not in said
+    assert not home.bank.tab_gotos and not home.bank.fetched
+
+
+def test_supervised_discovery_stops_with_original_unknown_selection_code(home):
+    three_accounts(home)
+    home.bank.mark = "none"
+    code, said = home.run("--discover")
+    assert code == 1
+    assert "selected cannot be told" in said
+    assert failure_file(home)["extra"]["tabs"]["why"] == "selected tab not known"
+    assert not home.bank.tab_gotos and not home.bank.fetched

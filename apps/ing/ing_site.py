@@ -20,13 +20,14 @@ actions, and Diagnose is passive.
 from __future__ import annotations
 
 import hashlib
+from contextlib import contextmanager
 import logging
 import re
 import secrets
 import time as _time
 from pathlib import Path
 from typing import Dict, List, Optional
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from paperpull_core import shared_folder
 from paperpull_core import intake, refused
@@ -313,9 +314,9 @@ def _open_area(page, source: str, again: bool = False) -> bool:
     anywhere else ListStopped.
 
     The address is the list's own, with no session id and no query (_AREAS).
-    Opened so, ING shows the list under its default filter, the widest it
-    has (the whole period it offers, every account, every document type),
-    with no search, whatever was set in the window before (MelleD, #203)."""
+    Opened so, ING resets search and filters (MelleD, #203). Another
+    account showed a shorter default period. The manual-period mode
+    lets its holder apply the maximum period themselves."""
     if looks_signed_out(page):
         raise SessionExpired("ING shows its sign-in page")
     opened = again or _list_area(page.url or "") != source
@@ -797,6 +798,8 @@ def remember_home(digest: str, salt: str = "") -> None:
     _marked_row["offered"] = False
     _last_facts.clear()
     _why_facts.clear()
+    _listing.pop("manual_views", None)
+    _listing.pop("page", None)
 
 
 def tabs_not_read() -> List[str]:
@@ -1462,6 +1465,578 @@ def _safe_download(href: str) -> bool:
 SKIPS = ("unread", "no_link", "unclear", "refused")
 
 
+# The holder applies the maximum-period filter; we only observe its response.
+def _manual_identity(page, tab: str, source: str = "postbox", *,
+                     allow_other_view: bool = False) -> Optional[tuple]:
+    if looks_signed_out(page):
+        raise SessionExpired("ING shows its sign-in page")
+    if detect_security_challenge(page):
+        raise ListStopped("ING shows a security challenge")
+    if source not in _AREAS or _list_area(page.url or "") != source:
+        if allow_other_view:
+            return None
+        raise ListStopped("the manual period needs the requested Postbox or archive on screen")
+    bar = account_tabs(page)
+    labels, selected = bar["labels"], bar["selected"]
+    known = _home["stored"] or _home["seen"]
+    if not labels:
+        if known or tab:
+            raise ListStopped(_TABS_GONE)
+    else:
+        if selected is None:
+            raise ListStopped(_noted(_NOT_TOLD))
+        if not known:
+            raise ListStopped("the account selected for the manual period cannot be verified")
+        homes = [i for i, label in enumerate(labels) if tab_digest(label) == known]
+        if len(homes) != 1:
+            raise ListStopped(_HOME_MOVED)
+        if ((not tab and selected != homes[0])
+                or (tab and (selected == homes[0] or labels[selected] != tab))):
+            if allow_other_view:
+                return None
+            raise ListStopped("the account shown is not the one requested")
+    return tuple(labels), selected
+
+
+def _manual_view_matches(page, tab: str, source: str = "postbox") -> bool:
+    if looks_signed_out(page):
+        raise SessionExpired("ING shows its sign-in page")
+    if detect_security_challenge(page):
+        raise ListStopped("ING shows a security challenge")
+    # Without a known home, do not infer it from whatever child tab the
+    # person happened to leave selected. Bootstrap through the plain URL.
+    if not (_home["stored"] or _home["seen"]):
+        return False
+    # Only an ordinary other view may be reopened. An unreadable identity,
+    # a missing remembered home or a security challenge stops the list.
+    return _manual_identity(page, tab, source, allow_other_view=True) is not None
+
+
+def _is_manual_filter_response(response, source: str = "postbox") -> bool:
+    """Observe only the exact full-period filter request mapped on ING.
+    No request is made or replayed here. Do not retain or print its body.
+    Refuse unknown form shapes rather than count any response as fresh."""
+    try:
+        request = response.request
+        if (source not in _AREAS or request.method != "POST" or request.resource_type != "xhr"
+                or _list_area(request.url) != source
+                or _list_area(response.url) != source
+                or not _safe_download(request.url) or not _safe_download(response.url)
+                or response.status != 200 or request.redirected_from is not None
+                or "xml" not in response.headers.get("content-type", "").lower()):
+            return False
+        data = request.post_data or ""
+        if len(data) > 4096:
+            return False
+        return parse_qs(data, keep_blank_values=True, strict_parsing=True) == {
+            "betreff": [""],
+            "erweiterterFilter:zeitraum:zeitraum": ["MONATE120"],
+            "erweiterterFilter:kontenFilter": ["0"],
+            "erweiterterFilter:dokumentArten": ["0"],
+            "erweiterterFilter:filtern": ["1"],
+        }
+    except Exception:
+        return False
+
+
+def _manual_refresh(page, tab: str, source: str = "postbox") -> tuple:
+    """Wait for a new server list, not just another look at stale HTML.
+    The person, never the app, applies the filter. Every fresh download
+    lookup requires a new response, as the normal mode requires a new
+    page load. Account selection must remain unchanged."""
+    before = _manual_identity(page, tab, source)
+    origin = _document_origin(page)
+    where = "Postbox archive" if source == "archive" else "Postbox"
+    try:
+        # A response alone is not enough: verify the previous table/row
+        # was replaced. Wicket normally replaces its list component.
+        old = page.locator(_PARTS["rowSelectors"][0]).first
+        if not old.count():
+            old = page.locator(_PARTS["rowSelectors"][1]).first
+        if not old.count():
+            old = page.locator(_PARTS["wrapper"]).first
+        previous = old.element_handle(timeout=5000)
+        if previous is None:
+            raise ListStopped(f"the previous {where} list could not be identified")
+        # Do not accept a response to a request that was already in flight
+        # when this wait started.
+        started = set()
+        def note(request):
+            if (request.method == "POST" and request.resource_type == "xhr"
+                    and _list_area(request.url) == source):
+                started.add(request)
+        def matching(response):
+            return (response.request in started and _is_manual_filter_response(response, source)
+                    and response.request.frame == page.main_frame)
+        page.on("request", note)
+        try:
+            with page.expect_response(matching, timeout=120000) as pending:
+                print(f"\nING: in the open {where}, clear search, choose all accounts and")
+                print("all document types, select max. Zeitraum (10 Jahre), then press")
+                print("Filter anwenden YOURSELF. Waiting up to 120 seconds.", flush=True)
+            response = pending.value
+        finally:
+            page.remove_listener("request", note)
+        if response.finished() is not None:
+            raise ListStopped("the manually filtered list did not finish loading")
+        # Give the AJAX response time to replace the table. _look then
+        # waits for the rows to settle, and checks its usual completeness.
+        page.wait_for_timeout(1500)
+        if not previous.evaluate("el => !el.isConnected"):
+            raise ListStopped(f"the old {where} table was not replaced by the manual response")
+    except ListStopped:
+        raise
+    except Exception:
+        if looks_signed_out(page):
+            raise SessionExpired("ING shows its sign-in page") from None
+        raise ListStopped(f"no confirmed manual maximum-period response arrived for the {where}") from None
+    if (_manual_identity(page, tab, source) != before or _document_origin(page) != origin):
+        raise ListStopped("the account or browser document changed during the manual filter")
+    return before
+
+
+# Supervised maximum-period mode. Discovery needs only the manual filter.
+# A GET is authorized only when a download group is about to be processed.
+# An address is never taken from a saved listing, a callback or a guessed
+# query. Each view is authorized only by a holder's observed main-frame GET
+# of the already filtered page, and retained only in this run's memory.
+# Only during the download phase of a complete listing. This is metadata,
+# not a cache of usable download links. The original resolver still numbers
+# the whole listing, including alike documents in the other list.
+_guarded_batch = None
+_FILTER_FIELDS = [
+    ("betreff", ""),
+    ("erweiterterFilter:zeitraum:zeitraum", "MONATE120"),
+    ("erweiterterFilter:kontenFilter", "0"),
+    ("erweiterterFilter:dokumentArten", "0"),
+]
+_FILTER_STATE_JS = r"""fields => fields.every(([name, expected]) => {
+  const elements = Array.from(document.getElementsByName(name))
+    .filter(el => el.tagName === 'SELECT' || el.tagName === 'INPUT');
+  return elements.length === 1 && elements[0].value === expected;
+})"""
+
+
+def _safe_list_get(address: str, source: str) -> bool:
+    """The existing address guards plus an exact list path and HTTPS origin.
+
+    An opaque query is NOT an authorization to make a request: callers must
+    also hold the exact address of a successful user-initiated list GET in
+    this run. Never construct or substitute query strings.
+    """
+    try:
+        p = urlsplit(address or "")
+        return (source in _AREAS and len(address) <= 8192
+                and p.netloc == HOST and not p.fragment
+                and _list_area(address) == source and _safe_download(address)
+                and bool(re.fullmatch(
+                    r"/app/postbox(?:/postbox(?:_archiv)?)?/?(?:;jsessionid=[A-Za-z0-9._-]+)?",
+                    p.path))
+                and not any(ch.isspace() or ord(ch) < 32 for ch in address))
+    except (ValueError, TypeError):
+        return False
+
+
+def _view_key(page, source, tab, config):
+    return page, source, tab, bool((config or {}).get("include_unread", True))
+
+
+def _filter_is_max(page) -> bool:
+    try:
+        return page.evaluate(_FILTER_STATE_JS, _FILTER_FIELDS) is True
+    except Exception:
+        return False
+
+
+def _document_origin(page):
+    v = page.evaluate("() => performance.timeOrigin")
+    if type(v) not in (int, float) or not 0 < v < 1e15:
+        raise ListStopped("the browser document could not be identified")
+    return v
+
+
+def _view_sample(area: dict) -> tuple:
+    """Every candidate, including skipped rows and their order. No URL or
+    account name is written outside this process."""
+    candidates = area["candidates"]
+    metadata = tuple((r["kind"], r["subject"], r["date_text"], r["date"],
+                      r["unread"], r["skip"], r["sig"], r["rank"], r["group"],
+                      len(r["hrefs"])) for r in candidates)
+    links = tuple(tuple(r["hrefs"]) for r in area["rows"])
+    return metadata, links
+
+
+def _check_new_view(before: tuple, after: tuple, read_row: Optional[int] = None) -> None:
+    # A successful document fetch can mark exactly that row as read.
+    # Allow only this one transition, in the next GET of the same view.
+    expected = before[0]
+    changed_read = False
+    if expected != after[0]:
+        if (read_row is not None and 0 <= read_row < len(expected)
+                and expected[read_row][4] is True and expected[read_row][5] == ""):
+            row = expected[read_row]
+            expected = expected[:read_row] + (row[:4] + (False,) + row[5:],) + expected[read_row + 1:]
+            changed_read = expected == after[0]
+        if not changed_read:
+            raise ListStopped("the filtered list changed; run Discover again before downloading")
+    if len(before[1]) != len(after[1]) or any(
+            old == new for old, new in zip(before[1], after[1])):
+        raise ListStopped("the GET did not produce new download links for the entire filtered list")
+    if changed_read:
+        print("ING: verified read-status change of the previously downloaded row.", flush=True)
+
+
+def _read_verified_view(page, source, tab, config, identity, old_origin, before, read_row=None):
+    """Only call after a checked, finished GET of the exact approved list."""
+    if _manual_identity(page, tab, source) != identity:
+        raise ListStopped("the account changed while reloading the filtered list")
+    landed = page.url or ""
+    if not _safe_list_get(landed, source) or not _filter_is_max(page):
+        raise ListStopped("the GET did not retain the confirmed maximum-period filter")
+    origin = _document_origin(page)
+    if origin == old_origin:
+        raise ListStopped("the GET did not produce a new browser document")
+    seen = _look(page, True)
+    area = _checked_area(seen, source, config, opened=True)
+    if (_manual_identity(page, tab, source) != identity or not _filter_is_max(page)
+            or _document_origin(page) != origin or page.url != landed):
+        raise ListStopped("the account, filter or browser document changed during the GET read")
+    sample = _view_sample(area)
+    _check_new_view(before, sample, read_row)
+    return area, sample, origin
+
+
+def _confirmed_get_response(response, page, address, source) -> bool:
+    try:
+        request = response.request
+        return (request.method == "GET" and request.resource_type == "document"
+                and request.is_navigation_request() and request.frame == page.main_frame
+                and request.redirected_from is None and not request.post_data
+                and request.url == address and response.url == address
+                and _safe_list_get(address, source)
+                and response.status == 200 and not response.from_service_worker
+                and response.finished() is None)
+    except Exception:
+        return False
+
+
+def _confirm_manual_get(page, source, tab, config, area, identity):
+    """Observe a user hard reload. Bind ONE exact address, not a kind of
+    query. A GET is allowed later only for this account/list, in this run."""
+    address = page.url or ""
+    if not _safe_list_get(address, source):
+        raise ListStopped("the manually filtered list address was refused by the GET URL guard")
+    if not _filter_is_max(page):
+        raise ListStopped("the four maximum-period filter fields could not be verified")
+    if any(address in c["hrefs"] for c in area["candidates"]):
+        raise ListStopped("the list address also appeared as a document action; GET refused")
+    if _manual_identity(page, tab, source) != identity:
+        raise ListStopped("the account changed before the GET confirmation")
+    before = _view_sample(area)
+    old_origin = _document_origin(page)
+    started = set()
+
+    def note(req):
+        try:
+            if req.is_navigation_request() and req.frame == page.main_frame:
+                started.add(req)
+        except Exception:
+            pass
+
+    def match(res):
+        # Observe the first response of the new navigation, even a refusal.
+        return res.request in started
+
+    page.on("request", note)
+    try:
+        with page.expect_response(match, timeout=120000) as pending:
+            print("ING: now press Ctrl+F5 YOURSELF in this same list. "
+                  "Do not switch account. Cancel any form resubmission prompt.", flush=True)
+        response = pending.value
+    except Exception:
+        raise ListStopped("no user-confirmed list GET arrived") from None
+    finally:
+        page.remove_listener("request", note)
+    if not _confirmed_get_response(response, page, address, source):
+        raise ListStopped("the user's reload was not an unredirected 200 GET of the confirmed list")
+    try:
+        page.wait_for_load_state("domcontentloaded", timeout=30000)
+        for _ in range(20):
+            try:
+                if _document_origin(page) != old_origin:
+                    break
+            except (ListStopped, SessionExpired):
+                raise
+            except Exception:
+                # The execution context can be briefly unavailable during
+                # navigation. Only that transient read failure is retried.
+                pass
+            page.wait_for_timeout(500)
+        page.wait_for_timeout(1500)
+        area, sample, origin = _read_verified_view(
+            page, source, tab, config, identity, old_origin, before)
+    except (ListStopped, SessionExpired):
+        raise
+    except Exception:
+        raise ListStopped("the manually reloaded list could not be verified") from None
+    view = {
+        "address": address, "identity": identity, "sample": sample,
+        "origin": origin, "page_url": page.url,
+    }
+    print("ING: this list's exact GET address is authorized for this run.", flush=True)
+    return area, view
+
+
+class _ExactListGet:
+    """Hold only this tab's main-document request/response via CDP.
+
+    Playwright routes do not see all redirect hops. Intercept both stages,
+    allowing exactly one bodyless GET to the user-proven address and exactly
+    one successful response. No redirect, even to the same address, is
+    followed. Child-frame traffic is left as in the original ING adapter.
+    The Network domain disables cache for the lifetime of this session.
+    """
+    def __init__(self, page, address, source):
+        self.page, self.address, self.source = page, address, source
+        self.session = None
+        self.frame = None
+        self.request_id = self.network_id = None
+        self.request_count = self.response_count = 0
+        self.blocked = self.waiting = self.network_ok = False
+        self.reason = ""
+        self.cached = set()
+        self.unreleased = set()
+
+    def __enter__(self):
+        if not _safe_list_get(self.address, self.source):
+            raise ListStopped("the approved list address did not pass the ING URL guard")
+        try:
+            self.session = self.page.context.new_cdp_session(self.page)
+            self.frame = self.session.send("Page.getFrameTree")["frameTree"]["frame"]["id"]
+            self.session.on("Network.requestServedFromCache", self._cached)
+            self.session.on("Network.responseReceived", self._network_response)
+            self.session.send("Network.enable")
+            self.session.send("Network.setCacheDisabled", {"cacheDisabled": True})
+            self.session.on("Fetch.requestPaused", self._paused)
+            self.session.send("Fetch.enable", {"patterns": [
+                {"urlPattern": "*", "resourceType": "Document", "requestStage": "Request"},
+                {"urlPattern": "*", "resourceType": "Document", "requestStage": "Response"},
+            ]})
+        except Exception:
+            self.__exit__()
+            raise ListStopped("the exact GET could not be guarded before navigation") from None
+        return self
+
+    def _cached(self, event):
+        self.cached.add(event.get("requestId"))
+
+    def _network_response(self, event):
+        if event.get("requestId") != self.network_id:
+            return
+        response = event.get("response") or {}
+        self.network_ok = (
+            event.get("type") == "Document" and response.get("url") == self.address
+            and response.get("status") == 200
+            and not response.get("fromDiskCache") and not response.get("fromServiceWorker")
+            and not response.get("fromPrefetchCache"))
+
+    def _permit(self, event):
+        frame = event.get("frameId")
+        if frame and frame != self.frame:
+            return True                     # original ING iframe policy
+        req = event.get("request") or {}
+        if (frame != self.frame or event.get("resourceType") != "Document"
+                or req.get("method") != "GET" or req.get("url") != self.address
+                or req.get("hasPostData") or req.get("postData")
+                or event.get("redirectedRequestId") or not _safe_list_get(self.address, self.source)):
+            return False
+        if "responseStatusCode" in event or "responseErrorReason" in event:
+            if (self.request_count != 1 or self.response_count
+                    or event.get("requestId") != self.request_id
+                    or event.get("networkId") != self.network_id
+                    or event.get("responseStatusCode") != 200
+                    or event.get("responseErrorReason")):
+                return False
+            self.response_count = 1
+            self.waiting = False
+            return True
+        if self.request_count or not event.get("requestId") or not event.get("networkId"):
+            return False
+        self.request_count = 1
+        self.request_id, self.network_id = event["requestId"], event["networkId"]
+        self.waiting = True
+        return True
+
+    def _paused(self, event):
+        try:
+            allowed = self._permit(event)
+        except Exception:
+            allowed = False
+        if not allowed:
+            self.blocked = True
+            if not self.reason:
+                code = event.get("responseStatusCode")
+                self.reason = ("redirect refused" if type(code) is int and 300 <= code < 400
+                               else "main-document request or response refused")
+        try:
+            if allowed:
+                self.session.send("Fetch.continueRequest", {"requestId": event["requestId"]})
+            else:
+                self.session.send("Fetch.failRequest", {"requestId": event["requestId"],
+                                                        "errorReason": "BlockedByClient"})
+        except Exception:
+            self.blocked = True
+            self.reason = self.reason or "interception command failed"
+            self.unreleased.add(event.get("requestId"))
+
+    def verified(self):
+        return (not self.blocked and not self.waiting
+                and self.request_count == self.response_count == 1
+                and self.network_ok and not self.unreleased
+                and self.network_id not in self.cached)
+
+    def __exit__(self, *_exc):
+        if self.session is None:
+            return
+        failures = False
+        # Like Scalable's tab-local CDP guard, release only our own session.
+        # An interception command that failed may have left a request paused.
+        # Never intentionally resume it by disabling Fetch in that case.
+        if self.waiting or self.blocked or self.unreleased or (_exc and _exc[0] is not None):
+            try:
+                for request_id in self.unreleased:
+                    if not request_id:
+                        raise ValueError("missing paused request id")
+                    self.session.send("Fetch.failRequest", {"requestId": request_id,
+                                                            "errorReason": "BlockedByClient"})
+                self.session.send("Page.stopLoading")
+            except Exception:
+                raise ListStopped("the guarded navigation could not be cancelled; close the ING browser") from None
+        for command, args in (
+            ("Fetch.disable", None),
+            ("Network.setCacheDisabled", {"cacheDisabled": False}),
+            ("Network.disable", None),
+        ):
+            try:
+                if args is None:
+                    self.session.send(command)
+                else:
+                    self.session.send(command, args)
+            except Exception:
+                failures = True
+        try:
+            self.session.detach()
+        except Exception:
+            failures = True
+        if failures:
+            raise ListStopped("the guarded GET could not be safely released; close the ING browser")
+
+
+def _reload_confirmed_view(page, source, tab, config, view):
+    """Re-open only a user-proven GET, never an address from a download row."""
+    if looks_signed_out(page):
+        raise SessionExpired("ING shows its sign-in page")
+    if not _list_area(page.url or "") or detect_security_challenge(page):
+        raise ListStopped("the browser is not on a verified ING list before a GET")
+    address = view["address"]
+    old_origin = _document_origin(page)
+    print("ING: guarded GET refresh (no manual filter needed).", flush=True)
+    guard = None
+    try:
+        with _ExactListGet(page, address, source) as guard:
+            response = page.goto(address, wait_until="domcontentloaded", timeout=30000)
+            if not _confirmed_get_response(response, page, address, source):
+                raise ListStopped("the guarded GET did not return the confirmed 200 list")
+            page.wait_for_timeout(1500)
+            if not guard.verified():
+                raise ListStopped("the GET request or fresh network response could not be verified")
+            area, sample, origin = _read_verified_view(
+                page, source, tab, config, view["identity"], old_origin, view["sample"],
+                view.get("read_row"))
+            if not guard.verified():
+                raise ListStopped("another main-document request appeared during the GET")
+    except (ListStopped, SessionExpired):
+        raise
+    except Exception:
+        if guard is not None and guard.blocked:
+            raise ListStopped("the guarded GET was refused (" +
+                              (guard.reason or "unexpected navigation") + ")") from None
+        if looks_signed_out(page):
+            raise SessionExpired("ING shows its sign-in page") from None
+        raise ListStopped("the guarded list GET could not be completed") from None
+    view.update(sample=sample, origin=origin, page_url=page.url)
+    view.pop("read_row", None)
+    return area
+
+
+def _assert_current_get_view(page, source, tab, config):
+    batch = _guarded_batch
+    view = batch["view"] if batch and batch["active"] == _view_key(page, source, tab, config) else None
+    try:
+        if (not view or page.url != view["page_url"]
+                or _document_origin(page) != view["origin"]
+                or not _filter_is_max(page)
+                or _manual_identity(page, tab, source) != view["identity"]):
+            raise ListStopped("the verified GET view changed before or during a document fetch")
+    except (ListStopped, SessionExpired):
+        raise
+    except Exception:
+        raise ListStopped("the verified GET view could not be checked") from None
+
+
+@contextmanager
+def guarded_download_batch(page, config):
+    """Pin only the complete in-process discovery metadata for this batch.
+
+    No older GET approval survives the discovery tour. Every requested list
+    will be authorized anew; _fresh_href still reads that whole list again
+    before every PDF. Pinning the global metadata avoids a timed cache miss
+    touring other accounts halfway through a long download batch.
+    """
+    global _guarded_batch
+    if (_guarded_batch is not None
+            or _listing.get("page") is not page or _listing.get("rows") is None
+            or _listing.get("key") != _listing_key(config)):
+        raise ListStopped("a complete current guarded discovery is required")
+    snapshots = _listing.get("manual_views", {})
+    rows = _listing["rows"]
+    if not snapshots or any(_view_key(page, r["source"], r.get("tab") or "", config)
+                            not in snapshots for r in rows):
+        raise ListStopped("the complete discovery views could not be verified")
+    _guarded_batch = {"page": page, "key": _listing_key(config), "rows": rows,
+                      "snapshots": snapshots, "active": None, "view": None}
+    try:
+        yield
+    finally:
+        _guarded_batch = None
+        for key in ("rows", "page", "key", "at", "manual_views"):
+            _listing.pop(key, None)
+
+
+def activate_guarded_download_area(page, source, tab, config):
+    """Re-enter one list, await a new user filter and exact GET confirmation,
+    and check its entire metadata against the complete discovery.
+    """
+    key = _view_key(page, source, tab, config)
+    batch = _guarded_batch
+    if (not batch or batch["page"] is not page
+            or batch["key"] != _listing_key(config) or key not in batch["snapshots"]):
+        raise ListStopped("the requested download list was not in discovery")
+    batch.update(active=None, view=None)
+    _read_area(page, source, config, again=True, tab=tab)
+    _assert_current_get_view(page, source, tab, config)
+
+
+def guarded_download_page(config):
+    """The very tab and list confirmed for the current batch, no fallback."""
+    batch = _guarded_batch
+    if not batch or batch["active"] is None or batch["key"] != _listing_key(config):
+        raise ListStopped("no active guarded download list")
+    page, source, tab, _ = batch["active"]
+    _assert_current_get_view(page, source, tab, config)
+    return page
+
+
 def _rows_again(page, source: str, settings: Optional[dict], tab: str = "") -> list:
     """The rows of one list, opened by its own address and read whole
     again after one of its documents was refused (refused.list_again)."""
@@ -1484,8 +2059,8 @@ def _read_area(page, source: str, config: Optional[dict] = None, navigate: bool 
     screen already.
 
     A list with no rows that shows ING's notice that nothing matches is
-    read as empty only when this read opened it by its own address, which
-    clears any search or filter (_open_area). Read as it stood, the notice
+    read as empty only after opening its own address or observing a
+    successful verified maximum-period refresh. Read as it stood, the notice
     may be a filter that finds nothing, and raises NotShownEmpty.
 
     `tab` names the account tab whose list is read, "" for the home
@@ -1493,24 +2068,60 @@ def _read_area(page, source: str, config: Optional[dict] = None, navigate: bool 
     shown, every read opens the plain address first and checks the tabs,
     so a list is never read as another account's."""
     opened = False
-    if navigate and just_opened and not tab:
-        # The home account's list, which the listing opened by its plain
-        # address a moment ago and read the tabs of (_accounts).
+    manual = navigate and source in _AREAS
+    identity = None
+    key = _view_key(page, source, tab, config)
+    if _guarded_batch is not None and _guarded_batch["active"] is not None:
+        if not manual or key != _guarded_batch["active"]:
+            raise ListStopped("download tried to leave its confirmed list")
+        _assert_current_get_view(page, source, tab, config)
+        return _reload_confirmed_view(page, source, tab, config, _guarded_batch["view"])
+    if manual:
+        # Keep a verified account's open view. A different account, or an
+        # unknown home, goes through the original safe navigation checks.
+        if not (just_opened and not tab) and not _manual_view_matches(page, tab, source):
+            _open_area(page, source, again=True)
+            _enter_account(page, source, tab)
+        identity = _manual_refresh(page, tab, source)
+        # Unlike a filter read as it stood, this response proved empty
+        # search, all document types/accounts and the widest period.
         opened = True
-        if _list_area(page.url or "") != source:
-            raise ListStopped("the Postbox address opened another page")
-    elif navigate:
-        opened = _open_area(page, source, again=again or bool(tab))
-        if not opened and account_tabs(page)["labels"]:
-            # The list on screen was not opened by this read, so the
-            # account it shows may be any tab's. Its plain address is.
-            opened = _open_area(page, source, again=True)
-        _enter_account(page, source, tab)
     elif looks_signed_out(page):
         raise SessionExpired("ING shows its sign-in page")
     elif _list_area(page.url or "") != source:
         raise ListStopped("the page on screen is not the Postbox")
+    if manual:
+        # Discovery needs no GET permission, but must read the same filtered
+        # document that answered the manual request, not another navigation.
+        origin, address = _document_origin(page), page.url
+        if not _filter_is_max(page):
+            raise ListStopped("the four maximum-period filter fields could not be verified")
     seen = _look(page, scroll)
+    if manual and (_manual_identity(page, tab, source) != identity
+                   or not _filter_is_max(page) or _document_origin(page) != origin
+                   or page.url != address):
+        raise ListStopped("the account, filter or browser document changed during the manual read")
+    area = _checked_area(seen, source, config, opened)
+    if manual and _guarded_batch is not None:
+        # No additional GET is authorized in discovery, or before the fresh
+        # manual list agrees with the completely discovered metadata.
+        if (key not in _guarded_batch["snapshots"]
+                or _view_sample(area)[0] != _guarded_batch["snapshots"][key]):
+            raise ListStopped("the filtered list changed since the complete discovery")
+        area, view = _confirm_manual_get(page, source, tab, config, area, identity)
+        _guarded_batch.update(active=key, view=view)
+    if manual:
+        rows = area["rows"]
+        where = "the Postbox archive" if source == "archive" else "the Postbox"
+        span = (f" (oldest {min(r['date'] for r in rows)}, newest "
+                f"{max(r['date'] for r in rows)})" if rows else "")
+        print(f"ING: {where}: {len(rows)} dated downloadable rows after manual filter{span}.",
+              flush=True)
+    return area
+
+
+def _checked_area(seen, source, config, opened):
+    """The existing all-or-nothing row, date, skip and link checks."""
     where = "the Postbox archive" if source == "archive" else "the Postbox"
     if seen["truncated"]:
         raise ListStopped(f"{where} shows more rows than this app reads at once")
@@ -1589,7 +2200,8 @@ def _accounts(page, source: str) -> List[str]:
     """The accounts `source`'s list is read for, "" for the home account
     first, then every other tab in the order the page shows them. Opens the
     list by its plain address."""
-    _open_area(page, source, again=True)
+    if not _manual_view_matches(page, "", source):
+        _open_area(page, source, again=True)
     bar = _home_bar(page)
     if bar is not None and not bar["labels"]:
         # No row of account tabs at all, which Discover says rather than
@@ -1643,6 +2255,10 @@ LISTING_SECONDS = 600
 _listing: dict = {}
 
 
+def _listing_key(config):
+    return (bool(config.get("include_unread", True)), bool(config.get("read_archive", True)))
+
+
 def _all_rows(page, config: Optional[dict] = None, fresh: bool = False,
               navigate: bool = True) -> List[dict]:
     """The Postbox, and its archive unless read_archive is false, read whole
@@ -1655,14 +2271,23 @@ def _all_rows(page, config: Optional[dict] = None, fresh: bool = False,
     and counted (undated), for Discover to say, as are the rows passed over
     (skipped). A list where no row has a date is not read, and stops."""
     config = config or {}
-    key = (bool(config.get("include_unread", True)), bool(config.get("read_archive", True)))
+    key = _listing_key(config)
+    if _guarded_batch is not None:
+        if (fresh or not navigate or page is not _guarded_batch["page"]
+                or key != _guarded_batch["key"]):
+            raise ListStopped("cannot replace the complete listing during guarded downloads")
+        return _guarded_batch["rows"]
     now = _time.monotonic()
     if (navigate and not fresh and _listing.get("rows") is not None
-            and _listing.get("key") == key and now - _listing.get("at", 0) < LISTING_SECONDS):
+            and _listing.get("key") == key
+            and _listing.get("page") is page
+            and now - _listing.get("at", 0) < LISTING_SECONDS):
         return _listing["rows"]
     _listing.update(undated=0, skipped=dict.fromkeys(SKIPS, 0), accounts=[], no_tabs=[])
     if navigate:
         _listing.pop("rows", None)
+        _listing.pop("page", None)
+        _listing.pop("manual_views", None)
         sources = ["postbox", "archive"] if key[1] else ["postbox"]
     else:
         if looks_signed_out(page):
@@ -1676,6 +2301,7 @@ def _all_rows(page, config: Optional[dict] = None, fresh: bool = False,
     undated_rows = 0
     passed = dict.fromkeys(SKIPS, 0)
     counts: Dict[str, int] = {}
+    snapshots = {}
     for source in sources:
         # A listing opens each list by its own address, never the view the
         # person left on screen, which may hold a search or a filter of
@@ -1685,6 +2311,8 @@ def _all_rows(page, config: Optional[dict] = None, fresh: bool = False,
         for tab in (_accounts(page, source) if navigate else [""]):
             area = _read_area(page, source, config, navigate=navigate, scroll=navigate,
                               again=navigate, tab=tab, just_opened=navigate and not tab)
+            if navigate:
+                snapshots[_view_key(page, source, tab, config)] = _view_sample(area)[0]
             rows += [_row_of(c, source, serial, tab) for c in area["rows"]]
             undated_rows += area["undated"]
             for k, n_passed in area["skipped"].items():
@@ -1699,6 +2327,7 @@ def _all_rows(page, config: Optional[dict] = None, fresh: bool = False,
     _listing.update(undated=undated_rows, skipped=passed, accounts=list(counts.values()))
     if navigate:
         _listing.update(rows=rows, at=now, key=key)
+        _listing.update(page=page, manual_views=snapshots)
     return rows
 
 
@@ -1826,8 +2455,9 @@ def _fresh_href(page, row: dict, config: Optional[dict]) -> str:
     by its type, subject and date and its place among the rows alike, and
     only where the list shows as many alike as it did.
 
-    The list is opened by its own address every time, never read as the tab
-    still shows it from an earlier document. A link may name its row by its
+    Normally the list is opened by its own address every time. Manual
+    mode instead waits for the holder to apply the full-period filter
+    again, obtaining a fresh response before reading its rows. A link may name its row by its
     place in the list as the server holds it when the link is followed, so
     a link read from a page minutes old, with a document come or gone since,
     can lead to its neighbor's PDF."""
@@ -1943,6 +2573,25 @@ def _fetch(page, href: str) -> Optional[bytes]:
     raise RuntimeError("ING answered with something other than a document")
 
 
+def _note_downloaded_row(page, row, config):
+    """Permit one expected read flag change in this active view only."""
+    if not (config or {}).get("include_unread", True):
+        return
+    batch = _guarded_batch
+    if not batch or batch["active"] != _view_key(page, row["source"], row.get("tab") or "", config):
+        return
+    view = batch["view"]
+    if not view:
+        return
+    for i, meta in enumerate(view["sample"][0]):
+        # _fresh_href chose this same signature and occurrence from the
+        # verified list, including any skipped candidates in its rank.
+        if (meta[6:9] == (row["sig"], row["rank"], row["group"])
+                and meta[4] is True and meta[5] == ""):
+            view["read_row"] = i
+            break
+
+
 def download_document(page, title: str, date: str, out_path: Path, occurrence: int = 0,
                       item_hint: str = "", client_hint: str = "", account: str = "", *,
                       category: str, number_rows, twins: int = 1,
@@ -1953,7 +2602,8 @@ def download_document(page, title: str, date: str, out_path: Path, occurrence: i
 
     Its row is found in a recent listing (resolve_item, which raises
     NotToldApart when that cannot be told), and its download link is read
-    again from the Postbox, opened afresh by its address. The PDF is fetched
+    again from the Postbox, opened afresh by its address or refreshed by
+    the holder in manual-period mode. The PDF is fetched
     from inside the page. When ING answers with a page instead, or the fetch
     does not finish, the list is opened afresh once more and the link read
     and fetched again. Nothing is pressed.
@@ -1976,6 +2626,7 @@ def download_document(page, title: str, date: str, out_path: Path, occurrence: i
     for _attempt in range(2):
         href = _fresh_href(page, row, config)
         failed = None
+        _assert_current_get_view(page, row["source"], row.get("tab") or "", config)
         try:
             data = _fetch(page, href)
         except intake.TooLarge:
@@ -1995,10 +2646,13 @@ def download_document(page, title: str, date: str, out_path: Path, occurrence: i
                                SessionExpired, ListStopped)
             log.info("the document dated %s was refused while the list still reads", date)
             return ""
+        else:
+            _assert_current_get_view(page, row["source"], row.get("tab") or "", config)
         if data:
             out_path = Path(out_path)
             out_path.parent.mkdir(parents=True, exist_ok=True)
             shared_folder.write_bytes(out_path, data)
+            _note_downloaded_row(page, row, config)
             return row["item_id"]
     if failed is not None:
         raise failed

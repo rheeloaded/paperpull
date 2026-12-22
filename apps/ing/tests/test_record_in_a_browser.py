@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import ing_docs as docs
 import ing_site as site
+from supervised_page import FIELDS
 from paperpull_core import recorder, redact
 
 pw_api = pytest.importorskip("playwright.sync_api")
@@ -296,11 +297,10 @@ def empty_archive(page, monkeypatch):
     return page
 
 
-def test_an_empty_archive_with_column_headers_is_read_as_empty_once_opened(
+def test_an_empty_archive_with_column_headers_is_read_as_empty_once_filtered(
         empty_archive, monkeypatch):
     """Read as it stands, the notice may be a filter that finds nothing.
-    Right after the list is opened by its own address, it is an empty list
-    (MelleD, #203)."""
+    Only after the maximum filter has been confirmed is it an empty list."""
     before = empty_archive.url
 
     seen = site._look(empty_archive, scroll=False)
@@ -308,8 +308,19 @@ def test_an_empty_archive_with_column_headers_is_read_as_empty_once_opened(
     assert seen["empty"] is True and seen["settled"] is True
     with pytest.raises(site.NotShownEmpty):
         site._read_area(empty_archive, "archive", navigate=False, scroll=False)
-    # The page as the archive's own address opens it, here the same page.
+    # This DOM fixture simulates a holder-confirmed maximum-period list.
+    # The transport/response observer has its own real-browser tests.
+    empty_archive.evaluate("""fields => {
+        for (const [name, value] of Object.entries(fields)) {
+            const input = document.createElement('input');
+            input.name = name;
+            input.value = value;
+            document.body.appendChild(input);
+        }
+    }""", FIELDS)
+    monkeypatch.setattr(site, "_home", {"stored": "", "seen": "", "salt": "", "section": False})
     monkeypatch.setattr(site, "_open_area", lambda page, source, again=False: True)
+    monkeypatch.setattr(site, "_manual_refresh", site._manual_identity)
     area = site._read_area(empty_archive, "archive", scroll=False, again=True)
     assert area["rows"] == area["candidates"] == []
     assert area["undated"] == 0

@@ -7,8 +7,10 @@ name, subject and date here is invented, and no request leaves the machine.
 """
 import io
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+from unittest.mock import patch
 
 import pytest
 from pypdf import PdfWriter
@@ -17,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import storage  # noqa: F401  binds this provider's AppSpec
 import ing_site as site
+from supervised_page import FIELDS
 from paperpull_core import redact
 
 pw_api = pytest.importorskip("playwright.sync_api")
@@ -121,12 +124,16 @@ class Site:
             % (kind, subject, date, version, account, n)
             for n, (kind, subject, date) in enumerate(DOCS[account]))
         notice = "" if rows else "Zu Ihrer Suche können keine Dokumente angezeigt werden"
+        # These original tests exercise tab navigation and row parsing, not
+        # the holder's filter response. The fixture supplies a maximum-filter
+        # list; the real response observer is tested in the supervised browser suite.
+        fields = "".join('<input name="%s" value="%s">' % item for item in FIELDS.items())
         return ('<html><body><nav><a href="/app/obligo">Meine Konten</a>'
-                '<a href="/app/postbox/postbox_archiv">Archiv</a></nav><main>%s'
+                '<a href="/app/postbox/postbox_archiv">Archiv</a></nav><main>%s%s'
                 '<div class="ibbr-table-wrapper-postbox">%s%s</div></main>'
                 '<script>window.clicked = false; document.addEventListener("click",'
                 ' () => { window.clicked = true; }, true);</script></body></html>'
-                % (bar, rows, notice))
+                % (fields, bar, rows, notice))
 
 
 @pytest.fixture
@@ -134,9 +141,12 @@ def bank(monkeypatch):
     monkeypatch.setattr(redact, "_PRIVATE_WORDS", [])
     made = Site()
     state = {"version": 0}
+    # Simulate the already applied holder filter only. The actual identity,
+    # DOM/filter checks, account traversal and download guards still run.
+    monkeypatch.setattr(site, "_manual_refresh", site._manual_identity)
     with pw_api.sync_playwright() as driver:
         browser = driver.chromium.launch(headless=True, args=ARGS)
-        context = browser.new_context()
+        context = browser.new_context(service_workers="block")
 
         def answer(route):
             url = urlsplit(route.request.url)
@@ -175,6 +185,27 @@ def listing(bank):
     return site._all_rows(bank.tab_page, {"read_archive": False}, fresh=True)
 
 
+def download_child(bank, out, numbered):
+    # The holder's reload is simulated on the routed test page. Unlike
+    # discovery, downloads require a confirmed exact GET in the real batch.
+    page = bank.tab_page
+    original = page.expect_response
+
+    @contextmanager
+    def reload_as_holder(predicate, timeout=None):
+        with original(predicate, timeout=10000) as pending:
+            yield pending
+            page.reload(wait_until="domcontentloaded")
+
+    config = {"read_archive": False}
+    with site.guarded_download_batch(page, config):
+        with patch.object(page, "expect_response", reload_as_holder):
+            site.activate_guarded_download_area(page, "postbox", "Mia Muster", config)
+        return site.download_document(page, "Kontoauszug 02/2031", "2031-02-28", out,
+                                      category=site.ACCOUNT, number_rows=numbered,
+                                      config=config, tab="Mia Muster")
+
+
 @pytest.mark.parametrize("mark", ["class", "aria-selected", "aria-current", "superset"])
 def test_each_accounts_rows_are_read_behind_its_own_tab(bank, mark):
     bank.mark = mark
@@ -205,24 +236,24 @@ def test_a_childs_document_is_fetched_from_its_own_tab(bank, tmp_path):
             seen[k] = seen.get(k, 0) + 1
         return numbers
 
-    saved = site.download_document(bank.tab_page, "Kontoauszug 02/2031", "2031-02-28", out,
-                                   category=site.ACCOUNT, number_rows=numbered,
-                                   config={"read_archive": False}, tab="Mia Muster")
+    saved = download_child(bank, out, numbered)
     assert saved and b"document acct1doc0" in out.read_bytes()
     assert bank.tab_page.evaluate("window.clicked") is False
 
 
-def test_tabs_whose_selected_one_cannot_be_told_leave_only_the_home_account_read(bank):
+def test_tabs_whose_selected_one_cannot_be_told_stop_the_listing(bank):
     bank.mark = "none"
-    assert {r["tab"] for r in listing(bank)} == {""}
-    assert site.tabs_not_read() == ["which account tab is selected cannot be told"]
+    with pytest.raises(site.ListStopped, match="which account tab is selected cannot be told"):
+        listing(bank)
+    assert "rows" not in site._listing
     assert not any("x=t" in url for _m, url in bank.requests)
 
 
-def test_two_tab_bars_leave_only_the_home_account_read(bank):
+def test_two_tab_bars_stop_the_listing(bank):
     bank.bar = "two"
-    assert {r["tab"] for r in listing(bank)} == {""}
-    assert site.tabs_not_read() == ["the Postbox shows more than one row of account tabs"]
+    with pytest.raises(site.ListStopped, match="more than one row of account tabs"):
+        listing(bank)
+    assert "rows" not in site._listing
 
 
 def test_a_postbox_with_no_tab_bar_reads_as_it_always_did(bank):
@@ -301,37 +332,38 @@ def test_a_row_of_a_name_and_a_section_word_is_no_account_bar(bank):
     bank.bar = "none"
     bank.sections = "before"
     bank.section_labels = ["Alex Muster", "Archiv"]
-    rows = listing(bank)
-    assert [(r["tab"], r["account_folder"]) for r in rows] == [("", "")]
-    # The name beside the section word is not read, and that is said.
-    assert site.tabs_not_read() == [
-        "a row of account tabs also holds a link to a Postbox section"]
+    with pytest.raises(site.ListStopped, match="a row of account tabs also holds a link to a Postbox section"):
+        listing(bank)
+    assert "rows" not in site._listing
     assert not section_followed(bank)
     census = site.postbox_census(bank.tab_page)
     assert census["account_tab_section_bars"] == 1
     assert census["account_tab_section_bars_with_names"] == 1
 
 
-def test_two_account_bars_beside_a_section_switch_still_leave_only_home_read(bank):
+def test_two_account_bars_beside_a_section_switch_stop_the_listing(bank):
     bank.bar = "two"
     bank.sections = "before"
-    assert {r["tab"] for r in listing(bank)} == {""}
-    assert site.tabs_not_read() == ["the Postbox shows more than one row of account tabs"]
+    with pytest.raises(site.ListStopped, match="more than one row of account tabs"):
+        listing(bank)
+    assert "rows" not in site._listing
     assert not any("x=t" in url for _m, url in bank.requests) and not section_followed(bank)
 
 
 def test_unmarked_tabs_beside_a_section_switch_say_the_selected_one_is_not_told(bank):
     bank.mark = "none"
     bank.sections = "before"
-    assert {r["tab"] for r in listing(bank)} == {""}
-    assert site.tabs_not_read() == ["which account tab is selected cannot be told"]
+    with pytest.raises(site.ListStopped, match="which account tab is selected cannot be told"):
+        listing(bank)
+    assert "rows" not in site._listing
 
 
 def test_a_link_to_add_an_account_beside_a_section_switch_is_refused(bank):
     bank.accounts = ACCOUNTS + ["Konto hinzufügen"]
     bank.sections = "before"
-    assert {r["tab"] for r in listing(bank)} == {""}
-    assert site.tabs_not_read() == ["the account tabs hold a link that is not an account's"]
+    with pytest.raises(site.ListStopped, match="the account tabs hold a link that is not an account's"):
+        listing(bank)
+    assert "rows" not in site._listing
 
 
 def test_tabs_with_a_button_beside_a_section_switch_are_not_read_as_tabs(bank):
@@ -370,9 +402,7 @@ def test_a_childs_document_is_fetched_from_its_tab_beside_a_section_switch(bank,
             seen[k] = seen.get(k, 0) + 1
         return numbers
 
-    saved = site.download_document(bank.tab_page, "Kontoauszug 02/2031", "2031-02-28", out,
-                                   category=site.ACCOUNT, number_rows=numbered,
-                                   config={"read_archive": False}, tab="Mia Muster")
+    saved = download_child(bank, out, numbered)
     assert saved and b"document acct1doc0" in out.read_bytes()
     assert not section_followed(bank)
     assert bank.tab_page.evaluate("window.clicked") is False
@@ -473,10 +503,9 @@ def test_a_section_word_run_into_hidden_words_is_no_token_and_its_row_stops(bank
     bank.sections = "before"
     bank.section_mark = "none"
     bank.section_labels = ["Post-Box" + SQUEEZED % "aktuelle Seite", "Benachrichtigungen"]
-    rows = listing(bank)
-    assert [(r["tab"], r["account_folder"]) for r in rows] == [("", "")]
-    assert site.tabs_not_read() == [
-        "a row of account tabs also holds a link to a Postbox section"]
+    with pytest.raises(site.ListStopped, match="a row of account tabs also holds a link to a Postbox section"):
+        listing(bank)
+    assert "rows" not in site._listing
     assert not section_followed(bank)
 
 

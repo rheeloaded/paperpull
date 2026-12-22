@@ -331,7 +331,19 @@ The `.gitignore` already blocks all of the following. Do not override it.
     requests, which is noted as possible future work. Scalable Capital's
     reload of a Transaktionen page does it for that one tab's page loads
     while the reload lasts, and refuses a redirect off the tab's host before
-    it is followed.
+    it is followed. ING's supervised maximum-period read observes
+    the holder's own filter response without submitting or replaying a form.
+    Before each download group it observes a user-initiated GET of the same
+    filtered list; it keeps the exact address only in memory for that group.
+    It uses tab-local CDP request and response interception to permit only one
+    bodyless main-document GET to that address with an unredirected fresh 200
+    response. Other frames follow the normal ING browser policy. It checks
+    account, filter, document and list metadata before using fresh links and
+    stops if it cannot verify them. When unread documents are included, the
+    next verified GET may reflect only the read-status change of the row
+    whose file was just saved. It does not save filter request bodies or
+    GET approvals. If interception cannot be cancelled or released, the run
+    stops and asks the holder to close the ING browser.
 - **Every browser starts inside its sandbox.** A browser an app starts
   itself goes through the core, which always asks for Chromium's sandbox,
   refuses any setting that would turn it off, takes no switch it has not

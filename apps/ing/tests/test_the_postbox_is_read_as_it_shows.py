@@ -6,6 +6,7 @@ page shows its rows that way is checked only on an account (README)."""
 import base64
 import copy
 import inspect
+import re
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -16,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import ing_site as site
 from paperpull_core import intake
+from supervised_page import SupervisedPage, Element
 
 POSTBOX = "https://banking.ing.de/app/postbox/postbox"
 ARCHIVE = "https://banking.ing.de/app/postbox/postbox_archiv"
@@ -49,14 +51,21 @@ def file_answer(data):
 
 
 class _Count:
-    def __init__(self, n):
-        self.n = n
+    def __init__(self, n, page):
+        self.n, self.page = n, page
+
+    @property
+    def first(self):
+        return self
+
+    def element_handle(self, timeout):
+        return Element(self.page)
 
     def count(self):
         return self.n
 
 
-class Page:
+class Page(SupervisedPage):
     """A tab on ING's banking host. `areas` holds what each list shows, as
     _ROWS_JS would hand it back (or a function of the page), and `files`
     what fetching each link answers. A link not in `files` answers as an
@@ -70,8 +79,11 @@ class Page:
         self.password = False    # ING's sign-in form on screen
         self.version = 0         # goes up with each page opened
         self.gotos, self.looks, self.fetched = [], [], []
+        self.init_supervised()
 
     def goto(self, url, **_):
+        if self.cdp is not None:
+            return self.guarded_goto(url)
         self.gotos.append(url)
         self.version += 1
         self.url = self.lands.get(url, url)
@@ -83,9 +95,12 @@ class Page:
         return "ING Banking"
 
     def locator(self, selector):
-        return _Count(1 if self.password and "password" in selector else 0)
+        return _Count(1 if (self.password and "password" in selector) or
+                      selector == site._PARTS["wrapper"] else 0, self)
 
     def evaluate(self, js, arg=None):
+        if js in ("() => performance.timeOrigin", site._FILTER_STATE_JS):
+            return self.supervised_evaluate(js, arg)
         if isinstance(arg, dict) and "rowSelectors" in arg:
             area = site._list_area(self.url)
             self.looks.append((area, arg["scroll"]))
@@ -93,7 +108,15 @@ class Page:
             seen = seen(self) if callable(seen) else seen
             if isinstance(seen, Exception):
                 raise seen
-            return copy.deepcopy(seen)
+            result = copy.deepcopy(seen)
+            if (self.maximum_address == self.url and not callable(self.areas.get(area))
+                    and isinstance(result, dict) and isinstance(result.get("rows"), list)):
+                for r in result["rows"]:
+                    if isinstance(r, dict) and isinstance(r.get("hrefs"), list):
+                        r["hrefs"] = [re.sub(r"\?1-1\.-rows-", f"?{self.version}-1.-rows-", h)
+                                      if isinstance(h, str) and site._safe_download(h) else h
+                                      for h in r["hrefs"]]
+            return result
         if isinstance(arg, dict) and "mark" in arg and js == site._TABS_JS:
             # A Postbox of one account shows no tab bar (#169).
             return {"list": True, "loose": 0, "found": 0, "bars": []}
@@ -101,7 +124,11 @@ class Page:
             assert "const ppLimit" in js          # read through intake, to its limit
             assert arg["host"] == "banking.ing.de"
             self.fetched.append(arg["url"])
-            answer = self.files.get(arg["url"], {"state": "page", "password": False})
+            address = arg["url"]
+            if (self.maximum_address == self.url and
+                    not callable(self.areas.get(site._list_area(self.url)))):
+                address = re.sub(r"\?\d+-1\.-rows-", "?1-1.-rows-", address)
+            answer = self.files.get(address, {"state": "page", "password": False})
             answer = answer(self) if callable(answer) else answer
             if isinstance(answer, Exception):
                 raise answer
@@ -121,9 +148,16 @@ def numbered(rows):
 
 def fetch_one(page, out, title="Kontoauszug 1/2026", date="2026-01-31", occurrence=0,
               twins=1, config=None):
-    return site.download_document(page, title, date, out, occurrence, category=site.ACCOUNT,
-                                  number_rows=numbered, twins=twins,
-                                  config={"read_archive": False} if config is None else config)
+    config = {"read_archive": False} if config is None else config
+    site._all_rows(page, config)
+    with site.guarded_download_batch(page, config):
+        row = site.resolve_item(page, title, date, "", occurrence, category=site.ACCOUNT,
+                                number_rows=numbered, twins=twins, config=config)
+        if row is None:
+            raise RuntimeError("the Postbox no longer lists this document")
+        site.activate_guarded_download_area(page, row["source"], row.get("tab") or "", config)
+        return site.download_document(page, title, date, out, occurrence, category=site.ACCOUNT,
+                                      number_rows=numbered, twins=twins, config=config)
 
 
 # -- addresses ----------------------------------------------------------------
@@ -301,9 +335,15 @@ def test_the_notice_on_a_list_as_it_stands_is_not_taken_for_an_empty_list(naviga
     which ING keeps on a page whose address carries its session id, and a
     filter that finds nothing shows the same notice."""
     page = Page(url=POSTBOX + ";jsessionid=0?3", areas={"postbox": EMPTY})
-    with pytest.raises(site.NotShownEmpty, match="only right after this app opens it"):
-        site._read_area(page, "postbox", {}, navigate=navigate)
-    assert page.gotos == []
+    if navigate:
+        # Only the verified maximum-period refresh can establish emptiness.
+        assert site._read_area(page, "postbox", {}, navigate=True)["rows"] == []
+        assert len(page.manual_filters) == 1
+        assert page.manual_gets == [] and page.fetched == []
+    else:
+        with pytest.raises(site.NotShownEmpty, match="only right after this app opens it"):
+            site._read_area(page, "postbox", {}, navigate=False)
+        assert page.gotos == [] and page.manual_filters == []
 
 
 def test_each_list_is_opened_by_its_own_address_with_no_session_id():
@@ -323,11 +363,13 @@ def test_rows_alike_are_told_apart_only_by_their_place():
     assert rows[0]["sig"] == rows[1]["sig"] != rows[2]["sig"]
 
 
-def test_reading_a_list_opens_its_address_only_from_another_page():
+def test_reading_a_list_without_a_known_home_opens_its_plain_address_each_time():
     page = Page(url=OBLIGO, areas={"postbox": look(row())})
     site._read_area(page, "postbox", {})
     site._read_area(page, "postbox", {})
-    assert page.gotos == [POSTBOX]
+    assert page.gotos == [POSTBOX, POSTBOX]
+    assert len(page.manual_filters) == 2
+    assert page.manual_gets == [] and page.fetched == []
 
 
 def test_an_address_that_lands_elsewhere_stops_and_a_sign_in_page_ends_the_session():
@@ -572,9 +614,11 @@ def test_a_fetch_the_page_could_not_finish_fails_the_document_or_finds_the_sessi
 
 def test_a_document_is_saved_from_the_link_its_row_shows_now(tmp_path):
     page = Page(areas={"postbox": look(row("d1"))}, files={link("d1"): file_answer(pdf("d1"))})
+    expected = site._all_rows(page, {"read_archive": False})[0]["item_id"]
     got = fetch_one(page, tmp_path / "doc.pdf")
     assert (tmp_path / "doc.pdf").read_bytes() == pdf("d1")
-    assert got == site._listing["rows"][0]["item_id"]
+    assert got == expected
+    assert "rows" not in site._listing
 
 
 def versioned(page):
@@ -583,25 +627,28 @@ def versioned(page):
 
 def test_a_link_that_answers_with_a_page_is_read_again_from_the_list_opened_afresh(tmp_path):
     page = Page(url=OBLIGO, areas={"postbox": versioned})
-    page.files[f"{POSTBOX}?3-1.-rows-0-download"] = file_answer(pdf("d1"))
+    page.files[f"{POSTBOX}?5-1.-rows-0-download"] = file_answer(pdf("d1"))
     assert fetch_one(page, tmp_path / "doc.pdf")
     assert (tmp_path / "doc.pdf").read_bytes() == pdf("d1")
     # The listing opens the list, then each try at the document opens it
     # afresh before its link is read, the second after the first answered
     # with a page.
-    assert page.fetched == [f"{POSTBOX}?2-1.-rows-0-download", f"{POSTBOX}?3-1.-rows-0-download"]
-    assert page.gotos == [POSTBOX, POSTBOX, POSTBOX]
+    assert page.fetched == [f"{POSTBOX}?4-1.-rows-0-download", f"{POSTBOX}?5-1.-rows-0-download"]
+    assert len(page.guarded_gotos) == 2
+    assert page.guarded_gotos == page.manual_gets * 2
+    assert len(page.manual_filters) == 2
 
 
 def test_each_document_reads_its_link_from_its_list_opened_afresh(tmp_path):
     # A link read from the page an earlier document left on screen may name
     # its row by a place in the list that has moved since.
     page = Page(url=POSTBOX, areas={"postbox": versioned})
-    page.files[f"{POSTBOX}?2-1.-rows-0-download"] = file_answer(pdf("d1"))
+    page.files[f"{POSTBOX}?4-1.-rows-0-download"] = file_answer(pdf("d1"))
     site._all_rows(page, {"read_archive": False})
     page.gotos.clear()
     assert fetch_one(page, tmp_path / "doc.pdf")
-    assert page.gotos == [POSTBOX] and page.fetched == [f"{POSTBOX}?2-1.-rows-0-download"]
+    assert page.guarded_gotos == page.manual_gets and len(page.guarded_gotos) == 1
+    assert page.fetched == [f"{POSTBOX}?4-1.-rows-0-download"]
 
 
 def test_a_document_that_twice_answers_with_a_page_fails_and_saves_nothing(tmp_path):
@@ -631,19 +678,21 @@ def test_a_list_showing_another_number_of_documents_alike_is_not_guessed_at(tmp_
                 files={link("a"): file_answer(pdf("a")), link("b"): file_answer(pdf("b"))})
     site._all_rows(page, {"read_archive": False})
     page.areas["postbox"] = look(row("a"), row("b"), row("c"))
-    with pytest.raises(site.NotToldApart):
+    with pytest.raises(site.ListStopped, match="filtered list changed"):
         fetch_one(page, tmp_path / "doc.pdf", twins=2)
-    assert page.fetched == []
+    assert page.fetched == [] and page.manual_gets == []
+    assert not (tmp_path / "doc.pdf").exists()
 
 
 def test_a_document_marked_unread_since_the_listing_is_left_alone(tmp_path):
     page = Page(areas={"postbox": look(row("d1"))}, files={link("d1"): file_answer(pdf("d1"))})
     site._all_rows(page, {"read_archive": False, "include_unread": False})
     page.areas["postbox"] = look(row("d1", unread=True))
-    with pytest.raises(RuntimeError, match="unread"):
+    with pytest.raises(site.ListStopped, match="filtered list changed"):
         fetch_one(page, tmp_path / "doc.pdf",
                   config={"read_archive": False, "include_unread": False})
-    assert page.fetched == []
+    assert page.fetched == [] and page.manual_gets == []
+    assert not (tmp_path / "doc.pdf").exists()
 
 
 @pytest.mark.parametrize("title,since", [
@@ -655,9 +704,14 @@ def test_a_document_the_list_does_not_show_is_not_fetched(tmp_path, title, since
     site._all_rows(page, {"read_archive": False})
     if since:
         page.areas["postbox"] = since
-    with pytest.raises(RuntimeError, match="no longer lists"):
-        fetch_one(page, tmp_path / "doc.pdf", title=title)
-    assert page.fetched == []
+    if since:
+        with pytest.raises(site.ListStopped, match="filtered list changed"):
+            fetch_one(page, tmp_path / "doc.pdf", title=title)
+    else:
+        with pytest.raises(RuntimeError, match="no longer lists"):
+            fetch_one(page, tmp_path / "doc.pdf", title=title)
+    assert page.fetched == [] and page.manual_gets == []
+    assert not (tmp_path / "doc.pdf").exists()
 
 
 # -- what the page is asked to do ----------------------------------------------

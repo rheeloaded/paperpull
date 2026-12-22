@@ -32,6 +32,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import storage  # noqa: F401  binds this provider's AppSpec
 import ing_docs as docs
 import ing_site as site
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from supervised_page import SupervisedPage, Element
 from paperpull_core import intake
 from paperpull_core import storage as core_storage
 from paperpull_core.models import State
@@ -83,14 +85,24 @@ class _Locator:
     def __init__(self, bank, selector):
         self.bank, self.selector = bank, selector
 
+    @property
+    def first(self):
+        return self
+
+    def element_handle(self, timeout):
+        assert timeout == 5000
+        return Element(self.bank)
+
     def count(self):
+        if self.selector == site._PARTS["wrapper"]:
+            return 1
         return 1 if self.bank.password and "password" in self.selector else 0
 
     def inner_text(self, timeout=None):
         return self.bank.body
 
 
-class Bank:
+class Bank(SupervisedPage):
     """ING's banking site in the one tab a run works in.
 
     `lists` holds what the Postbox and its archive show. Each switch below
@@ -117,8 +129,11 @@ class Bank:
         self.gotos, self.looked, self.fetched, self.stale, self.acted = [], [], [], [], []
         self.routed = None           # the handler the app put on navigations
         self.main_frame = "main"     # the page's own frame, as a request names it
+        self.init_supervised()
 
     def goto(self, url, **_):
+        if self.cdp is not None:
+            return self.guarded_goto(url)
         self.gotos.append(url)
         self.version += 1
         self.url = url
@@ -143,6 +158,8 @@ class Bank:
         return _Locator(self, selector)
 
     def evaluate(self, js, arg=None):
+        if js in ("() => performance.timeOrigin", site._FILTER_STATE_JS):
+            return self.supervised_evaluate(js, arg)
         if isinstance(arg, dict) and "rowSelectors" in arg:
             return self._rows()
         if isinstance(arg, dict) and "mark" in arg and js == site._TABS_JS:
@@ -262,7 +279,8 @@ class Home:
         said = " ".join(self.capsys.readouterr().out.split())
         assert self.bank.acted == []
         # Only the two lists are ever opened, by their own addresses.
-        assert set(self.bank.gotos) <= {POSTBOX, ARCHIVE}
+        assert set(self.bank.gotos) - set(self.bank.guarded_gotos) <= {POSTBOX, ARCHIVE}
+        assert set(self.bank.guarded_gotos) <= set(self.bank.manual_gets)
         return code, said
 
     def run_all(self, *flags):
@@ -420,10 +438,11 @@ class BankOfPlaces(Bank):
         self.after_first_fetch = None
 
     def goto(self, url, **kw):
-        super().goto(url, **kw)
+        response = super().goto(url, **kw)
         area = site._list_area(url)
         if area:
             self.shown[area] = list(self.lists[area])
+        return response
 
     def _rows(self):
         area = site._list_area(self.url)
@@ -459,11 +478,20 @@ def test_a_document_arriving_mid_run_moves_no_link_onto_its_neighbor(home):
     bank = home.bank = BankOfPlaces()
     bank.lists["postbox"] = [statement("P3", 3), statement("P2", 2), statement("P1", 1)]
     bank.after_first_fetch = lambda: bank.lists["postbox"].insert(0, tax("NEW", 2026))
-    code, _said = home.run_all()
-    assert code == 0 and home.stopped is None
+    code, said = home.run_all()
+    assert code == 0 and home.stopped is not None
+    assert not home.listed_whole() and "filtered list changed" in said, said
+    assert bank.fetched == ["P3"] and home.on_disk() == ["P3"]
+    # A new discovery may safely continue. No completed document is fetched twice.
+    code, said = home.run_all()
+    assert code == 0 and home.stopped is None, said
+    assert sorted(bank.fetched) == ["NEW", "P1", "P2"]
+    assert home.on_disk() == ["NEW", "P1", "P2", "P3"]
     held = home.held()
-    assert len(held) == 3
+    assert len(held) == 4
     for key, whose_bytes in held.items():
+        if whose_bytes == "NEW":
+            continue
         month = re.search(r"2026-(\d\d)-28", key).group(1)
         assert whose_bytes == "P%d" % int(month), key
 
@@ -666,7 +694,13 @@ def test_a_document_answered_as_signed_out_while_the_list_still_reads_fails_alon
     assert "signed out" not in said
     # Discover opens both lists, each document opens the Postbox for its
     # link, and the refused one opens it once more after the refusal.
-    assert home.bank.gotos == [POSTBOX, ARCHIVE, POSTBOX, POSTBOX, POSTBOX, POSTBOX]
+    # Discovery and activation open their plain lists. Every per-document
+    # refresh (and the recheck of the refusal) uses the one manually
+    # confirmed exact GET address, never an old document link.
+    assert home.bank.gotos[:3] == [POSTBOX, ARCHIVE, POSTBOX]
+    assert len(home.bank.guarded_gotos) == 4
+    assert home.bank.gotos[3:] == home.bank.guarded_gotos
+    assert home.bank.guarded_gotos == home.bank.manual_gets * 4
     assert home.bank.stale == []
     del home.bank.answer_with["P2"]
     code, _said = home.run_all()
