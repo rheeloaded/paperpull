@@ -1343,7 +1343,12 @@ def ensure_card(page, account: str) -> bool:
     # Resume can start on a card whose ending is shared with another. The
     # switcher must establish that the ending is unique before using it.
     close_file_type_dialog(page, quiet=True)
-    for c in list_cards(page) or []:
+    cards = list_cards(page)
+    if not cards:
+        # No switcher, or one that lists no card, as with a single card.
+        # The card on show is the one there is, as on main (list_cards).
+        return _current_card_digits(page) == digits
+    for c in cards:
         if c.get("digits") == digits:
             return _current_card_digits(page) == digits or select_card(page, c)
     log.info("card %s was not found in the switcher", account)
