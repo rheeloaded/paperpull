@@ -530,7 +530,13 @@ def test_login_outside_a_checkout_asks_for_its_own_setup(launcher, tmp_path):
     assert r.returncode == 1
 
 
-@pytest.mark.parametrize("layout", ["checkout", "standalone", "nested-standalone", "symlinked",
+# A checkout's follow-up hands Git Bash's /c/ path to Windows Python, which
+# reads it as C:\c\. The command is for a Mac, so Windows skips those two.
+@pytest.mark.parametrize("layout", [pytest.param("checkout", marks=pytest.mark.skipif(
+                                        WINDOWS, reason="a Mac command run by Windows Python")),
+                                    "standalone", "nested-standalone",
+                                    pytest.param("symlinked", marks=pytest.mark.skipif(
+                                        WINDOWS, reason="a Mac command run by Windows Python")),
                                     "python3-only",
                                     pytest.param("non-executable-python", marks=pytest.mark.skipif(
                                         WINDOWS, reason="requires Unix execute permissions")),
