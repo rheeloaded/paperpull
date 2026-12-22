@@ -942,7 +942,7 @@ def goto_documents(page) -> bool:
         return True
     except (SessionExpired, ListStopped) as e:
         _last_open_stop = e
-        log.info("Billing did not open: %s", e)
+        log.info("Billing did not open: %s", type(e).__name__)
         return False
 
 
@@ -958,7 +958,7 @@ def bill_list_opens(page) -> bool:
         collect_download_docs(page)
         return True
     except (SessionExpired, ListStopped) as e:
-        log.info("the bill list could not be read: %s", e)
+        log.info("the bill list could not be read: %s", type(e).__name__)
         return False
 
 

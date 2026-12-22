@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from paperpull_core.testkit import text_pdf
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -342,6 +343,127 @@ def _discover(tmp_path, monkeypatch, capsys, found):
     app = _app(tmp_path, monkeypatch, found)
     app.cmd_discover()
     return app, " ".join(capsys.readouterr().out.split())
+
+
+@pytest.mark.parametrize("days, cutoff, first_made, second_made", [
+    ("6/1/31 - 8/12/31", "Until 4:10 PM", "2031-08-11T20:10:00Z", "2031-08-12T20:10:00Z"),
+    ("01.06.31 - 12.08.31", "Bis 16:10", "2031-08-11T20:10:00Z", "2031-08-12T20:10:00Z"),
+    ("11/1/31 - 11/30/31", "Until 5:59 PM", "2031-12-01T01:59:00Z", "2031-12-01T06:59:00Z"),
+    ("01.11.31 - 30.11.31", "", "2031-11-30T23:05:00Z", "2031-11-30T23:20:00Z"),
+], ids=["US", "German", "running Pacific", "complete CET"])
+def test_reports_that_may_differ_stop_before_the_table_draws_and_keep_the_saved_copy(
+        tmp_path, monkeypatch, capsys, days, cutoff, first_made, second_made):
+    first = dict(READY, duration=days, createdOn=first_made)
+    second = dict(first, id="r2", createdOn={"value": second_made})
+    unrelated = dict(READY, id="r3")
+    page = _Page([])
+    view = site.Reports(page)
+    view.take([(200, [{"reports": [first, unrelated], "hasMore": True}])])
+    view.take([(200, [{"reports": [second], "hasMore": False}])])
+    page.answer = [f"PDF {days} {cutoff}"]
+    app = _app(tmp_path, monkeypatch, site.listing_of(view))
+
+    old, = site.listing_of(_view(first))
+    app._record_rawdoc(old, site.REPORTS_PAGE)
+    app.discovery.save()
+    doc, = app._select()
+    saved = app.paths.folder_for(doc.category) / "Saved statement.pdf"
+    saved.write_bytes(b"%PDF- previously saved")
+    doc.pdf_path, doc.pdf_filename = str(saved), saved.name
+    app._record(doc, paypal_docs.State.COMPLETED)
+    paths = app.paths.discovery_json, app.paths.progress_json, saved
+    before = [p.read_bytes() for p in paths]
+    app.args.yes = True
+    monkeypatch.setattr(app, "process", lambda *_a, **_k: pytest.fail("reached downloads"))
+
+    with pytest.raises(SystemExit):
+        app.cmd_run("all")
+
+    said = " ".join(capsys.readouterr().out.split())
+    assert "may have been made while the period was still running" in said
+    assert "Save each of them manually" in said
+    assert app.stats["failed"] == 1
+    assert app._already_done(doc)
+    assert [p.read_bytes() for p in paths] == before
+    assert len(app.discovery.data) == 1
+    failure, = app.paths.diagnostics.glob("failure-*.json")
+    facts = json.loads(failure.read_text(encoding="utf-8"))["extra"]["postmortem"]
+    assert facts["unread"] == [{"reads_as": "unread same period",
+                               "status": "ready", "type": "pdf", "period": "named"}]
+
+
+@pytest.mark.parametrize("running_first", [True, False])
+@pytest.mark.parametrize("made", ["2031-08-31T23:59:00Z", "2031-09-01T11:59:00Z", "2031-09-01"],
+                         ids=["last day", "day after before noon UTC", "day after, no time"])
+def test_one_report_made_by_the_day_after_the_period_ends_is_enough_to_stop_the_run(
+        tmp_path, monkeypatch, running_first, made):
+    running = dict(READY, createdOn=made)
+    later = dict(READY, id="r2")
+    rows = (running, later) if running_first else (later, running)
+    app = _app(tmp_path, monkeypatch, site.listing_of(_view(*rows)))
+    app.args.yes = True
+    monkeypatch.setattr(app, "process", lambda *_a, **_k: pytest.fail("reached downloads"))
+
+    with pytest.raises(SystemExit):
+        app.cmd_run("all")
+
+    assert app.discovery.data == {} and app.stats["failed"] == 1
+
+
+@pytest.mark.parametrize("made, running", [
+    ("2031-08-31", True),
+    ("2031-09-01", True),
+    ("2031-09-02", False),
+    ("2031-09-01T11:59:00Z", True),
+    ("2031-09-01T12:00:00Z", False),
+    ("2031-09-01T12:00:30Z", False),
+    ("2031-09-01 18:00:00Z", False),
+    ("2031-09-01T18:00:00z", False),
+    ("2031-09-01t18:00:00z", False),
+    ("2031-02-29T20:00:00Z", False),
+    ("2031-09-01T18:00:00.000+00:00", False),
+    ({"value": "2031-09-01T19:00:00Z"}, False),
+    ("2031-08-31T23:59:00Z", True),
+    ("unknown", False),
+])
+def test_a_report_counts_as_possibly_running_until_noon_utc_the_day_after(made, running):
+    """The last day ends by noon UTC the day after in every time zone, so a
+    report the list says was made later is a whole period's (the review of
+    the third round). Given only a day, the day after stays uncertain."""
+    assert site._made_maybe_running(made, "2031-08-31") is running
+
+
+@pytest.mark.parametrize("copies", [("2031-09-01T18:00:00Z", "2031-09-01T19:00:00Z"),
+                                    ("2031-09-02", "2031-09-03")])
+def test_whole_period_copies_made_after_it_ended_everywhere_are_one_statement(copies):
+    first = dict(READY, createdOn=copies[0])
+    second = dict(READY, id="r2", createdOn=copies[1])
+    found = site.listing_of(_view(first, second))
+    assert len(found) == 1 and not found.unread
+
+
+def test_one_running_report_the_list_gives_twice_is_one_report():
+    """A refresh can give the same report again with a field changed. It is
+    the same report by its id, so it is not two copies (the review of the
+    sixth round)."""
+    running = dict(READY, createdOn="2031-08-31T20:00:00Z", action="DOWNLOAD")
+    again = dict(running, action="Download")
+    found = site.listing_of(_view(running, again))
+    assert len(found) == 1 and not found.unread
+
+
+def test_two_unsaved_running_reports_must_both_be_saved_by_hand(tmp_path, monkeypatch, capsys):
+    first = dict(READY, duration="6/1/31 - 8/12/31 Until 4:10 PM", createdOn="2031-08-11")
+    second = dict(first, id="r2", createdOn="2031-08-12")
+    app = _app(tmp_path, monkeypatch, site.listing_of(_view(first, second)))
+
+    with pytest.raises(SystemExit):
+        app.cmd_discover()
+
+    said = " ".join(capsys.readouterr().out.split())
+    assert "Save each of them manually from PayPal's statements page" in said
+    assert "this app takes" not in said
+    assert app.discovery.data == {}
 
 
 def test_when_none_are_ready_discover_says_they_are_made_on_request_and_fails_nothing(
@@ -708,6 +830,62 @@ class _Table:
         return self.row
 
 
+@pytest.mark.parametrize("copies", ["whole", "expired", "unknown creation", "single running"])
+def test_reports_that_can_be_taken_keep_one_record_and_one_download(tmp_path, monkeypatch, copies):
+    shown = "01.08.31 - 31.08.31"
+    el = _El("Download", tag="button", type="button")
+    el.click = lambda timeout=None: setattr(el, "clicked", el.clicked + 1)
+    tab = _Table([el])
+    tab.url = site.REPORTS_PAGE
+    tab.rows = [f"{shown} PDF Download"]
+    monkeypatch.setattr(site, "_drawn_rows", lambda page: page.rows)
+    monkeypatch.setattr(site, "_table_drawn", lambda page: True)
+    monkeypatch.setattr(site.blob_capture, "arm", lambda page: True)
+
+    first = dict(READY, createdOn="2031-09-02T00:00:00Z")
+    second = dict(READY, id="r2")
+    if copies == "single running":
+        first["createdOn"] = "2031-08-30T20:29:00Z"
+        tab.rows = [f"{shown} Bis 20:29 PDF Download"]
+    elif copies == "unknown creation":
+        del first["createdOn"]
+        first["duration"] += " Until 8:29 PM"
+        second["createdOn"] = "unknown"
+    view = site.Reports(tab)
+    view.take([(200, [{"reports": [first], "hasMore": copies != "single running"}])])
+    if copies != "single running":
+        view.take([(200, [{"reports": [second], "hasMore": copies == "expired"}])])
+    if copies == "expired":
+        expired = dict(READY, id="r3", reportStatus="Expired", createdOn="2031-08-31T20:29:00Z")
+        tab.rows = [f"{shown} Bis 20:29 PDF Expired"]
+        view.take([(200, [{"reports": [expired], "hasMore": False}])])
+        tab.rows = [f"{shown} PDF Download"]
+
+    app = _app(tmp_path, monkeypatch, site.listing_of(view))
+    press_view = site.Reports(tab)
+    press_view.take([(200, [{"reports": [first], "hasMore": view.pages[0][1]}])])
+    monkeypatch.setattr(app, "_on_its_site", lambda: tab)
+    monkeypatch.setattr(app, "check_session", lambda page: None)
+    monkeypatch.setattr(app, "_business_view", lambda page: press_view)
+    loads = iter((view, press_view))
+    monkeypatch.setattr(site, "open_reports", lambda page: next(loads))
+    pdf = text_pdf(["PayPal", "Statement period 08/01/2031 to 08/31/2031"])
+
+    def deliver(page, request, path, **kwargs):
+        request.trigger()
+        return paypal_docs.delivery.place(pdf, path, expect=request.expect)
+
+    monkeypatch.setattr(paypal_docs.delivery, "deliver", deliver)
+    app._dl_dir = tmp_path
+    app.args.yes = True
+    app.cmd_run("all")
+
+    doc, = app._select()
+    saved, = app.paths.folder_for(doc.category).glob("*.pdf")
+    assert saved.read_bytes() == pdf and el.clicked == 1
+    assert app._already_done(doc)
+
+
 @pytest.mark.parametrize("press,asked", [
     ({"tag": "button", "type": "button", "inForm": False}, True),
     ({"tag": "button", "type": None, "inForm": True}, False),        # a form's Download submits
@@ -847,6 +1025,38 @@ def test_a_matching_reload_that_also_got_an_unreadable_answer_is_not_verified(
         [(200, [{"reports": [PENDING], "hasMore": False}])]) > 0)
     with pytest.raises(site.ReportsCutShort):
         app._whole_reports(_Footer(), _view(READY, more=True))
+
+
+@pytest.mark.parametrize("earlier_failure", [False, True], ids=["first failure", "earlier failure"])
+def test_the_download_recheck_stops_for_running_reports_and_says_what_the_failure_file_holds(
+        tmp_path, monkeypatch, capsys, earlier_failure):
+    first = dict(READY, createdOn="2031-08-30T20:10:00Z")
+    second = dict(first, id="r2", createdOn="2031-08-31T20:10:00Z")
+    app = _app(tmp_path, monkeypatch, site.listing_of(_view(first)))
+    app.args.yes = True
+    monkeypatch.setattr(app, "_on_its_site", _AtReports)
+    monkeypatch.setattr(app, "check_session", lambda page: None)
+    monkeypatch.setattr(app, "_business_view", lambda page: _view(first, more=True))
+    monkeypatch.setattr(site, "open_reports", lambda page: _view(first, second))
+    monkeypatch.setattr(site, "statement_request", lambda *_a, **_k: pytest.fail("reached downloads"))
+    if earlier_failure:
+        app.write_failure("find the statement row", site.NO_CONTROL, command="all")
+
+    with pytest.raises(paypal_docs.listing.ListNotRead):
+        app.cmd_run("all")
+
+    said = " ".join(capsys.readouterr().out.split())
+    assert "Save each of them manually" in said
+    promised = "the file this run writes says what kind of value it was" in said.lower()
+    assert promised == (not earlier_failure)
+    failure = _file(tmp_path, "failure-all-*.json")
+    if earlier_failure:
+        assert failure["reason"] == site.NO_CONTROL
+    else:
+        facts = failure["extra"]["postmortem"]
+        assert facts["unread_same_period"] == 1
+        assert facts["unread"] == [{"reads_as": "unread same period",
+                                   "status": "ready", "type": "pdf", "period": "named"}]
 
 
 def test_a_span_inside_a_submit_button_in_a_row_is_never_the_download_pressed(monkeypatch):

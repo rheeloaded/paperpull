@@ -41,7 +41,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from paperpull_core import renaming, saved_copy
+from paperpull_core import renaming, saved_copy, shared_folder
 from paperpull_core import storage as core_storage
 from paperpull_core.models import State
 
@@ -727,14 +727,14 @@ def test_a_copy_that_could_not_be_moved_is_never_vouched_for_through_download_on
         setattr(site, name, hand_over)
     home.monkeypatch.setattr(home.mod, "site", site)
     home.monkeypatch.setattr(app, "check_session", lambda *_a, **_kw: None)
-    moving = Path.replace
+    moving = shared_folder._rename_refusing
 
     def refused(self, target):
         if Path(target).parent == app.paths.manual_review:
             raise OSError("another program holds the file open")
         return moving(self, target)
 
-    home.monkeypatch.setattr(Path, "replace", refused)
+    home.monkeypatch.setattr(shared_folder, "_rename_refusing", refused)
     app.download_one(Blank(), doc, filename)
     assert saved.exists() and saved.stat().st_size < 1000, "the attempt left no copy, so this shows nothing"
     never_vouched_for(home, app)

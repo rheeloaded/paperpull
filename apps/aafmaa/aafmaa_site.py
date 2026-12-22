@@ -424,7 +424,7 @@ def goto_documents(page) -> bool:
             # site's own redirect just after a re-login. Let it land, then
             # judge where it ended up like any other outcome.
             log.info("navigation raced (%s); letting the page settle",
-                     str(e).splitlines()[0][:90])
+                     type(e).__name__)
             try:
                 page.wait_for_load_state("domcontentloaded", timeout=15000)
             except Exception:
@@ -694,7 +694,7 @@ def collect_document_index(page, *, unread=None) -> List[dict]:
     try:
         rows = page.evaluate(_TABLE_JS) or []
     except Exception as e:
-        log.info("could not read the documents table (%s)", type(e).__name__)
+        log.info("could not read the documents table: %s", type(e).__name__)
         if unread is not None:
             unread.append("the documents table could not be read")
         return []
@@ -889,7 +889,7 @@ def _answer_view_disclosure(page) -> bool:
         log.info("disclosure is open but its View button was not found")
     except Exception as e:
         log.info("could not answer the disclosure: %s",
-                 str(e).splitlines()[0][:90])
+                 type(e).__name__)
     return False
 
 def _row_matches(row_doc: dict, title: str, date_text: str, account: str) -> bool:
@@ -935,7 +935,7 @@ def _answer_body(answer) -> bytes:
     try:
         return intake.body(answer)
     except Exception as e:
-        log.info("could not read a PDF answer's body: %s", str(e).splitlines()[0][:90])
+        log.info("could not read a PDF answer's body: %s", type(e).__name__)
         return b""
 
 
@@ -973,7 +973,7 @@ def _ask_again(page, url: str) -> bytes:
         resp = page.context.request.get(url, max_redirects=0, timeout=20000)
         body = intake.body(resp) if resp.ok else b""
     except Exception as e:
-        log.info("asking again failed: %s", str(e).splitlines()[0][:90])
+        log.info("asking again failed: %s", type(e).__name__)
         return b""
     return body if body.startswith(b"%PDF") else b""
 
@@ -1016,7 +1016,7 @@ def download_document_row(page, title: str, date_text: str, account: str,
             return False
         label = _clean(link.first.inner_text(timeout=1500))
     except Exception as e:
-        log.info("could not read the View link: %s", e)
+        log.info("could not read the View link: %s", type(e).__name__)
         return False
     if FORBIDDEN_CONTROL_RE.search(label) or not SAFE_DOC_CONTROL_RE.search(label):
         log.warning("refusing control %r", label[:60])
@@ -1066,7 +1066,7 @@ def download_document_row(page, title: str, date_text: str, account: str,
             link.first.click(timeout=15000)
         except Exception as e:
             log.info("click on the View control did not go through: %s",
-                     str(e).splitlines()[0][:90])
+                     type(e).__name__)
             return False
         deadline = 30.0
         while deadline > 0 and not saved:
@@ -1083,7 +1083,7 @@ def download_document_row(page, title: str, date_text: str, account: str,
                         log.warning("download event delivered a non-PDF")
                         break
                 except Exception as e:
-                    log.info("saving the download failed: %s", e)
+                    log.info("saving the download failed: %s", type(e).__name__)
                     break
             elif answers:
                 answer = answers.pop(0)

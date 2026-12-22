@@ -21,6 +21,7 @@ import os
 import shutil
 import stat
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 
 
@@ -380,6 +381,12 @@ def _rename_refusing(src, dst) -> None:
     for it that Python does not offer, so the C library is asked. OSError
     with one of _NO_SUCH_RENAME where there is none, NFS among them."""
     if os.name == "nt":
+        # Windows refuses a name another file has, but moves a file onto a
+        # second name of its own, a hard link, as if the name were free.
+        # A name that differs only in case is the file's own and is moved.
+        if (os.path.normcase(os.path.abspath(src)) != os.path.normcase(os.path.abspath(dst))
+                and _second_name(src, dst)):
+            raise FileExistsError(errno.EEXIST, "a file has that name", str(dst))
         os.rename(src, dst)
         return
     source, target = os.fsencode(src), os.fsencode(dst)
@@ -401,11 +408,12 @@ def _rename_refusing(src, dst) -> None:
         raise OSError(code, os.strerror(code), str(src), None, str(dst))
 
 
-def move_new(src, dst) -> None:
-    """Move a file to a name in the same folder that nothing has, and never
+def move_new(src, dst, *, staged=True) -> None:
+    """Move a file to a name on the same drive that nothing has, and never
     over a file that has it. FileExistsError when something does, and any
-    other OSError when it cannot be moved. The file stays at src then. src
-    has to be a name nobody else uses, as delivery's is.
+    other OSError when it cannot be moved. The file stays at src then. A staged
+    source is a temporary name its caller cleans up, as delivery's is.
+    Review moves pass staged=False so a failure to remove src is reported.
 
     A drive gets the first of three ways it has. A rename that refuses a
     taken name (_rename_refusing), which a program watching the folder sees
@@ -414,24 +422,39 @@ def move_new(src, dst) -> None:
     drive with neither, the name is looked at and the file moved straight
     after. A file that comes in the instant between those two is replaced,
     and such a drive offers nothing that would close it."""
-    try:
-        _rename_refusing(src, dst)
-        return
-    except OSError as e:
-        if isinstance(e, FileExistsError) or os.name == "nt" or e.errno not in _NO_SUCH_RENAME:
-            raise
-    if _link_new(src, dst):
+    if _move_exclusive(src, dst, staged):
         return
     try:
         # Not lexists, which calls a name free when the drive did not answer.
         os.lstat(dst)
     except FileNotFoundError:
+        # A file could arrive before replace. Keep moves working on drives
+        # that offer neither a refusing rename nor hard links.
         os.replace(src, dst)
         return
     raise FileExistsError(errno.EEXIST, "a file has that name", str(dst))
 
 
-def _link_new(src, dst) -> bool:
+def _move_exclusive(src, dst, staged) -> bool:
+    """Move or raise, or False if neither exclusive operation is available."""
+    try:
+        _rename_refusing(src, dst)
+        return True
+    except OSError as e:
+        if isinstance(e, FileExistsError) or os.name == "nt" or e.errno not in _NO_SUCH_RENAME:
+            raise
+    return _link_new(src, dst, staged)
+
+
+class ReviewSourceChanged(OSError):
+    """The source is no longer the file to move. A checked copy may already be in review."""
+
+    def __init__(self, kept=None):
+        super().__init__(errno.EIO, "the source changed during the move to Manual Review")
+        self.kept = kept
+
+
+def _link_new(src, dst, staged) -> bool:
     """Give the file at src the name dst as well and take src away, or False
     when the drive makes no links. Any other failure is raised, since a
     drive that only lost its answer does have them. The name is never empty and never
@@ -439,20 +462,25 @@ def _link_new(src, dst) -> bool:
     one moved in or written, so one that waits for either of those finds it
     only when it looks through the folder again."""
     try:
-        os.link(src, dst)
+        # A desktop review move carries a symbolic link itself, as rename does.
+        options = {"follow_symlinks": False} if not staged and os.path.islink(src) else {}
+        os.link(src, dst, **options)
     except OSError as e:
         # A network drive can make the link and lose the answer. It then
         # gives an error, or asks again and is told the name is taken, by
         # this very file.
-        if not _second_name(src, dst):
+        if not staged or not _second_name(src, dst):
             if e.errno in _NO_SUCH_LINK:
                 return False
             raise
+    if not staged and not os.path.samestat(os.lstat(src), os.lstat(dst)):
+        raise ReviewSourceChanged()
     try:
         os.unlink(src)
     except OSError:
-        # The file is in its place. delivery takes the other name away later.
-        pass
+        # A caller that staged the file cleans up its private source.
+        if not staged:
+            raise
     return True
 
 
@@ -463,6 +491,184 @@ def _second_name(src, dst) -> bool:
     except OSError:
         return False
     return bool(there.st_ino) and there.st_nlink > 1 and os.path.samestat(there, ours)
+
+
+def move_to_review(source: Path, target: Path, max_path_length=None, *, filename=None,
+                   distinguisher="", copy_only=False) -> Path:
+    """Move to the chosen review name. If it was taken meanwhile, ask for
+    the next name by the original rule. Without a length, raise the
+    collision so the ZIP caller can compare archives and choose its name.
+    PayPal also uses the copy alone when a held file cannot be moved."""
+    from .storage import unique_path
+
+    source, target = Path(source), Path(target)
+    hold(target.parent)
+    hold(source.parent)
+    taken = set()
+    try:
+        before = os.lstat(source)
+        while True:
+            current = os.lstat(source) if taken else before
+            if not os.path.samestat(before, current):
+                raise ReviewSourceChanged()
+            if on_server() and (_is_link(source, current) or not stat.S_ISREG(current.st_mode)
+                                or current.st_nlink > 1):
+                raise OSError(errno.EINVAL, "not a plain file of its own")
+            try:
+                if not copy_only:
+                    try:
+                        move_new(source, target, staged=False)
+                        return target
+                    except OSError as e:
+                        if e.errno != errno.EXDEV and getattr(e, "winerror", None) != _NOT_SAME_DEVICE:
+                            raise
+                    _check_review_removal(source, current)
+                _copy_review_file(source, target, before, copy_only=copy_only)
+                return target
+            except FileExistsError:
+                if max_path_length is None:
+                    raise
+                taken.add(target.name)
+                target = unique_path(target.parent, str(filename or source.name), max_path_length,
+                                     distinguisher=distinguisher, held=taken)
+    except ReviewSourceChanged:
+        raise
+    except OSError as e:
+        raise OSError(e.errno, "could not put the file in Manual Review") from None
+
+
+def _check_review_removal(src, before):
+    """Refuse a known delete failure before copying to another drive."""
+    if getattr(before, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY:
+        raise PermissionError(errno.EACCES, "the review source is read-only")
+    if hasattr(before, "st_flags"):
+        # On macOS, Finder's Locked checkbox sets the immutable flag.
+        flags = before.st_flags | getattr(src.parent.stat(), "st_flags", 0)
+        if flags & (stat.UF_IMMUTABLE | stat.SF_IMMUTABLE | stat.UF_APPEND | stat.SF_APPEND):
+            raise PermissionError(errno.EACCES, "the review source cannot be removed")
+    if os.name == "posix" and not os.access(src.parent, os.W_OK | os.X_OK,
+                                            effective_ids=os.access in os.supports_effective_ids):
+        raise PermissionError(errno.EACCES, "the review source folder refuses removal")
+
+
+def _copy_review_file(src: Path, dst: Path, before, *, copy_only: bool) -> None:
+    """Publish a checked copy. Keep the source through every copy failure."""
+    server = on_server()
+    keep_metadata = not server and not copy_only
+    follow_source = copy_only and not server and stat.S_ISLNK(before.st_mode)
+    if follow_source:
+        before = os.stat(src)
+    if stat.S_ISLNK(before.st_mode) and not server and not copy_only:
+        # shutil.move carries the link itself to the new drive.
+        os.symlink(os.readlink(src), dst)
+        copied = os.lstat(dst)
+    else:
+        if not stat.S_ISREG(before.st_mode):
+            raise OSError(errno.EINVAL, "not a regular review file")
+        if copy_only and before.st_size > READ_LIMIT:
+            # PayPal's read_plain raised ValueError here, before its cleanup.
+            raise ValueError("the review file is too large")
+        if server and before.st_size > READ_LIMIT:
+            raise OSError(errno.EFBIG, "the review file is too large")
+
+        # A private folder lets a failed copy be removed without ever
+        # unlinking the review name. Even its child fits wherever dst fits.
+        length = min(12, len(dst.name) - 2)
+        folder = None
+        if length > 0:
+            for _ in range(100):
+                candidate = dst.parent / os.urandom(6).hex()[:length]
+                try:
+                    candidate.mkdir(mode=0o700)
+                except FileExistsError:
+                    continue
+                except OSError:
+                    # Some shares allow creating files but not folders, and
+                    # say so with one error or another.
+                    break
+                folder = candidate
+                break
+        with ExitStack() as cleanup:
+            if folder is not None:
+                part = folder / "f"
+                cleanup.callback(folder.rmdir)
+                copied = _write_review_copy(src, part, before, keep_metadata, cleanup)
+            else:
+                # Some shares allow files but not subfolders. Finish the
+                # copy under a short exclusive name beside the review name.
+                for _ in range(100):
+                    part = dst.with_name(os.urandom(6).hex()[:len(dst.name)])
+                    if part.name == dst.name.casefold():
+                        continue
+                    try:
+                        copied = _write_review_copy(src, part, before, keep_metadata, cleanup)
+                        break
+                    except FileExistsError:
+                        continue
+                else:
+                    raise OSError(errno.EBUSY, "no free temporary name for the review copy")
+            if copy_only:
+                if not _move_exclusive(part, dst, staged=True):
+                    raise OSError(errno.ENOTSUP, "cannot publish the review copy exclusively")
+            else:
+                # On a plain-rename-only share, move_new checks the name just
+                # before renaming. A file can still arrive between the two.
+                move_new(part, dst)
+    installed = os.lstat(dst)
+    if not os.path.samestat(copied, installed) or copied.st_size != installed.st_size:
+        raise OSError(errno.EIO, "the review copy changed")
+    current = os.stat(src) if follow_source else os.lstat(src)
+    if (not os.path.samestat(before, current) or before.st_size != current.st_size
+            or before.st_mtime_ns != current.st_mtime_ns):
+        raise ReviewSourceChanged(dst)
+    if not copy_only:
+        # A file can still arrive between the check and unlink. Separate
+        # drives have no single move and the complete copy is already kept.
+        # It stays even if the share removes src and then reports an error.
+        src.unlink()
+
+
+def _remove_review_part(part, created):
+    try:
+        there = part.lstat()
+    except FileNotFoundError:
+        return
+    if os.path.samestat(created, there):
+        if os.name == "nt" and not there.st_mode & stat.S_IWRITE:
+            part.chmod(stat.S_IWRITE)
+        part.unlink()
+
+
+def _write_review_copy(src, dst, before, keep_metadata, cleanup):
+    with open_to_read(src, "rb") as source:
+        opened = os.fstat(source.fileno())
+        if (not os.path.samestat(before, opened) or before.st_size != opened.st_size
+                or before.st_mtime_ns != opened.st_mtime_ns):
+            raise ReviewSourceChanged()
+        # The server and PayPal's fallback created data files. Never turn a
+        # shared file into an executable owned by the account doing the copy.
+        mode = stat.S_IMODE(before.st_mode)
+        fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
+                     mode if keep_metadata else mode & 0o666)
+        with os.fdopen(fd, "wb") as out:
+            cleanup.callback(_remove_review_part, dst, os.fstat(fd))
+            remaining = before.st_size
+            while remaining:
+                chunk = source.read(min(remaining, 1 << 20))
+                if not chunk:
+                    raise OSError(errno.EIO, "incomplete review copy")
+                out.write(chunk)
+                remaining -= len(chunk)
+            out.flush()
+            copied = os.fstat(fd)
+            if (source.read(1) or copied.st_size != before.st_size
+                    or os.fstat(source.fileno()).st_mtime_ns != before.st_mtime_ns):
+                raise OSError(errno.EIO, "incomplete review copy")
+            # copystat needs paths for file flags on macOS. The destination
+            # here is still the staged file.
+            if keep_metadata:
+                shutil.copystat(src, dst)
+            return copied
 
 
 def copy_whole(src, path) -> None:

@@ -112,6 +112,9 @@ def census(source: str, where: str = "") -> tuple:
                     continue
                 filed += 1
                 continue
+            if func == "receipt_pdf.move_to_review" and at == "filename":
+                # unique_path already chose the folder. A retry needs its original name.
+                continue
             if func in SHOWN:
                 continue
             if func.startswith("self.") and short in methods and func.count(".") == 1:

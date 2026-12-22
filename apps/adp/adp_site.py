@@ -389,7 +389,7 @@ def goto_documents(page) -> bool:
     try:
         page.goto(BILLING_URL, wait_until="domcontentloaded", timeout=60000)
     except Exception as e:
-        log.info("goto %s failed: %s", BILLING_URL, e)
+        log.info("navigation failed: %s", type(e).__name__)
         return False
     for _ in range(20):
         page.wait_for_timeout(1000)
@@ -452,7 +452,7 @@ def _api_get(page, path: str, key: str) -> Optional[list]:
     try:
         out = page.evaluate(_FETCH_JSON_JS, url) or {}
     except Exception as e:
-        log.warning("statement service failed (%s)", type(e).__name__)
+        log.warning("statement service failed: %s", type(e).__name__)
         return None
     status = out.get("status")
     if status in (204, 404):
@@ -729,7 +729,7 @@ def fetch_statement_pdf(page, url: str, trace: Optional[list] = None, accept: st
         # Larger than a document may be, and not asked for again.
         return None
     except Exception as e:
-        log.info("in-page PDF fetch failed: %s", e)
+        log.info("in-page PDF fetch failed: %s", type(e).__name__)
         if trace is not None:
             trace.append({"note": "in-page fetch failed", "url": redact(url)[:160], "error": str(e)[:120]})
     return _fetch_pdf(page, url)
@@ -855,7 +855,7 @@ def open_tax_statement_check(page) -> bool:
             return False
         found = page.evaluate_handle(_VIEW_STATEMENT_JS)
     except Exception as e:
-        log.info("could not find the tax statement check: %s", e)
+        log.info("could not find the tax statement check: %s", type(e).__name__)
         return False
     try:
         button = found.as_element()
@@ -867,7 +867,7 @@ def open_tax_statement_check(page) -> bool:
             words=_words(), guard=is_safe_control, step="open the identity check")
         return outcome.how != pressing.GONE
     except Exception as e:
-        log.info("could not open the tax statement check: %s", e)
+        log.info("could not open the tax statement check: %s", type(e).__name__)
         return False
     finally:
         try:

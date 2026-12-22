@@ -490,7 +490,7 @@ def switcher_candidates(page) -> list:
     try:
         return page.evaluate(_SWITCHER_JS) or []
     except Exception as e:
-        log.info("account switcher: %s", e)
+        log.info("account switcher: %s", type(e).__name__)
         return []
 
 
@@ -511,7 +511,7 @@ def current_account_label(page) -> str:
                 if kind:
                     return kind
     except Exception as e:
-        log.info("account switcher: %s", e)
+        log.info("account switcher: %s", type(e).__name__)
     # The button was not there under that name. Ask the page itself, the
     # one it marks as selected first.
     for cand in switcher_candidates(page):
@@ -586,7 +586,7 @@ def _follow_billing_nav(page) -> bool:
             dismiss_overlay(page)
             return is_safe_url(page.url or "") and not looks_signed_out(page) and _looks_like_billing(page)
         except Exception as e:
-            log.info("billing nav %s failed: %s", role, e)
+            log.info("billing navigation failed: %s", type(e).__name__)
     return False
 
 
@@ -603,7 +603,7 @@ def goto_documents(page) -> bool:
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
             page.wait_for_timeout(5000)
         except Exception as e:
-            log.info("goto %s failed: %s", url, e)
+            log.info("navigation failed: %s", type(e).__name__)
             continue
         dismiss_overlay(page)
         if looks_signed_out(page):
@@ -772,7 +772,7 @@ def _history_from_buttons(page, today=None, *, unread=None) -> List[dict]:
         for i in range(min(loc.count(), 60)):
             texts.append((loc.nth(i).inner_text(timeout=800) or "").strip())
     except Exception as e:
-        log.info("history buttons could not be read (%s)", type(e).__name__)
+        log.info("history buttons: %s", type(e).__name__)
         if unread is not None:
             unread.append("the history buttons could not all be read")
     return [{"date": iso, "hint": "", "start": ""} for _, _, iso in _date_texts(texts, today)]
@@ -812,7 +812,7 @@ def goto_history(page, capture: Optional[list] = None, *, unread=None) -> bool:
                 break
         page.wait_for_timeout(1500)
     except Exception as e:
-        log.info("opening the bill history failed (%s)", type(e).__name__)
+        log.info("goto history failed: %s", type(e).__name__)
         if unread is not None:
             unread.append("the bill history page did not load")
     finally:
@@ -961,7 +961,7 @@ def _bill_button_for(page, iso_date: str, anchor_year: Optional[int] = None,
     try:
         dated = _dated_buttons(page, today, anchor_year)
     except Exception as e:
-        log.info("bill button lookup failed: %s", e)
+        log.info("bill button lookup failed: %s", type(e).__name__)
         return None, ""
     return _match_bill(dated, iso_date, anchor_year)
 
@@ -1095,7 +1095,7 @@ def _next_beside_list(page):
         handles = page.get_by_role("button").element_handles()[:200]
         states = page.evaluate(_BUTTON_STATES_JS, handles) or []
     except Exception as e:
-        log.info("pager lookup failed (%s)", type(e).__name__)
+        log.info("pager lookup failed: %s", type(e).__name__)
         return None, "unreadable", []
     last = None
     for i, s in enumerate(states):
@@ -1127,7 +1127,7 @@ def _press_next(page, handle) -> str:
         handle.click(timeout=4000)
         return "pressed"
     except Exception as e:
-        log.info("pager next: %s", e)
+        log.info("pager next: %s", type(e).__name__)
         return "click failed"
 
 
@@ -1246,7 +1246,7 @@ def find_bill_button(page, iso_date: str, trace: Optional[list] = None,
     try:
         handles, texts = _read_list(page)
     except Exception as e:
-        log.info("bill button lookup failed: %s", e)
+        log.info("bill button lookup failed: %s", type(e).__name__)
         return None, 0
     dated = _date_texts(texts, today, anchor_year)
     others: list = []
@@ -1309,7 +1309,7 @@ def find_bill_button(page, iso_date: str, trace: Optional[list] = None,
         note["pager"] = "page limit"
         return None, note["turned"]
     except Exception as e:
-        log.info("bill list pages: %s", e)
+        log.info("bill list pages: %s", type(e).__name__)
         note["pager"] = "failed"
         return None, note["turned"]
     finally:
@@ -1342,12 +1342,12 @@ def _press_bill(page, button: BillButton) -> str:
         target = handles[button.index]
         same = page.evaluate(_SAME_ELEMENT_JS, [target, button.handle])
     except Exception as e:
-        log.info("bill list read again: %s", e)
+        log.info("bill list read again: %s", type(e).__name__)
         return "bill list moved"
     try:
         target.click(timeout=5000)
     except Exception as e:
-        log.info("bill button click failed: %s", e)
+        log.info("bill button click failed: %s", type(e).__name__)
         return "click failed"
     return BILL_PRESSED[0] if same else BILL_PRESSED[1]
 
@@ -1599,7 +1599,7 @@ def _try_range_selects(page, iso_date: str, today, note: dict):
                 page.wait_for_timeout(2500)
                 return True, year
     except Exception as e:
-        log.info("date range select: %s", e)
+        log.info("date range select: %s", type(e).__name__)
     if missed:
         note["kind"] = "a dropdown could not be read"
         log.info("no date range chosen for %s, a dropdown could not be read", iso_date)
@@ -1660,7 +1660,7 @@ def widen_range(page, iso_date: str, trace: Optional[list] = None,
     except Exception as e:
         # A timed-out click may still have landed, so it is not pressed again.
         note["opener_click"] = type(e).__name__
-        log.info("date range opener: %s", e)
+        log.info("date range opener: %s", type(e).__name__)
 
     # The menu can open a moment after the click, so it is looked for a
     # few times, and the opener is never pressed again.
@@ -1720,7 +1720,7 @@ def widen_range(page, iso_date: str, trace: Optional[list] = None,
                     break
         page.wait_for_timeout(2500)
     except Exception as e:
-        log.info("date range option: %s", e)
+        log.info("date range option: %s", type(e).__name__)
     return done((True, year))
 
 
@@ -1886,7 +1886,7 @@ def _take_viewer(page, out_path: Path, trace: Optional[list]) -> bool:
                         shared_folder.write_bytes(out_path, data)
                         return True
         except Exception as e:
-            log.info("viewer read failed: %s", e)
+            log.info("viewer read failed: %s", type(e).__name__)
     return False
 
 
@@ -2260,7 +2260,7 @@ def download_bill(page, dl_dir, iso_date: str, out_path, hint: str = "",
         page.goto(BILLING_CANDIDATES[0], wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(4000)
     except Exception as e:
-        log.info("could not open the billing center for %s: %s", iso_date, e)
+        log.info("could not open the billing center: %s", type(e).__name__)
         return False
     if looks_signed_out(page) or not is_safe_url(page.url or ""):
         return False

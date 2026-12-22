@@ -257,7 +257,7 @@ def goto_documents(page) -> bool:
             if page.locator(FALLBACK["doc_row"]).count() > 0:
                 return True
         except Exception as e:
-            log.info("documents URL %s failed: %s", url, e)
+            log.info("navigation to documents failed: %s", type(e).__name__)
     # fall back to a nav link named Documents/Statements
     try:
         link = page.get_by_role("link", name=re.compile(r"(documents?|statements?)", re.I))
@@ -471,7 +471,7 @@ def select_tax_year(page, year: str) -> bool:
             except Exception:
                 pass
     except Exception as e:
-        log.info("tax-year select failed for %s: %s", year, e)
+        log.info("tax-year select failed: %s", type(e).__name__)
     return False
 
 
@@ -583,7 +583,7 @@ def set_document_type(page, label: str) -> bool:
                 page.wait_for_timeout(2500)
                 return True
     except Exception as e:
-        log.info("document-type filter failed for %s: %s", label, e)
+        log.info("document-type filter failed: %s", type(e).__name__)
     return False
 
 
@@ -665,7 +665,7 @@ def resolve_tax_file_links(page, account: str, title: str) -> List[str]:
                 .filter(h => h && !/^#/.test(h));
         }""") or []
     except Exception as e:
-        log.info("tax dialog failed for %s / %s: %s", account, title, e)
+        log.info("tax dialog failed: %s", type(e).__name__)
     finally:
         close_tax_dialog(page)
     return hrefs

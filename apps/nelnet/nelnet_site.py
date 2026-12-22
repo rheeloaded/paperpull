@@ -411,7 +411,7 @@ def goto_documents(page) -> bool:
     try:
         page.goto(INBOX_URL, wait_until="domcontentloaded", timeout=60000)
     except Exception as e:
-        log.info("goto %s failed: %s", INBOX_URL, e)
+        log.info("navigation failed: %s", type(e).__name__)
         return False
     dismiss_overlay(page)
     if looks_signed_out(page):
@@ -613,7 +613,7 @@ def _goto_tax(page) -> Optional[bool]:
         response = page.goto(TAX_URL, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(3000)
     except Exception as e:
-        log.info("Tax Info did not open (%s)", type(e).__name__)
+        log.info("navigation failed: %s", type(e).__name__)
         return None
     dismiss_overlay(page)
     if ((page.url or "").startswith("chrome-error://") or looks_signed_out(page)
@@ -766,7 +766,7 @@ def _inbox_control(page, iso: str, title: str):
             if not _press_pager(page, _NEXT_PAGE):
                 break
     except ListStopped as stop:
-        log.info("the inbox list stopped while looking for %s, %s", iso, stop)
+        log.info("the inbox list stopped while looking for the document: %s", type(stop).__name__)
         raise
     return None, ""
 
