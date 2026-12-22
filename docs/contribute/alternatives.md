@@ -111,13 +111,15 @@ or code to chat. [Desktop platforms](https://docs.github.com/en/desktop/installi
 2. Use [ChatGPT desktop](https://learn.chatgpt.com/docs/app) if available
    or the [manual path](#free-account). With a local assistant, return to
    step 6 in the main guide and let it do setup and tests. If using chat
-   only, run `git switch -c add-provider` for the branch in manual step 3.
+   only, run `git switch -c add-<provider>` for the branch in manual step 3.
+   Replace `<provider>` in both commands with the short name the assistant
+   gives you, as in `add-cedarharbor`.
    [Local commands](https://learn.chatgpt.com/docs/environments/local-environment)
    (last verified 2026-12-21).
 3. Have the assistant check the destination, prepare the commit and
    explain each command for approval. For manual work it must name the
    exact files and supply each line. After review and approval upload
-   the manual branch with `git push -u origin add-provider`. If asked for
+   the manual branch with `git push -u origin add-<provider>`. If asked for
    a password or token, cancel and ask for sign-in help.
 4. On the original project's Pull requests page choose **New pull request**
    and compare across forks. Select your fork and branch. Check the

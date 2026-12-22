@@ -19,7 +19,7 @@ and [alternatives](alternatives.md), last verified 2026-12-21.
 | --- | --- | --- | --- |
 | Record and test | PaperPull installer and Edge or Chrome. No terminal. | Matching disk image and Chrome or Edge. No terminal. | Browser, Git, Python and venv. Clone, change folder, list files, run setup and launch the panel. Five commands, then Ctrl+C to stop. |
 | Build locally | GitHub Desktop, ChatGPT desktop or Claude desktop, Python and Git if missing. Check launcher permissions before committing. | Same installs. Check the Git installation prompt and the downloaded folder. | Git, Python with venv, GitHub CLI and a local assistant if available. Browser sign-in with `gh auth login`, clone the fork, `cd paperpull`, `ls`. Four starting commands after installation. |
-| Free chat with manual edits | Use PowerShell in the downloaded folder, `dir` and `.\setup-all.bat`. | Use Terminal, `cd` with the folder, `ls` and `./setup-all.command`. | Same four starting commands as building locally, then `git switch -c add-provider` and `./setup-all.command`. |
+| Free chat with manual edits | Use PowerShell in the downloaded folder, `dir` and `.\setup-all.bat`. | Use Terminal, `cd` with the folder, `ls` and `./setup-all.command`. | Same four starting commands as building locally, then `git switch -c add-<provider>` and `./setup-all.command`. |
 
 For a local build, also allow for a browser, a test browser and the
 packages installed by setup. The local assistant can handle commands

@@ -1,6 +1,7 @@
 """Build a first shell in a small checkout. Never run a real account."""
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -108,6 +109,18 @@ for action in (site.collect_documents, site.download_document):
     else:
         raise AssertionError("a shell must refuse")
 '''], cwd=app, check=True, env=dict(os.environ, PYTHONPATH=str(REPO / "core")))
+
+
+def test_the_blocklist_refuses_account_actions_even_beside_a_document_label(checkout):
+    new_app.main(ARGS, checkout)
+    site = runpy.run_path(str(checkout / "apps" / SLUG / f"{SLUG}_site.py"))
+    forbidden = site["FORBIDDEN_CONTROL_RE"]
+    assert not forbidden.search("Download PDF")
+    for label in ("Pay now", "Transfer", "Wire", "Withdraw", "Redeem", "Buy", "Place order",
+                  "Upload", "Go paperless", "Enroll", "Dispute", "Edit", "Change", "Update",
+                  "Submit", "Confirm", "Delete", "Cancel", "Close account", "Close my account",
+                  "Mark as read", "Sign out"):
+        assert forbidden.search("Download PDF | " + label), label
 
 
 def test_shell_registration_only_adds_names_and_diagnose_uses_the_same_scope(checkout):

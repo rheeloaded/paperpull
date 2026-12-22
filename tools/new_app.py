@@ -153,13 +153,14 @@ and document identity before implementing either of the two refusals.
     site = site.replace("_host_allows(url, ALLOWED_HOSTS)", "_host_allows(url, ALLOWED_HOSTS, subdomains=False)")
     site = replace_section(site, '"the recording. The', "# The words as",
                            '"the recording. Keep it private and describe the steps.")\n\n\n')
-    site = replace_section(site, "# HARD SAFETY", "def is_safe_control", r'''# TODO Survey labels only. This shell never presses even a matching control.
-# Review every label, surrounding action and destination before any press.
-FORBIDDEN_CONTROL_RE = re.compile(r"pay|transfer|submit|confirm|enroll|redeem|delete|change|edit|dispute", re.I)
-SAFE_DOC_CONTROL_RE = re.compile(r"\ADownload PDF\Z", re.I)
-
-
-''')
+    site = replace_section(site, "# HARD SAFETY", "FORBIDDEN_CONTROL_RE =",
+                           "# TODO Survey labels only. This shell never presses even a matching control.\n"
+                           "# Tune the blocklist to the provider before removing this app from CLICK_NOTHING.\n"
+                           "# Review every label, surrounding action and destination before any press.\n")
+    site = replace_section(site, "    # Claims and policies", r'    r"\bapply\b',
+                           r'''    r"\bredeem|\bclose\s+(?:[\w'-]+\s+){0,3}?accounts?\b|"''' "\n")
+    site = replace_section(site, "SAFE_DOC_CONTROL_RE =", "def is_safe_control",
+                           r'SAFE_DOC_CONTROL_RE = re.compile(r"\ADownload PDF\Z", re.I)' "\n\n\n")
     files["progressive_site.py"] = site.replace("the cards list", "on the list")
     engine = files["progressive_docs.py"]
     engine = replace_section(engine, '"""', "from __future__", '''"""Not built. This shell presses nothing and downloads nothing.
