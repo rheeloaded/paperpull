@@ -79,6 +79,11 @@ test dependencies. Never confuse a skipped test with a pass.
   there and keep the account's documents folder and browser profile
   outside the checkout. Check the provider and folder with them before
   [Get help and Record steps](../testing-a-provider.md#sign-in).
+- Have the person finish verification before starting Record. Even a page
+  with **Sign out** can still ask for a code. The starter lacks
+  [Rocket Mortgage's preflight check](../app-patterns.md#when-record-must-wait).
+  For a similar site, test that Record refuses verification prompts and
+  recognizes another site's check frame without reading its contents.
 
 ## Privacy boundary
 

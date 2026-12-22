@@ -7,18 +7,20 @@ and myPay starts on the open page. A shared function can check returned bytes.
 Which request identifies one document and what proves a complete list still
 belong to the provider.
 
-Audited commit `e5423dc547f0b0a7ac4b860671474c801f8cf633`. This is a local
-source review as of 2026-12-22. [The inventory](app-patterns.json) gives the
-allowed answers, evidence in tag order, app lists for each pattern and the
-exact dimensions compared here. Paths and original line numbers refer to
-that commit. No providers were contacted.
+Audited commit `005e40f8d13355f6d81ec245e2fd7cd0070571fd`. Rocket Mortgage
+is the only app added or changed since the original survey at
+`e5423dc547f0b0a7ac4b860671474c801f8cf633`. Line numbers refer to that
+original commit. This is a local source review as of 2026-12-22.
+[The inventory](app-patterns.json) gives the allowed answers, evidence in
+tag order, app lists for each pattern and the exact dimensions compared
+here. No providers were contacted.
 
 ## Findings
 
-There are **124 apps** across seven panel groups. The two provider tables
+There are **125 apps** across seven panel groups. The two provider tables
 and `gui/providers.json` agree on the set. There are 102 supported apps,
-17 waiting for a tester and five shells. The comparisons exclude the
-five shells because they have no document route. Each app counts once,
+17 waiting for a tester and six shells. The comparisons exclude the
+shells because they have no document route. Each app counts once,
 with the full set of alternatives on each axis. A fallback adds a tag
 even when another way usually works. Two apps match only when all their
 tags match.
@@ -42,7 +44,7 @@ apps, the 40 in banks, cards and payments have 38 combinations on the
 second comparison. All 27 bills and utilities apps differ on that
 comparison, as do all 16 shopping apps within their group.
 
-- All 124 engines can attach to a sign-in browser with its own profile.
+- All 125 engines can attach to a sign-in browser with its own profile.
   Of the 119 built routes, 69 can reopen the provider through a callback,
   33 require a provider tab and 17 manage recovery locally. A direct URL
   says little about whether a session survives opening another tab.
@@ -50,20 +52,20 @@ comparison, as do all 16 shopping apps within their group.
   data in two and calculated periods in two. Fifteen apps mix sources.
   History by date (39), pages (40) and multiple accounts (39) overlap.
 - **21 use shared delivery**. Six call `deliver`, 14 call `place` and two
-  call `render`. PayPal uses two of these. For the question in #362, 103 apps
-  lack these calls. Of those, 98 have local delivery and five have no route.
+  call `render`. PayPal uses two of these. For the question in #362, 104 apps
+  lack these calls. Of those, 98 have local delivery and six have no route.
   Lower-level capture, printing and PDF checks are shared more widely.
   All 21 use `StrictDelivery` in tests.
 - Every built app uses progress, an index and list checkpoints. Keeping a
   successful key even when the file is gone prevents an import followed
   by deletion from triggering another download. An account, document
   kind, date or occurrence can change which records a key must separate.
-- **20,683 tests collected** in the 124 app suites. A shell alone can have
+- **20,872 tests collected** in the 125 app suites. A shell alone can have
   292 tests. Account evidence is a separate reading of the two tables,
   provider READMEs and `CHANGELOG.md`. There are 65 reported runs or
   confirmations, 28 limited reports, three attempts, two accounts without
   target documents, one archive-only report, two fresh pilots pending,
-  13 explicitly untested and ten unknown. Historical evidence covers only
+  14 explicitly untested and ten unknown. Historical evidence covers only
   the scope described there. For example, BW-Bank reports batch results
   while its panel route still awaits testing.
 
@@ -79,21 +81,21 @@ text, before any cost of interfaces, exceptions or tests.
 
 | Function | Apps | Lines | Repeated lines | Work |
 | --- | --- | --- | --- | --- |
-| `journal()` | 122 | 1,412 | 1,400 | Create the journal on demand |
-| `requests()` | 117 | 1,363 | 1,351 | Start observing calls on first use |
-| `cmd_verify()` | 106 | 2,014 | 1,995 | Check indexed files |
-| `_record()` | 105 | 1,155 | 1,144 | Store a processing result |
-| `_already_done()` | 102 | 2,413 | 2,389 | Honor progress and redownload policy |
-| `close()` | 101 | 1,472 | 1,455 | Release only owned resources |
-| `_in_scope()` | 100 | 1,511 | 1,495 | Filter kind and date |
-| `browser()` | 97 | 2,522 | 2,496 | Attach or open a browser context |
-| `_pilot_report()` | 94 | 2,632 | 2,604 | Summarize the pilot |
-| `_write_row()` | 81 | 1,663 | 1,640 | Append the document index row |
+| `journal()` | 123 | 1,422 | 1,410 | Create the journal on demand |
+| `requests()` | 118 | 1,373 | 1,361 | Start observing calls on first use |
+| `cmd_verify()` | 107 | 2,033 | 2,014 | Check indexed files |
+| `_record()` | 106 | 1,166 | 1,155 | Store a processing result |
+| `_already_done()` | 103 | 2,437 | 2,413 | Honor progress and redownload policy |
+| `close()` | 102 | 1,486 | 1,469 | Release only owned resources |
+| `_in_scope()` | 101 | 1,525 | 1,509 | Filter kind and date |
+| `browser()` | 98 | 2,548 | 2,522 | Attach or open a browser context |
+| `_pilot_report()` | 95 | 2,660 | 2,632 | Summarize the pilot |
+| `_write_row()` | 82 | 1,683 | 1,660 | Append the document index row |
 
 This table shows groups spanning at least 80 apps and 1,100 lines, taking
-the most widespread match per function name. These ten groups total 18,157
-lines, of which 17,969 repeat. Smaller repeated functions include
-`ask` in 110 apps (770 lines). Even a large local capture routine
+the most widespread match per function name. These ten groups total 18,333
+lines, of which 18,145 repeat. Smaller repeated functions include
+`ask` in 111 apps (777 lines). Even a large local capture routine
 can be less uniform. One identical `_catch_pdf` group spans four apps and
 764 lines. Similar logic with different selectors or order will not match.
 
@@ -102,15 +104,15 @@ journal, request census, browser lifetime, progress and verification code.
 The biggest matches by line count are pilot reporting, browser setup and
 duplicate checks. A fix in any of those should reach the other copies.
 Use configuration for stable facts already represented by `AppSpec`,
-folders, columns and document rules. A small template could set up a
-disabled shell and its tests. The 111 distinct routes give little support to
+folders, columns and document rules. The starter sets up a disabled
+shell and its tests. The 111 distinct routes give little support to
 a generator that chooses a complete template based on business category.
 Leave evidence for empty pages, allowed destinations, safe actions,
 account boundaries and file identity with the person mapping the provider.
 
 ## Where the guides need context
 
-These are differences at the audited commit. Several documents preserve
+These locations refer to the original survey. Several documents preserve
 earlier designs and measurements. The safety requirements for new work
 still apply.
 
@@ -124,16 +126,16 @@ still apply.
 | `docs/adding-a-provider.md` lines 330 to 340 | The `tabs.on_its_site` recipe covers 102 built engines. Some manage tabs separately. See `apps/uber/uber_receipts.py` in `_on_its_site` for two services and `apps/wealthfront/wealthfront_docs.py` in `page` for a new tab on attachment. |
 | `CONTRIBUTING.md` lines 83 to 84 and 431 to 451 and `.github/PULL_REQUEST_TEMPLATE.md` lines 33 to 35 | A real pilot and repeat run describe a finished contribution. There are also accepted shells that cannot list yet. See `apps/progressive/progressive_site.py` in `collect_documents` and `gui/tests/test_a_first_shell_in_the_panel.py`. |
 | `PROVIDERS.md` line 18 | ADP says nothing clicked. Its tax route uses `pressing.press_once` in `apps/adp/adp_site.py` line 855. `README.md` line 108 describes this identity check. |
-| `docs/delivery-architecture.md` lines 4, 104 to 116, 131 to 152 and 215 | The 48 and 61 app snapshots and the Discover example predate the current routes. See `apps/discovercard/discovercard_site.py` in `statement_links` and `discovercard_collect_via_api` for HTML, and `apps/discoverbank/discoverbank_site.py` in `discoverbank_collect` for JSON. The attachment count is now 124. |
+| `docs/delivery-architecture.md` lines 4, 104 to 116, 131 to 152 and 215 | The 48 and 61 app snapshots and the Discover example predate the current routes. See `apps/discovercard/discovercard_site.py` in `statement_links` and `discovercard_collect_via_api` for HTML, and `apps/discoverbank/discoverbank_site.py` in `discoverbank_collect` for JSON. The attachment count is now 125. |
 | `docs/delivery-architecture.md` lines 234 to 255 | Compare the proposed request with `core/paperpull_core/delivery.py` lines 115, 486, 617 and 663. A trigger, existing bytes and drawing now have separate entry points. |
-| `docs/failure-diagnostics.md` lines 289, 425 and 438 to 442 | The 48 app count and pending request census are historical. All 124 engines call `failure.write_failure` and 121 construct `api_census.Requests`, defined in `core/paperpull_core/api_census.py` line 158. |
+| `docs/failure-diagnostics.md` lines 289, 425 and 438 to 442 | The 48 app count and pending request census are historical. All 125 engines call `failure.write_failure` and 122 construct `api_census.Requests`, defined in `core/paperpull_core/api_census.py` line 158. |
 | `docs/file-naming.md` lines 3, 386 and 461 | The design and its sample predate `naming.render_path` and `storage.build_pdf_filename` in core. Amex now supplies the card label when switching and preserves an empty field for one card in `apps/amex/amex_docs.py` lines 480 to 512. |
 | `docs/testing-a-provider.md` lines 124 to 129 | Separate the recorder from the panel's sign-in watch. `core/paperpull_core/signin_watch.py` reads local tab addresses and titles for eligible providers without reading sign-in fields. See `plan_for` and the `NOT_MAPPED` check. |
 | `docs/testing-a-provider.md` lines 80 to 83 and 410 to 413 | The Windows signing descriptions differ. `tools/windows_sign.py` in `check_signed_files` checks signed artifacts. This audit did not inspect a released installer. |
 
 ## Reading the patterns
 
-The 95 patterns below use all 124 directories, including dormant
+The 95 patterns below use all 125 directories, including dormant
 infrastructure in shells. Rows overlap. `Local` means the provider supplies the operation or
 policy. A local operation can call a lower-level module in the same table.
 Core names refer to `core/paperpull_core/`. The inventory distinguishes
@@ -146,126 +148,126 @@ or provider entry where the question remains open.
 
 | Pattern | Apps | Core or local | Interpretation |
 | --- | --- | --- | --- |
-| Attach and keep a profile | 124/124 | `browser.open_signin_browser` | Open the configured profile, then attach to the signed-in window. |
-| Watch for sign-in | 108/124 | `signin_watch.plan_for` | Panel only. The application still checks the page. |
-| Reopen on the provider | 69/124 | `tabs.on_its_site` | Supply a provider-specific way back. |
-| Require an existing tab | 33/124 | `tabs.on_its_site` | Stop without the required session. |
-| Local tab handling | 17/124 | Local | Check page ownership in the app. |
-| Address navigation | 100/124 | Local | Includes direct fallbacks and routes followed by a press. |
-| Control navigation | 26/124 | Local | The site supplies the labels, order and page checks. |
-| Start on the open page | 15/124 | Local | The person or a prior step has reached the right page. |
+| Attach and keep a profile | 125/125 | `browser.open_signin_browser` | Open the configured profile, then attach to the signed-in window. |
+| Watch for sign-in | 108/125 | `signin_watch.plan_for` | Panel only. The application still checks the page. |
+| Reopen on the provider | 69/125 | `tabs.on_its_site` | Supply a provider-specific way back. |
+| Require an existing tab | 33/125 | `tabs.on_its_site` | Stop without the required session. |
+| Local tab handling | 17/125 | Local | Check page ownership in the app. |
+| Address navigation | 100/125 | Local | Includes direct fallbacks and routes followed by a press. |
+| Control navigation | 26/125 | Local | The site supplies the labels, order and page checks. |
+| Start on the open page | 15/125 | Local | The person or a prior step has reached the right page. |
 
 ### Discovery and history
 
 | Pattern | Apps | Core or local | Interpretation |
 | --- | --- | --- | --- |
-| HTML list | 72/124 | Local | Read rows, links or choices. A virtualized table may show only part of a list. |
-| JSON list | 51/124 | Local | Hear a list answer or ask for it from a known endpoint. |
-| GraphQL | 9/124 | Local | Check the operation and response shape, including continuation signals. |
-| Embedded page data | 2/124 | Local | Apple Store order data and Venmo layout evidence have different jobs. |
-| Calculated periods | 2/124 | Local | Enumerate possible statements by period and verify what exists. |
-| Multiple list sources | 15/124 | Local | Consult the individual source tags before choosing an example. |
-| Next page or offset | 40/124 | Local | Follow the pager or page number and check for repeated or missing rows. |
-| Continuation token | 8/124 | Local | Use the returned cursor. Detect loops or incomplete replies. |
-| Year or date bounds | 39/124 | Local | Include each applicable period. A date in a title alone does not count. |
-| Expand history | 23/124 | Local | Press a control for additional rows. |
-| Scrolling history | 5/124 | Local | Look for rows loaded by scrolling. |
-| Mailbox folders | 7/124 | Local | Cover the separate archive or message folders. |
-| Refuse unhandled pages | 18/124 | Local | Detect a page or continuation the reader cannot safely follow. |
-| Several accounts or cards | 39/124 | Local | Includes account groups and employers returned together. |
-| Switch account or group | 11/124 | Local | Choose or expand an account in the interface. |
-| Single account scope | 21/124 | Local | The route is limited to a selected or verified account. |
+| HTML list | 72/125 | Local | Read rows, links or choices. A virtualized table may show only part of a list. |
+| JSON list | 51/125 | Local | Hear a list answer or ask for it from a known endpoint. |
+| GraphQL | 9/125 | Local | Check the operation and response shape, including continuation signals. |
+| Embedded page data | 2/125 | Local | Apple Store order data and Venmo layout evidence have different jobs. |
+| Calculated periods | 2/125 | Local | Enumerate possible statements by period and verify what exists. |
+| Multiple list sources | 15/125 | Local | Consult the individual source tags before choosing an example. |
+| Next page or offset | 40/125 | Local | Follow the pager or page number and check for repeated or missing rows. |
+| Continuation token | 8/125 | Local | Use the returned cursor. Detect loops or incomplete replies. |
+| Year or date bounds | 39/125 | Local | Include each applicable period. A date in a title alone does not count. |
+| Expand history | 23/125 | Local | Press a control for additional rows. |
+| Scrolling history | 5/125 | Local | Look for rows loaded by scrolling. |
+| Mailbox folders | 7/125 | Local | Cover the separate archive or message folders. |
+| Refuse unhandled pages | 18/125 | Local | Detect a page or continuation the reader cannot safely follow. |
+| Several accounts or cards | 39/125 | Local | Includes account groups and employers returned together. |
+| Switch account or group | 11/125 | Local | Choose or expand an account in the interface. |
+| Single account scope | 21/125 | Local | The route is limited to a selected or verified account. |
 
 ### Delivery
 
 | Pattern | Apps | Core or local | Interpretation |
 | --- | --- | --- | --- |
-| File URL | 43/124 | Local | Use a file address from a row, response or validated route. |
-| Inside the page | 57/124 | Local | Use a page request or its own client. |
-| Separate request | 41/124 | Local | Request the bytes outside the page. Check destination and redirects. |
-| Capture an answer | 20/124 | Local | Keep document data from an answer associated with the action. |
-| Blob | 21/124 | Local | Take bytes from an in-memory object or a blob download. |
-| New tab or popup | 25/124 | Local | Correlate the tab with the action. Opening an ordinary navigation tab does not count. |
-| Browser download | 38/124 | Local | Arm before pressing and distinguish the event from its saved copy. |
-| Download directory | 21/124 | Local | Inspect a snapshot or use a capture that checks the folder. |
-| Print a page | 26/124 | `receipt_pdf` | Render a page, frame or prepared HTML as a PDF. |
-| Provider CSV | 2/124 | Local | A provider file, separate from the local index. |
-| Separate ZIP export | 1/124 | `receipt_pdf.list_zip` | BW-Bank batch commands run outside normal progress tracking. |
-| ZIP opening branch | 64/124 | `receipt_pdf.open_zip` | Code path only. Vanguard has a known earlier PDF gate. |
-| Shared delivery | 21/124 | `delivery` | Union of the following three calls. |
-| Call deliver | 6/124 | `delivery.deliver` | Arm and run a trigger. |
-| Call place | 14/124 | `delivery.place` | Check and file bytes supplied by a route. |
-| Call render | 2/124 | `delivery.render` | Check the result of a drawing function. |
-| Local delivery | 98/124 | Local | A built route without these three calls may use capture or receipt_pdf. |
+| File URL | 43/125 | Local | Use a file address from a row, response or validated route. |
+| Inside the page | 57/125 | Local | Use a page request or its own client. |
+| Separate request | 41/125 | Local | Request the bytes outside the page. Check destination and redirects. |
+| Capture an answer | 20/125 | Local | Keep document data from an answer associated with the action. |
+| Blob | 21/125 | Local | Take bytes from an in-memory object or a blob download. |
+| New tab or popup | 25/125 | Local | Correlate the tab with the action. Opening an ordinary navigation tab does not count. |
+| Browser download | 38/125 | Local | Arm before pressing and distinguish the event from its saved copy. |
+| Download directory | 21/125 | Local | Inspect a snapshot or use a capture that checks the folder. |
+| Print a page | 26/125 | `receipt_pdf` | Render a page, frame or prepared HTML as a PDF. |
+| Provider CSV | 2/125 | Local | A provider file, separate from the local index. |
+| Separate ZIP export | 1/125 | `receipt_pdf.list_zip` | BW-Bank batch commands run outside normal progress tracking. |
+| ZIP opening branch | 64/125 | `receipt_pdf.open_zip` | Code path only. Vanguard has a known earlier PDF gate. |
+| Shared delivery | 21/125 | `delivery` | Union of the following three calls. |
+| Call deliver | 6/125 | `delivery.deliver` | Arm and run a trigger. |
+| Call place | 14/125 | `delivery.place` | Check and file bytes supplied by a route. |
+| Call render | 2/125 | `delivery.render` | Check the result of a drawing function. |
+| Local delivery | 98/125 | Local | A built route without these three calls may use capture or receipt_pdf. |
 
 ### Filing and identity
 
 | Pattern | Apps | Core or local | Interpretation |
 | --- | --- | --- | --- |
-| Progress and index | 119/124 | `storage` | JsonStore and CsvFile hold the records. The app decides when a key is done. |
-| Purchase record | 14/124 | `models.Purchase` | Classify purchases and file receipts. |
-| Document record | 110/124 | `doc_types` | Read document rules and configured kinds, including shell declarations. |
-| Record-based name | 124/124 | `storage.build_pdf_filename` | Set the record fields before rendering a name. |
-| Occurrence key | 26/124 | Local | A position among alike documents is part of the key. |
-| Shared occurrence numbering | 26/124 | `keys` | Use stable_occurrences or told_apart. |
-| Validate a PDF | 119/124 | `receipt_pdf.validate_pdf` | An engine call is independent of which identity facts are checked. |
-| Declare expected facts | 20/124 | `identity.Identity` | Supply the facts that should identify this row. |
-| Compare rivals | 13/124 | `identity` | Build rivals or compare candidate rows explicitly. |
-| Check a receipt page | 6/124 | `page_check` | Check the address or page text before rendering. |
+| Progress and index | 119/125 | `storage` | JsonStore and CsvFile hold the records. The app decides when a key is done. |
+| Purchase record | 14/125 | `models.Purchase` | Classify purchases and file receipts. |
+| Document record | 111/125 | `doc_types` | Read document rules and configured kinds, including shell declarations. |
+| Record-based name | 125/125 | `storage.build_pdf_filename` | Set the record fields before rendering a name. |
+| Occurrence key | 26/125 | Local | A position among alike documents is part of the key. |
+| Shared occurrence numbering | 26/125 | `keys` | Use stable_occurrences or told_apart. |
+| Validate a PDF | 119/125 | `receipt_pdf.validate_pdf` | An engine call is independent of which identity facts are checked. |
+| Declare expected facts | 20/125 | `identity.Identity` | Supply the facts that should identify this row. |
+| Compare rivals | 13/125 | `identity` | Build rivals or compare candidate rows explicitly. |
+| Check a receipt page | 6/125 | `page_check` | Check the address or page text before rendering. |
 
 ### Completeness and safety
 
 | Pattern | Apps | Core or local | Interpretation |
 | --- | --- | --- | --- |
-| List checkpoints | 119/124 | `listing.read_whole` | Record the start first. A stopped list stays distinct from a whole one. |
-| Recheck before resuming | 23/124 | `listing.read_again_first` | A partial history may need a fresh listing. |
-| Resume saved work | 96/124 | `listing` | Honor an incomplete listing even after finishing known documents. |
-| Stop on a failed reread | 61/124 | `listing.read_again_stopped` | A list failure while taking a document can stop the run. |
-| Stop after known rows | 21/124 | Local | The app has its own _stop_if_cut_short check. |
-| Raise ListNotRead directly | 2/124 | `run_reporting.ListNotRead` | Other apps can reach the same signal in core. |
-| Explicit expiry exception | 65/124 | Local | Provider-specific detection can distinguish a session failure from one refused document. |
-| No provider presses | 58/124 | Local | No run presses in the census or the documented no-press route. |
-| Shared press checks | 41/124 | `pressing` | Direct calls only. The provider still defines acceptable actions. |
-| Defer unread messages | 6/124 | Local | Require evidence of prior reading or leave an unread item for the person. |
-| Avoid a marking call | 4/124 | Local | Keep away from a separate action that changes read status. |
-| CAPTCHA | 113/124 | Local | Vocabulary or documented check only. |
-| MFA | 112/124 | Local | Vocabulary or documented check only. |
-| TAN | 13/124 | Local | Vocabulary or documented check only. |
-| Throttling | 124/124 | Local | Vocabulary or documented check only. |
-| Documented read effect | 2/124 | Local | The provider can count a downloaded message as read. |
-| Unresolved read effect | 6/124 | Local | Check the provider notes before including unread entries. |
-| Positive empty result | 29/124 | Local | An empty answer or explicit empty state can finish discovery. |
-| Empty list stops | 16/124 | Local | An empty or absent list can stop this run. |
-| Conditional empty result | 41/124 | Local | The evidence applies to a particular account, period, answer or screen. |
-| Warn and finish empty | 2/124 | Local | A warning can accompany a whole list with nothing to save. |
-| Signed-out check | 54/124 | Local | Signed-out detection without an explicit SessionExpired raise in app code. |
+| List checkpoints | 119/125 | `listing.read_whole` | Record the start first. A stopped list stays distinct from a whole one. |
+| Recheck before resuming | 23/125 | `listing.read_again_first` | A partial history may need a fresh listing. |
+| Resume saved work | 96/125 | `listing` | Honor an incomplete listing even after finishing known documents. |
+| Stop on a failed reread | 61/125 | `listing.read_again_stopped` | A list failure while taking a document can stop the run. |
+| Stop after known rows | 21/125 | Local | The app has its own _stop_if_cut_short check. |
+| Raise ListNotRead directly | 2/125 | `run_reporting.ListNotRead` | Other apps can reach the same signal in core. |
+| Explicit expiry exception | 65/125 | Local | Provider-specific detection can distinguish a session failure from one refused document. |
+| No provider presses | 59/125 | Local | No run presses in the census or the documented no-press route. |
+| Shared press checks | 41/125 | `pressing` | Direct calls only. The provider still defines acceptable actions. |
+| Defer unread messages | 6/125 | Local | Require evidence of prior reading or leave an unread item for the person. |
+| Avoid a marking call | 4/125 | Local | Keep away from a separate action that changes read status. |
+| CAPTCHA | 114/125 | Local | Vocabulary or documented check only. |
+| MFA | 113/125 | Local | Vocabulary or documented check only. |
+| TAN | 13/125 | Local | Vocabulary or documented check only. |
+| Throttling | 125/125 | Local | Vocabulary or documented check only. |
+| Documented read effect | 2/125 | Local | The provider can count a downloaded message as read. |
+| Unresolved read effect | 6/125 | Local | Check the provider notes before including unread entries. |
+| Positive empty result | 29/125 | Local | An empty answer or explicit empty state can finish discovery. |
+| Empty list stops | 16/125 | Local | An empty or absent list can stop this run. |
+| Conditional empty result | 41/125 | Local | The evidence applies to a particular account, period, answer or screen. |
+| Warn and finish empty | 2/125 | Local | A warning can accompany a whole list with nothing to save. |
+| Signed-out check | 54/125 | Local | Signed-out detection without an explicit SessionExpired raise in app code. |
 
 ### Other shared calls and test support
 
 | Pattern | Apps | Core or local | Interpretation |
 | --- | --- | --- | --- |
-| Use api_census | 121/124 | `api_census` | Collect the shapes and outcomes of requests. |
-| Use blob_capture | 3/124 | `blob_capture` | Arm the page to keep bytes from an object URL. |
-| Use capture | 26/124 | `capture` | Take a download, tab, folder file or response, or fetch a file. |
-| Use failure | 124/124 | `failure` | Write a failure report at a stop. |
-| Use intake | 95/124 | `intake` | Read an answer or file under size or time limits. |
-| Use journal | 124/124 | `journal` | Create a journal for run steps and selector counts. |
-| Use not_shown | 15/124 | `not_shown` | Remember missing receipts across separate days. |
-| Use ready | 2/124 | `ready` | Wait until a page condition holds. |
-| Use recorder | 124/124 | `recorder` | Record steps after sign-in. |
-| Use redact | 72/124 | `redact` | Set private words or mask text directly. |
-| Use redirects | 17/124 | `redirects` | Check the destination on each redirect. |
-| Use refused | 32/124 | `refused` | Check a refused document against a new list. |
-| Use renaming | 124/124 | `renaming` | Review names or apply a rename. |
-| Use restore | 1/124 | `restore` | Preserve the page across a print operation. |
-| Use run_reporting | 124/124 | `run_reporting` | Report the run result to the panel. |
-| Use saved_copy | 124/124 | `saved_copy` | Protect a saved record when trying again. |
-| Use scope | 38/124 | `scope` | Pass a period filter to listing. |
-| Use tabs | 107/124 | `tabs` | Check the tab with on_its_site before taking a file. |
-| Use urls | 118/124 | `urls` | Check a destination through is_safe_url. |
-| Use words | 124/124 | `words` | Get the provider vocabulary for shaped diagnostics. |
-| Test support | 81/124 | `testkit` | Tests reference shared fixtures or helpers. |
-| Exercise shared delivery | 21/124 | `testkit.StrictDelivery` | Test with a stand-in that checks the delivery contract. |
+| Use api_census | 122/125 | `api_census` | Collect the shapes and outcomes of requests. |
+| Use blob_capture | 3/125 | `blob_capture` | Arm the page to keep bytes from an object URL. |
+| Use capture | 26/125 | `capture` | Take a download, tab, folder file or response, or fetch a file. |
+| Use failure | 125/125 | `failure` | Write a failure report at a stop. |
+| Use intake | 95/125 | `intake` | Read an answer or file under size or time limits. |
+| Use journal | 125/125 | `journal` | Create a journal for run steps and selector counts. |
+| Use not_shown | 15/125 | `not_shown` | Remember missing receipts across separate days. |
+| Use ready | 2/125 | `ready` | Wait until a page condition holds. |
+| Use recorder | 125/125 | `recorder` | Record steps after sign-in. |
+| Use redact | 73/125 | `redact` | Set private words or mask text directly. |
+| Use redirects | 17/125 | `redirects` | Check the destination on each redirect. |
+| Use refused | 32/125 | `refused` | Check a refused document against a new list. |
+| Use renaming | 125/125 | `renaming` | Review names or apply a rename. |
+| Use restore | 1/125 | `restore` | Preserve the page across a print operation. |
+| Use run_reporting | 125/125 | `run_reporting` | Report the run result to the panel. |
+| Use saved_copy | 125/125 | `saved_copy` | Protect a saved record when trying again. |
+| Use scope | 39/125 | `scope` | Pass a period filter to listing. |
+| Use tabs | 108/125 | `tabs` | Check the tab with on_its_site before taking a file. |
+| Use urls | 119/125 | `urls` | Check a destination through is_safe_url. |
+| Use words | 125/125 | `words` | Get the provider vocabulary for shaped diagnostics. |
+| Test support | 81/125 | `testkit` | Tests reference shared fixtures or helpers. |
+| Exercise shared delivery | 21/125 | `testkit.StrictDelivery` | Test with a stand-in that checks the delivery contract. |
 
 ### Where a route needs judgment
 
@@ -275,7 +277,7 @@ through `goto_documents`, while Citi can read a JSON list. “Address”
 covers reaching the page by URL even if the history then needs controls.
 A browser that can attach to a profile may still need the original tab.
 A sign-in plan uses address and title evidence only. Eleven built routes
-lack a plan. The five shells suppress it with `NOT_MAPPED`.
+lack a plan. The six shells suppress it with `NOT_MAPPED`.
 Check the actual list input. Costco's `fetch_history` reads HTML rows.
 Apple's `read_init_data` and Venmo's `window.__NEXT_DATA__` contribute
 different evidence. In Venmo the layout helps interpret the page.
@@ -454,8 +456,22 @@ the guard and stopped-list sets, `test_every_diagnose_lists_as_its_discover_does
 `test_signin_watch.py`, `gui/tests/test_a_first_shell_in_the_panel.py` and
 suite timings. The issue forms distinguish requests, work in progress,
 breakage and features. The new-provider checklist in the pull request
-template describes a finished route. Rocket Mortgage has no directory
-at this commit.
+template describes a finished route.
+
+### When Record must wait
+
+[Rocket Mortgage](../apps/rocketmortgage) adds a preflight check. A page
+can still show **Sign out** while asking for a verification code. In
+`rocketmortgage_docs.py`, `cmd_record` selects the provider tab with
+`page_to_watch` and calls `recording_refusal` before `record_session`.
+
+In `rocketmortgage_site.py`, `recording_refusal` requires a sign-out
+control and checks the whole page. It calls `_verification_in_view` to
+check frames. Record refuses to start if the page or a provider frame
+shows a sign-in or verification prompt or cannot be read. Blank frames
+inherit the parent's site. For another site's frame, Record checks only
+the host and path. A sign-in or CAPTCHA address stops Record without
+reading the frame's contents.
 
 ## Representative starting points
 
@@ -582,6 +598,7 @@ independent of the technical columns.
 | `renaultbank` | 244 | Renault Bank direkt | banks | supported | reported | json | cursor, folders, multiple-accounts | page-fetch | local |
 | `republicservices` | 544 | Republic Services (trash and recycling) | bills | waiting | untested | html | selected-account, stop-if-more | direct-url, new-tab, request | place |
 | `robinhood` | 269 | Robinhood | investing | supported | limited | html | load-more, multiple-accounts | direct-url, download-event, request | local |
+| `rocketmortgage` | 189 | Rocket Mortgage | loans | shell | untested | shell | shell | shell | shell |
 | `samsclub` | 162 | Sam's Club | shopping | shell | untested | shell | shell | shell | shell |
 | `santander` | 115 | Santander 1Plus Visa Card (Openbank Postbox) | banks | waiting | limited | html | stop-if-more | blob, download-event | local |
 | `santanderus` | 549 | Santander Bank | banks | supported | reported | html | multiple-accounts, pages | blob, download-event, new-tab, page-fetch, request | place |
