@@ -11,8 +11,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
-- CHECK24 now follows the travel and energy contract links it used to skip
-  on other CHECK24 subdomains (#290), thanks @OberstK
+- CHECK24 now reads documents from travel and energy contracts on its other
+  subdomains and flags activity lists with a Next button (#290), thanks @OberstK.
 - **PayPal no longer skips the later of two reports with the same dates
   (#384).** A report made before its period ended can hold less than one made
   after, and both carry the same dates. When two ready reports share their

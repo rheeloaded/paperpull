@@ -371,10 +371,12 @@ CONTRACT_ID_RE = re.compile(r"(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[0-9A-Za-z]{18}")
 CONTRACT_PATH_RE = re.compile(r"/[A-Za-z]{2}/(" + CONTRACT_ID_RE.pattern + ")")
 # The travel link in the failure file keeps that host form and has its id
 # at the end of a deeper path. Energy links have two labels before check24.de
-# and eight digits between two path words. Neither form had a query.
-TRAVEL_PATH_RE = re.compile(r"/[A-Za-z]{2}/[A-Za-z]{7}/[A-Za-z]{4}/[A-Za-z]{7}/"
-                            + CONTRACT_ID_RE.pattern)
-ENERGY_HOST_RE = re.compile(r"[a-z0-9_-]{13}\.[a-z0-9_-]+\.check24\.de")
+# and eight digits between two path words. The failure file shows the host
+# with the 13-character label second. Neither form had a query.
+TRAVEL_PATH_RE = re.compile(r"/[A-Za-z]{2}/[A-Za-z]{7}/[A-Za-z]{4}/[A-Za-z]{7}/("
+                            + CONTRACT_ID_RE.pattern + ")")
+ENERGY_HOST_RE = re.compile(
+    r"(?:[a-z0-9_-]{13}\.[a-z0-9_-]+|[a-z0-9_-]{4}\.[a-z0-9_-]{13})\.check24\.de")
 ENERGY_PATH_RE = re.compile(r"/[A-Za-z]{5}/([0-9]{8})/[A-Za-z]{7}")
 # Its query has three names in the recording, one of 8 letters, one of 9 and
 # one of 6 before _holding_session_id, with a digit, nothing and a digit. The
@@ -402,7 +404,7 @@ _ACTION_PARTS = (
     "bestätigen", "activat", "deactivat", "aktivier", "deaktivier", "subscrib", "unsubscrib",
     "upgrade", "archiv", "revoke", "terminat", "zahlung")
 _ACTION_WORDS = ("pay", "payment", "edit", "update", "change", "buy", "book", "end",
-                 "close", "hide", "sign", "accept")
+                 "close", "hide", "sign", "accept", "anlegen")
 
 # The most activities one list may hold.
 MAX_ACTIVITIES = 400
@@ -570,7 +572,7 @@ def _refused_load(url: str, method: str = "GET", asked: str = "") -> str:
     # Only an activity link can ask for one of the newer forms.
     if not asked and not CONTRACT_PATH_RE.fullmatch(_path(url)):
         return "another_address"
-    if asked and _key_of(contract) != asked:
+    if asked and _route_of(contract) != asked:
         return "another_contract"
     return ""
 
@@ -610,12 +612,18 @@ def _id_of(contract: str) -> str:
     return energy[1] if energy else contract.rsplit("/", 1)[-1]
 
 
-def _key_of(contract: str) -> str:
-    """The recorded form is known by its host and id. The travel and energy
-    forms keep the whole path since no other route to either is known."""
+def _route_of(contract: str) -> str:
+    """The route the tab may load. The short form can change its two-letter prefix."""
     host, _, path = contract.partition("/")
     recorded = CONTRACT_PATH_RE.fullmatch("/" + path)
     return host + "/" + recorded[1] if recorded else contract
+
+
+def _key_of(contract: str) -> str:
+    """The short and deep travel links share a contract when host and id match."""
+    host, _, path = contract.partition("/")
+    travel = TRAVEL_PATH_RE.fullmatch("/" + path)
+    return host + "/" + travel[1] if travel else _route_of(contract)
 
 
 def address_shape(url: str) -> dict:
@@ -857,7 +865,7 @@ class _Tab:
         """Open one address. "" once the page is there, or why it is not."""
         self.opened = False
         del self.guard.refused[:], self._asked[:], self._answers[:], self._finished[:]
-        self.guard.asked = _key_of(contract_of(address))
+        self.guard.asked = _route_of(contract_of(address))
         why = _refused_load(address, asked=self.guard.asked)
         if why:
             return why
@@ -1017,7 +1025,7 @@ def _weigh_activities(tab: "_Tab", found: list) -> None:
     be. The page is looked at for a control that brings more of them, and
     every answer it had is weighed, not the one that was read alone."""
     paths = "|".join(form.pattern for form in (CONTRACT_PATH_RE, TRAVEL_PATH_RE, ENERGY_PATH_RE))
-    drawn = _drawn(tab, "^(?:%s)$" % paths)
+    drawn = _drawn(tab, "^(?:%s)$" % paths, next_anywhere=True)
     if drawn in ("paging", "not_readable"):
         _count("activities", "with_a_paging_control" if drawn == "paging" else "page_not_readable")
         _count("not_whole", "activities")
@@ -1176,7 +1184,7 @@ def _read_contract(tab: "_Tab", activity: dict, link: str) -> tuple:
     """One activity's page opened and its documents read, as (why it was
     passed over, its contract as _key_of has it, its rows). `why` is "" when
     it was read."""
-    asked = _key_of(contract_of(link))
+    asked = _route_of(contract_of(link))
     why = tab.open(link)
     if why:
         return why, "", []
@@ -1184,13 +1192,13 @@ def _read_contract(tab: "_Tab", activity: dict, link: str) -> tuple:
     def wanted(url):
         # The answer to the page's own address with /documents on its end.
         here = contract_of(tab.url())
-        return (_key_of(here) == asked and is_safe_url(url)
+        return (_route_of(here) == asked and is_safe_url(url)
                 and _netloc(url) + _path(url) == here + "/documents")
     answers = tab.wait_for(wanted)
     if tab.refused:
         return tab.refused, "", []
     contract = contract_of(tab.url())
-    if contract and _key_of(contract) != asked:
+    if contract and _route_of(contract) != asked:
         # A page can change its own address without a load.
         return "another_contract", "", []
     if not answers:
@@ -1270,9 +1278,10 @@ def _told_rows(body):
 # What a page shows beside its rows, the links whose path the pattern takes,
 # "paging" for a control that brings more of them, "rows" for their links, or
 # "nothing". Words that say it alone count anywhere on the page. One that
-# only says more, or a number, counts beside the rows' own links, and next
-# counts anywhere on a page without any. No word of the page leaves this.
-_DRAWN_JS = r"""(pattern) => {
+# only says more, or a number, counts beside the rows' own links. Next
+# counts anywhere on the activities page or on a page without links to its
+# rows. No word of the page leaves this.
+_DRAWN_JS = r"""([pattern, nextAnywhere]) => {
   const all = [];
   const walk = (root) => { for (const e of root.querySelectorAll('*')) {
     all.push(e); if (e.shadowRoot) walk(e.shadowRoot); } };
@@ -1309,13 +1318,13 @@ _DRAWN_JS = r"""(pattern) => {
     if (over.some((o) => o.matches('[rel~=next], [class*="pagin" i], [aria-label*="pagin" i]')))
       return 'paging';
     if (beside && over.includes(beside) && words.some((w) => weak.test(w))) return 'paging';
-    if (!links.length && words.some((w) => alone.test(w))) return 'paging';
+    if ((nextAnywhere || !links.length) && words.some((w) => alone.test(w))) return 'paging';
   }
   return links.length ? 'rows' : 'nothing';
 }"""
 
 
-def _drawn(tab: "_Tab", pattern: str) -> str:
+def _drawn(tab: "_Tab", pattern: str, *, next_anywhere: bool = False) -> str:
     """What the page shows beside the rows whose links' path `pattern` takes,
     looked at until it has drawn them, and "not_readable" when the page
     cannot be looked at, or does not answer in time."""
@@ -1323,8 +1332,8 @@ def _drawn(tab: "_Tab", pattern: str) -> str:
         try:
             # Its time covers the script itself, as evaluate's does not
             # (recorder._run_in). What it gives is never empty.
-            got = tab.tab.wait_for_function(_DRAWN_JS, arg=pattern, timeout=LOOK_MS,
-                                            polling=100).json_value()
+            got = tab.tab.wait_for_function(_DRAWN_JS, arg=[pattern, next_anywhere],
+                                            timeout=LOOK_MS, polling=100).json_value()
         except Exception:
             return "not_readable"
         if got != "nothing":
@@ -1414,14 +1423,14 @@ def list_documents(page) -> List[dict]:
             if not link:
                 _note_skipped(tab, activity, "no_link")
                 continue
-            asked = _key_of(contract_of(link))
-            if link in links.values() or asked in links:
+            candidate = contract_of(link)
+            if link in links.values() or _key_of(candidate) in links:
                 _count("contracts", "seen_again")
                 continue
             if link in tried:
                 _note_skipped(tab, activity, tried[link], link)
                 continue
-            if halted and not _refused_load(link, asked=asked):
+            if halted and not _refused_load(link, asked=_route_of(candidate)):
                 _note_skipped(tab, activity, "not_opened_after_code", link)
                 continue
             before = facts()        # put back for a contract already read

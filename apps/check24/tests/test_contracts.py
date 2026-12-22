@@ -426,6 +426,18 @@ def test_a_control_that_brings_more_activities_is_never_called_whole(served, pag
     assert site.list_is_whole() is whole
 
 
+def test_a_next_button_in_an_activities_footer_is_counted(served, page):
+    give(served, 1, document(11))
+    travel = "/zz/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    served.pages["/user/account/activities.html"] = (
+        '<main><ul><li><a href="%s%s">Reise</a></li></ul></main>'
+        '<footer><button>Next</button></footer><script>fetch("/zz/api/activities")</script>'
+        % (served.product, travel))
+    assert len(site.collect_documents(page)) == 1
+    assert not site.list_is_whole()
+    assert site.facts()["activities"]["with_a_paging_control"] == 1
+
+
 TWICE = """<script>fetch('/zz/api/activities%s').then(() => fetch('/zz/api/activities'))</script>"""
 
 
@@ -1332,26 +1344,11 @@ def test_the_pilot_steps_name_columns_the_index_has():
 
 # -- what a failure file says of a link passed over (#290) ----------------------------------------
 
-def test_activity_links_open_travel_and_energy_contracts_on_their_own_hosts(monkeypatch):
-    """The activity and document answers are made up, with the reported link shapes."""
-    travel = "https://zzzzzzzzz.check24.de/zz/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
-    energy = "https://zzzzzzzzzzzzz.zzzz.check24.de/zzzzz/%08d/zzzzzzz"
-    contracts = [travel] + [energy % n for n in range(2, 6)]
-    insurance = ("https://zzz.check24.de/zzzzzzzzzz/zzz/zorvex-%05d"
-                 "?zzz=1&xxxx=1&yyyy=1&zzzzzzzzzzzz=change&zzzzzzzz=1&xxxxx=1")
-    activities = [activity(1, link=travel, key="travel", label="Reise")]
-    activities += [activity(n, link=energy % n, zzzData={"orderId": "%08d" % n})
-                   for n in range(2, 6)]
-    activities += [activity(n, link=insurance % n, key="insurance") for n in (6, 7)]
-    activities += [
-        activity(8, link="https://zzzzzzzz.check24.de/zzzzzzzzzzzzz?zzzzzz=12345678&zzzzzzzzzzzz=q1",
-                 key="internet"),
-        activity(9, link="https://zzzzzzzz.check24.de/zzzzzzzzzzzzz/zzzzzz?zzzzzzzzzz=1&zzzzzzzzzzzz=",
-                 key="internet")]
+def mock_activity_pages(monkeypatch, activities, documents):
     answers = {REAL_ACTIVITIES_URL: (
         "https://kundenbereich.check24.de/zz/api/activities", {"activities": activities})}
-    for n, link in enumerate(contracts, 1):
-        answers[link] = (link + "/documents", {"success": True, "data": [document(n)]})
+    for link, rows in documents.items():
+        answers[link] = (link.split("?", 1)[0] + "/documents", {"success": True, "data": rows})
 
     page = Mock()
     session = page.context.new_cdp_session.return_value
@@ -1378,6 +1375,27 @@ def test_activity_links_open_travel_and_energy_contracts_on_their_own_hosts(monk
 
     page.goto.side_effect = goto
     monkeypatch.setattr(tabs, "is_own", lambda candidate: candidate is page)
+    return page, visited
+
+
+def test_activity_links_open_travel_and_energy_contracts_on_their_own_hosts(monkeypatch):
+    """The activity and document answers are made up, with the reported link shapes."""
+    travel = "https://zzzzzzzzz.check24.de/zz/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    energy = "https://zzzzzzzzzzzzz.zzzz.check24.de/zzzzz/%08d/zzzzzzz"
+    contracts = [travel] + [energy % n for n in range(2, 6)]
+    insurance = ("https://zzz.check24.de/zzzzzzzzzz/zzz/zorvex-%05d"
+                 "?zzz=1&xxxx=1&yyyy=1&zzzzzzzzzzzz=change&zzzzzzzz=1&xxxxx=1")
+    activities = [activity(1, link=travel, key="travel", label="Reise")]
+    activities += [activity(n, link=energy % n, zzzData={"orderId": "%08d" % n})
+                   for n in range(2, 6)]
+    activities += [activity(n, link=insurance % n, key="insurance") for n in (6, 7)]
+    activities += [
+        activity(8, link="https://zzzzzzzz.check24.de/zzzzzzzzzzzzz?zzzzzz=12345678&zzzzzzzzzzzz=q1",
+                 key="internet"),
+        activity(9, link="https://zzzzzzzz.check24.de/zzzzzzzzzzzzz/zzzzzz?zzzzzzzzzz=1&zzzzzzzzzzzz=",
+                 key="internet")]
+    page, visited = mock_activity_pages(monkeypatch, activities,
+                                        {link: [document(n)] for n, link in enumerate(contracts, 1)})
     rows = site.collect_documents(page)
     assert visited == [REAL_ACTIVITIES_URL, *contracts]
     assert len(rows) == len({row["document_id"] for row in rows}) == 5
@@ -1385,7 +1403,7 @@ def test_activity_links_open_travel_and_energy_contracts_on_their_own_hosts(monk
         "Reise " + contract_id(1)[-4:].upper(), "Strom 0002", "Strom 0003", "Strom 0004", "Strom 0005"}
     facts = site.facts()
     assert facts["contracts"]["named_by_the_activity"] == 5
-    activity_paths = page.wait_for_function.call_args_list[0].kwargs["arg"]
+    activity_paths, _ = page.wait_for_function.call_args_list[0].kwargs["arg"]
     assert all(re.fullmatch(activity_paths, site._path(link)) for link in contracts)
     assert facts["skipped"] == {"names_an_action": 2, "another_address": 2}
     refused, _, internet = facts["each_skipped"]
@@ -1394,6 +1412,38 @@ def test_activity_links_open_travel_and_energy_contracts_on_their_own_hosts(monk
     assert refused["forms"]["action_list"] == "whole words" and refused["forms"]["action_entry"] == 5
     assert internet["query_value_holds"] == ["numbers", "empty"]
     assert not site.list_is_whole()
+
+
+def test_an_energy_link_with_the_long_host_label_second_is_read(monkeypatch):
+    link = "https://zzzz.zzzzzzzzzzzzz.check24.de/zzzzz/12345678/zzzzzzz"
+    page, visited = mock_activity_pages(monkeypatch, [activity(1, link=link)], {link: [document(1)]})
+    row, = site.collect_documents(page)
+    assert row["account"] == "Strom 5678"
+    assert visited == [REAL_ACTIVITIES_URL, link] and site.list_is_whole()
+
+
+def test_short_and_deep_travel_links_to_one_contract_keep_its_document(monkeypatch):
+    host = "https://zzzzzzzzz.check24.de"
+    short = host + "/zz/" + contract_id(1)
+    deep = host + "/zz/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    activities = [activity(n, link=link, key="travel", label="Reise")
+                  for n, link in enumerate((deep, short), 1)]
+    document_row = document(1)
+    page, visited = mock_activity_pages(monkeypatch, activities,
+                                        {short: [document_row], deep: [document_row]})
+    row, = site.collect_documents(page)
+    assert row["document_id"] == site._document_id(site.contract_of(short), document_row)
+    assert visited == [REAL_ACTIVITIES_URL, deep] and site.list_is_whole()
+    assert site._refused_load(short, asked=site._route_of(site.contract_of(deep))) == "another_contract"
+
+
+def test_an_energy_link_that_names_a_create_action_never_reaches_the_browser(monkeypatch):
+    link = "https://zzzzzzzzzzzzz.zzzz.check24.de/zzzzz/12345678/anlegen"
+    page, visited = mock_activity_pages(monkeypatch, [activity(1, link=link)], {link: [document(1)]})
+    assert site.collect_documents(page) == []
+    assert visited == [REAL_ACTIVITIES_URL]
+    assert all(call.args[0] != link for call in page.goto.call_args_list)
+    assert site.facts()["skipped"] == {"names_an_action": 1}
 
 
 def test_a_new_contract_shape_is_only_opened_for_the_contract_requested():
@@ -1437,9 +1487,8 @@ def test_a_failure_file_tells_the_missing_query_value_shapes(tmp_path):
 
 
 def test_a_link_of_a_deeper_path_says_which_form_it_lacks():
-    """The shapes a tester's failure file showed, made up again: a host of
-    the recorded kind with a longer path, a host of another length, and a
-    path that holds a number. None is opened, and each says what it lacks."""
+    """The shapes a tester's failure file showed, made up again. Neither
+    form is opened without a matching activity link."""
     deeper = site.address_shape("https://zzzzzzzzz.check24.de/zz/zzzzzzz/zzzz/zzzzzzz/123abc45defghi6jk7")
     assert deeper["forms"]["host_form"] and not deeper["forms"]["path_form"]
     assert deeper["forms"]["id_at"] == 5
