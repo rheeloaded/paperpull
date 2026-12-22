@@ -766,6 +766,103 @@ def test_a_sign_in_keypad_click_keeps_no_name(context, navigate):
 
 
 @pytest.mark.parametrize("markup", [
+    '<input type=hidden name=pin>',
+    '<input type=hidden id=loginPasscode>',
+    '<input type=hidden name=memorable>',
+    '<input type=hidden id=secret>',
+    '<input type=hidden name=password>',
+    'Select your passcode',
+    '<p>Enter your <strong>PIN</strong></p>',
+    '<h2>Choose characters from your memorable word</h2>',
+])
+def test_a_keypad_needs_no_visible_input_to_hide_its_keys(context, markup):
+    page, rec = _start(context)
+    page.evaluate("""markup => {
+      document.body.innerHTML = markup + '<button id=key>7</button>';
+      const key = document.getElementById('key');
+      window.reads = 0;
+      Object.defineProperty(key, 'innerText', {get() { window.reads++; return '7'; }});
+    }""", markup)
+    page.click("#key")
+    report = rec.stop()
+    (step,) = report["steps"]
+    assert report["dropped"]["sign_in_seen"] == 1
+    assert step["action"] == "click" and step["label"] == ""
+    assert step["locator"] == {"how": "unresolved"}
+    assert page.evaluate("window.reads") == 0
+
+
+@pytest.mark.parametrize("label", ["Character 2", "Memorable word", "Secret character",
+                                   "PIN", "Passcode", "Security question"])
+def test_a_secret_select_never_reads_its_option(context, label):
+    page, rec = _start(context)
+    page.evaluate("""label => {
+      document.body.innerHTML = '<label>' + label +
+          ' <select id=choice><option>x</option><option>q</option></select></label>';
+      const opt = document.getElementById('choice').options[1];
+      window.reads = 0;
+      Object.defineProperty(opt, 'textContent', {get() { window.reads++; return 'q'; }});
+    }""", label)
+    page.select_option("#choice", index=1)
+    report = rec.stop()
+    (step,) = report["steps"]
+    assert report["dropped"]["sign_in_seen"] == 1
+    assert step["action"] == "select" and step["option"] == "" and step["label"] == ""
+    assert step["locator"] == {"how": "unresolved"}
+    assert page.evaluate("window.reads") == 0
+
+
+@pytest.mark.parametrize("navigate", [False, True], ids=["same-page", "new-page"])
+def test_a_select_and_check_after_a_sign_in_are_unnamed(context, navigate):
+    page, rec = _start(context)
+    page.goto(HOST + "/welcome")
+    page.focus("#pin")
+    page.wait_for_timeout(150)
+    assert rec._sign_in_seen
+    if navigate:
+        page.goto(HOST + "/docs")
+    page.evaluate("""() => {
+      document.body.innerHTML = '<label>Month <select id=month><option>April</option>' +
+        '<option>May</option></select></label><label>Confirm <input type=checkbox id=ok></label>';
+      window.reads = 0;
+      const option = document.getElementById('month').options[1];
+      Object.defineProperty(option, 'textContent', {get() { window.reads++; return 'May'; }});
+      const check = document.getElementById('ok');
+      Object.defineProperty(check, 'checked', {get() { window.reads++; return true; }});
+    }""")
+    page.select_option("#month", index=1)
+    page.dispatch_event("#ok", "change", {"bubbles": True})
+    selected, checked = rec.stop()["steps"]
+    assert selected["action"] == "select" and selected["option"] == ""
+    assert checked["action"] == "check" and "checked" not in checked
+    for step in (selected, checked):
+        assert step["label"] == "" and step["locator"] == {"how": "unresolved"}
+    if not navigate:
+        assert page.evaluate("window.reads") == 0
+
+
+@pytest.mark.parametrize("label", ["Answer to your security question", "Security question",
+                                   "Question for your security", "Answer to the question",
+                                   "Your memorable response", "PW", "PWD", "Passphrase", "Credential"])
+def test_the_fields_own_words_protect_a_post_to_a_neutral_address(context, bodies_read, label):
+    page, rec = _start(context)
+    page.evaluate("""([label, word]) => {
+      document.body.innerHTML = '<label>' + label + ' <input name=a1></label>' +
+                                '<button id=go>Go</button>';
+      const field = document.querySelector('input');
+      field.value = word;
+      document.getElementById('go').onclick = () => fetch('/api/data', {
+        method: 'POST', headers: {'content-type': 'application/json'},
+        body: JSON.stringify({user: 'u', a1: field.value})
+      });
+    }""", [label, CANARY])
+    _press(page, page)
+    report = rec.stop()
+    _unread(report)
+    assert report["dropped"]["sign_in_seen"] == 1 and bodies_read == []
+
+
+@pytest.mark.parametrize("markup", [
     '<style>.masked {-webkit-text-security:disc}</style><input class=masked>',
     '<label>Memorable word <input></label>',
     '<label>Security question answer <input></label>',

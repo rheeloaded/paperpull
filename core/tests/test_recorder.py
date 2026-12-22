@@ -352,8 +352,10 @@ def test_a_request_is_described_by_names_and_shapes_not_values():
 
 @pytest.mark.parametrize("body", [
     {"password": "sample"}, {"accountPIN": "sample"}, {"pass_code": "sample"},
-    {"otp": "sample"}, {"clientSecret": "sample"}, {"memorableword": "sample"},
+    {"username": "u", "otp": "sample"}, {"clientSecret": "sample"}, {"memorableword": "sample"},
     {"securityAnswer": "sample"}, {"operationName": "LoginMutation"},
+    {"operationName": "Authenticate"},
+    *[{key: "sample"} for key in ("pw", "pwd", "passwort", "kennwort", "passphrase", "credential")],
     [{"operationName": "DocumentList"}] * 10 + [{"operationName": "AccountSignIn"}],
     {"variables": [{"input": {"security_answer": "sample"}}]},
 ])
@@ -374,13 +376,58 @@ def test_a_sign_in_body_at_an_ordinary_address_is_not_described(body):
     assert r.dropped["sign_in_request"] == 2
 
 
-def test_a_click_after_a_sign_in_keeps_no_name():
+@pytest.mark.parametrize("action", ["click", "select", "check"])
+def test_a_click_or_choice_after_a_sign_in_keeps_no_name_or_choice(action):
     r, page = rec()
     page.fire({"action": "sign_in"})
-    page.fire({"action": "click", "locator": {"how": "role", "role": "button", "name": "7"},
-               "label": "7"})
+    page.fire({"action": action, "locator": {"how": "role", "role": "button", "name": "7"},
+               "label": "7", "option": "q", "checked": True})
     (step,) = r.report()["steps"]
+    assert step["action"] == action
     assert step["label"] == "" and step["locator"] == {"how": "unresolved"}
+    assert not step.get("option") and "checked" not in step
+
+
+@pytest.mark.parametrize("key", ["answer", "pin", "otp", "secret"])
+def test_an_ambiguous_key_needs_a_sign_in_context(key):
+    r, page = rec()
+    page.emit("response", FakeResponse("https://bank.example/api/data",
+                                      method="POST", post=json.dumps({key: "sample"}),
+                                      body={"count": 1}))
+    assert r.requests[-1]["shape"] == {"count": "int"}
+    assert not r._sign_in_seen
+
+    page.emit("response", FakeResponse("https://bank.example/api/data", method="POST",
+                                      post=json.dumps({"userName": "u", "input": {key: "sample"}})))
+    assert r.requests[-1]["shape"] == recorder.NOT_READ and r._sign_in_seen
+
+
+@pytest.mark.parametrize("media_type, ordinary, signing_in", [
+    ("application/x-www-form-urlencoded; charset=UTF-8",
+     b"answer=Zorvexquill&year=pwd%3DZorvexquill", b"user=u&%70%77%64=Zorvexquill"),
+    ('multipart/form-data; boundary="form-boundary"',
+     b'--form-boundary\r\nContent-Disposition: form-data; name="year"; filename="pwd"\r\n'
+     b'\r\npwd=Zorvexquill\r\n--form-boundary--\r\n',
+     b'--form-boundary\r\nContent-Disposition: form-data; name="attachment"; filename="x"\r\n'
+     b'Content-Type: application/octet-stream\r\n\r\n\xff\r\n'
+     b'--form-boundary\r\nContent-Disposition: form-data; name="passwort"\r\n'
+     b'\r\nZorvexquill\r\n--form-boundary--\r\n'),
+], ids=["urlencoded", "multipart"])
+def test_a_form_body_is_checked_by_its_field_names(media_type, ordinary, signing_in):
+    r, page = rec()
+    reads = []
+    for body in (ordinary, signing_in):
+        response = FakeResponse("https://bank.example/api/data", method="POST",
+                                post=body.decode("utf-8", errors="replace"))
+        response.request.headers = {"content-type": media_type}
+        response.request.post_data_buffer = body
+        response.json = lambda: (reads.append(True), {"count": 1})[1]
+        page.emit("response", response)
+    first, second = r.requests
+    assert first["shape"] == {"count": "int"} and reads == [True]
+    assert second["shape"] == recorder.NOT_READ and r._sign_in_seen
+    assert not {"post_keys", "post_items", "operation"} & set(second)
+    assert "zorvexquill" not in json.dumps(r.report()).lower()
 
 
 def test_html_responses_are_not_recorded_by_default():

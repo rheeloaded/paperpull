@@ -43,12 +43,11 @@ A typed field that changes is recorded as having been typed into, and
 its value is the word [REDACTED], which is a constant in this file and
 never the field's contents.
 
-No cookies, no headers, no storage. This module never calls cookies(),
-storage_state() or anything that reads them, so a recording cannot carry
-a session even by accident.
+No cookies or storage. The recorder uses a request's content type to
+recognize forms and leaves request headers out of the report.
 
-No page text beyond a control's own label, and nothing the page says
-leaves as it was unless it is a word on the fixed list in
+The recorder reads control labels and looks for sign-in prompts. Text leaves
+as it was only when it is a word on the fixed list in
 paperpull_core.words. Any other word is written as its shape, every
 letter as a and every digit as 9, the name of a file it downloaded, an
 address, a test id and a key in an answer included. Redaction was the
@@ -142,10 +141,62 @@ _KINDS = {list: "list", dict: "dict", str: "str", int: "int", float: "float",
 _PAGE_CALLS = frozenset(("xhr", "fetch"))
 
 _CAMEL_WORD = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
-_SECRET_KEY = re.compile(
-    r"(?<![a-z])(?:pass[ _-]*(?:word|wd|code)|pin(?:[ _-]*code)?|otp|secret|"
-    r"memorable(?:[ _-]*word)?|(?:security[ _-]*(?:question[ _-]*)?)?answer)s?(?![a-z])", re.I)
-_SIGN_IN_OPERATION = re.compile(r"(?<![a-z])(?:log|sign)[ _-]*in(?![a-z])", re.I)
+_SECRET_WORDS = (r"pass[\s_-]*(?:words?|wd|codes?|wort|phrase)|pw|pwd|kennwort|credentials?|"
+                 r"memorable(?:[\s_-]*word)?s?|security[\s_-]*(?:questions?(?:[\s_-]*answers?)?|answers?)")
+_AMBIGUOUS_SECRET_WORDS = r"pin(?:[\s_-]*code)?s?|otp(?:[\s_-]*code)?s?|secrets?"
+
+
+def _secret_pattern(words):
+    return r"(^|[^a-z])(?:" + words + r")(?![a-z])"
+
+
+_SECRET_FIELD = _secret_pattern(_SECRET_WORDS + "|" + _AMBIGUOUS_SECRET_WORDS + r"|answers?[\s_-]+to")
+_SECRET_KEY = re.compile(_secret_pattern(_SECRET_WORDS + "|" + _AMBIGUOUS_SECRET_WORDS + r"|answers?"), re.I)
+_SIGN_IN_KEY = re.compile(_secret_pattern(_SECRET_WORDS + r"|account[\s_-]*pin|client[\s_-]*secrets?"), re.I)
+# In a request, a bare PIN or answer needs a field identifying the signer.
+_CREDENTIAL_KEY = re.compile(r"(?:user|login)(?:[\s_-]*(?:name|id))?|email(?:[\s_-]*address)?", re.I)
+_SIGN_IN_OPERATION = re.compile(r"(?<![a-z])(?:(?:log|sign)[ _-]*in|authenticate)(?![a-z])", re.I)
+_FORM_TYPES = ("application/x-www-form-urlencoded", "multipart/form-data")
+
+
+def _has_sign_in_keys(keys) -> bool:
+    identifies_signer = ambiguous = False
+    for key in keys:
+        words = _CAMEL_WORD.sub(" ", key)
+        if _SIGN_IN_KEY.search(words):
+            return True
+        identifies_signer = identifies_signer or bool(_CREDENTIAL_KEY.fullmatch(words))
+        ambiguous = ambiguous or bool(_SECRET_KEY.search(words))
+        if identifies_signer and ambiguous:
+            return True
+    return False
+
+
+def _form_keys(body: bytes, media_type: str, content_type: str):
+    """Read field names. Only the disposition headers of multipart fields
+    and the part of an encoded pair before the equals sign can name one."""
+    if media_type == "application/x-www-form-urlencoded":
+        from urllib.parse import unquote_plus
+        for found in re.finditer(rb"(?:\A|&)([^=&]+)(?==|&|\Z)", body):
+            yield unquote_plus(found[1].decode("ascii", errors="replace"))
+        return
+
+    from email.message import Message
+    from email.parser import BytesHeaderParser
+    header = Message()
+    header["Content-Type"] = content_type
+    boundary = header.get_boundary()
+    if not boundary:
+        return
+    head = (rb"(?:\A|\r\n)--" + re.escape(boundary.encode("ascii")) +
+            rb"\r\n((?:[\w-]+:[^\r\n]*\r\n)+)\r\n")
+    parser = BytesHeaderParser()
+    for found in re.finditer(head, body):
+        part = parser.parsebytes(found[1])
+        if part.get_content_disposition() == "form-data":
+            key = part.get_param("name", header="content-disposition")
+            if isinstance(key, str):
+                yield key
 
 # ---------------------------------------------------------------------------
 # The shape of the page around a step
@@ -228,12 +279,15 @@ _CAPTURE_JS = r"""
   // sc-, and a site's own test id was thrown over for its words (#45).
   const HASHY = /(?:[0-9]{6,})|(?:^|[-_])[a-f0-9]{8,}(?:$|[-_])|^(?:ng-|css-|sc-|jsx-|emotion-)/i;
   const stable = (v) => !!v && v.length < 80 && !HASHY.test(v);
-  const nameWords = (s) => s.replace(/([a-z])([A-Z])/g, "$1 $2")
+  const nameWords = (s) => s.replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .replace(/([A-Z])([A-Z][a-z])/g, "$1 $2");
   const EDITABLE = '[contenteditable]:not([contenteditable="false" i]), ' +
     '[role~="textbox" i], [role~="searchbox" i], [role~="combobox" i]';
   const FIELDS = "input, textarea, select, " + EDITABLE;
   const LABEL_SKIP = FIELDS + ", button, option, output, meter, progress, object";
+  const SECRET = new RegExp(__SECRET_FIELD__, "i");
+  const namedSecret = (el) => ["name", "id"].some(attr =>
+    SECRET.test(nameWords(el.getAttribute(attr) || "")));
 
   const secretInput = (el) => {
     if (!el || el.localName !== "input") return false;
@@ -241,10 +295,7 @@ _CAPTURE_JS = r"""
     const completion = el.getAttribute("autocomplete") || "";
     if (/(^|\s)(current-password|new-password|one-time-code)(\s|$)/i.test(completion))
       return true;
-    return ["name", "id"].some(attr => {
-      const name = nameWords(el.getAttribute(attr) || "");
-      return /pass[\s_-]*(word|wd|code)|(^|[^a-z])(pin(code)?|pwd)([^a-z]|$)/i.test(name);
-    });
+    return namedSecret(el);
   };
 
   const roleOf = (el) => {
@@ -521,6 +572,7 @@ _CAPTURE_JS = r"""
   };
 
   const send = (record) => { try { post(record); } catch (e) {} };
+  const unnamedStep = (action) => send({ action: action, at: Date.now() });
   const secretStep = (action) => send({ action: action,
     locator: { how: "unresolved", tag: "input" }, tag: "input",
     label: "Password", at: Date.now() });
@@ -543,7 +595,7 @@ _CAPTURE_JS = r"""
 
   document.addEventListener("click", (ev) => {
     // The window's capture listener looks for a sign-in before this runs.
-    if (told) { send({ action: "click", at: Date.now() }); return; }
+    if (told) { unnamedStep("click"); return; }
     const target = clicked(ev);
     if (secretInput(target)) { secretStep("click"); return; }
     const el = control(target);
@@ -561,8 +613,15 @@ _CAPTURE_JS = r"""
   document.addEventListener("change", (ev) => {
     const el = ev.target;
     if (!el || el.nodeType !== 1) return;
-    if (secretInput(el)) { secretStep("fill"); return; }
     const tag = el.tagName.toLowerCase();
+    const type = (el.getAttribute("type") || "text").toLowerCase();
+    const check = type === "checkbox" || type === "radio";
+    if (tag === "select" || check) {
+      if (!told && tag === "select" && secretSelect(el)) tell();
+      look();
+      if (told) { unnamedStep(tag === "select" ? "select" : "check"); return; }
+    }
+    if (secretInput(el)) { secretStep("fill"); return; }
     const loc = locate(el);
     const label = nameOf(el).slice(0, 120);
     const structure = shapeOf(ev, el);
@@ -576,8 +635,7 @@ _CAPTURE_JS = r"""
              at: Date.now(), structure: structure });
       return;
     }
-    const type = (el.getAttribute("type") || "text").toLowerCase();
-    if (type === "checkbox" || type === "radio") {
+    if (check) {
       send({ action: "check", locator: loc, label: label,
              checked: !!el.checked, at: Date.now(), structure: structure });
       return;
@@ -596,9 +654,8 @@ _CAPTURE_JS = r"""
   const PHRASE = "passcode|usage unique|(one.?time|einmal).?(code|pass|pin)|sms.?(code|tan)|" +
     "(verification|security|authentication|authorization|confirmation|sicherheits|best.{1,2}tigungs).?code|" +
     "code (de|d.)? ?(v.{1,2}rification|s.{1,2}curit|acc.{1,2}s|confirmation)";
-  const CODE = new RegExp("passw|kennwort|" + PHRASE +
-    "|(^|[^a-z])(otp(code)?|totp|mfa|2fa|pin|tan)([^a-z]|$)");
-  const SECRET = /(^|[^a-z])(memorable[ _-]*word|security[ _-]*(question[ _-]*)?answer|pin|pass[ _-]*code|secret)([^a-z]|$)/i;
+  const CODE = new RegExp("passw|" + PHRASE +
+    "|(^|[^a-z])(totp|mfa|2fa|tan)([^a-z]|$)");
   const NEAR = new RegExp(PHRASE + "|(^|[^a-z])(pin|tan|code)([^a-z].{0,20})?.ein(geben)?([^a-z]|$)|" +
     "(^|[^a-z])(tan|code)[^a-z].{0,30}(geschickt|gesendet)|" +
     "enter.{1,20}[^a-z]pin([^a-z]|$)|enter (the|your|this)( [a-z0-9-]+)? code|" +
@@ -623,6 +680,21 @@ _CAPTURE_JS = r"""
     const t = ownText(el, most, true);
     return t.length > most ? "" : t;
   };
+  const fieldWords = (el) => {
+    const said = ["name", "id", "placeholder", "aria-label", "title"].map(
+      k => el.getAttribute(k) || "");
+    for (const l of el.labels || []) said.push(labelText(l).slice(0, 200));
+    for (const id of (el.getAttribute("aria-labelledby") || "").split(/\s+/)) {
+      const l = id && el.getRootNode().getElementById && el.getRootNode().getElementById(id);
+      if (l) said.push(labelText(l).slice(0, 200));
+    }
+    return nameWords(said.join(" ")).replace(/\s+/g, " ");
+  };
+  const SELECT_SECRET = /(^|[^a-z])(characters?|security)(?![a-z])/i;
+  const secretSelect = (el) => {
+    const own = fieldWords(el);
+    return SECRET.test(own) || SELECT_SECRET.test(own);
+  };
   const asks = (el) => {
     const type = (el.getAttribute("type") || "text").toLowerCase();
     if (type === "password") return true;
@@ -638,15 +710,9 @@ _CAPTURE_JS = r"""
         b => b.maxLength === 1);
       if (boxes.length >= 4) return boxes.length <= 8;
     }
-    const said = ["name", "id", "placeholder", "aria-label", "title"].map(
-      k => el.getAttribute(k) || "");
-    for (const l of el.labels || []) said.push(labelText(l).slice(0, 200));
-    for (const id of (el.getAttribute("aria-labelledby") || "").split(/\s+/)) {
-      const l = id && el.getRootNode().getElementById && el.getRootNode().getElementById(id);
-      if (l) said.push(labelText(l).slice(0, 200));
-    }
-    const own = nameWords(said.join(" ")).replace(/\s+/g, " ");
+    const own = fieldWords(el);
     if (SECRET.test(own) || says(CODE, own)) return true;
+    if (/\bsecurity\b/i.test(own) && /\b(questions?|answers?)\b/i.test(own)) return true;
     // One called a code in any words, unless it is a code of another kind.
     if (/(^|[^a-z])codes?([^a-z]|$)/i.test(own) &&
         !OTHER.test((own + " " + textOutside(el.parentElement, FIELDS, 400).slice(0, 400)).toLowerCase()))
@@ -673,6 +739,17 @@ _CAPTURE_JS = r"""
     const box = el.getBoundingClientRect();
     return box.width > 0 && box.height > 0 && getComputedStyle(el).visibility !== "hidden";
   };
+  // A keypad may have only an instruction and buttons. Read the prompt
+  // outside controls, including when part of it is in an inline element.
+  const PROMPT_SKIP = LABEL_SKIP + ', a, [role~="button" i], script, style';
+  const ASK = /\b(enter|select|choose|type|pick|key in)\b/i;
+  const KEYPAD = new RegExp(ASK.source +
+    "(?:\\s+[a-z0-9'-]+){0,8}\\s+(pass[ _-]*code|pin|memorable[ _-]+word)\\b", "i");
+  const keypadPrompt = (el) => {
+    if (!el.firstChild || el.closest(PROMPT_SKIP)) return false;
+    const asks = Array.from(el.childNodes).some(node => node.nodeType === 3 && ASK.test(node.data));
+    return asks && shown(el) && KEYPAD.test(textOutside(el, PROMPT_SKIP, 200, true));
+  };
   // Whether this is a frame the page keeps and does not show. One on another
   // host cannot see its own style, so there only its size tells.
   const kept = () => {
@@ -690,19 +767,26 @@ _CAPTURE_JS = r"""
         "autocomplete", "name", "id", "placeholder", "title", "aria-label",
         "aria-labelledby"] });
   };
-  // Every field, in each open shadow root too.
+  // Fields and keypad prompts, in each open shadow root too.
   const seen = (root) => {
     if (kept()) return false;
     const walk = document.createTreeWalker(root, 1);
     while (walk.nextNode()) {
       const el = walk.currentNode;
-      if (el.localName === "input" && asks(el) && shown(el)) return true;
+      if (el.localName === "input" &&
+          (el.type === "hidden" ? namedSecret(el) : asks(el) && shown(el))) return true;
+      if (el.localName === "select" && shown(el) && secretSelect(el)) return true;
+      if (keypadPrompt(el)) return true;
       if (el.shadowRoot) {
         notice(el.shadowRoot);        // a change in there reaches no one outside
         if (seen(el.shadowRoot)) return true;
       }
     }
     return false;
+  };
+  const tell = () => {
+    told = true;
+    send({ action: "sign_in" });
   };
   const look = () => {
     if (window.__ppRecorderOver) { told = true; if (watch) watch.disconnect(); }
@@ -711,9 +795,7 @@ _CAPTURE_JS = r"""
     for (let i = 0; i < window.frames.length; i++)
       try { const f = window.frames[i].__ppRecorderLook; if (f) f(); } catch (e) {}
     try {
-      if (!seen(document)) return;
-      told = true;
-      send({ action: "sign_in" });
+      if (seen(document)) tell();
     } catch (e) {}
   };
   window.addEventListener("focusin", look, true);
@@ -759,10 +841,10 @@ _CAPTURE_JS = r"""
 
 
 def _fill_capture_js(js: str) -> str:
-    """The lists the page builds a shape from are the ones Python checks it
-    against, written in once, so the two cannot drift apart."""
+    """Write the shared shape lists and secret words into the page script."""
     import json as _json
     for key, value in (
+            ("__SECRET_FIELD__", _json.dumps(_SECRET_FIELD)),
             ("__SHAPE_TAGS__", _json.dumps(sorted(STRUCTURE_TAGS))),
             ("__SHAPE_ROLES__", _json.dumps(sorted(STRUCTURE_ROLES))),
             ("__SHAPE_ATTRS__", _json.dumps(sorted(STRUCTURE_ATTRS))),
@@ -1129,7 +1211,8 @@ class Recorder:
             return
         if action not in ("click", "select", "check", "fill", "submit"):
             return
-        if action == "click" and self._sign_in_seen:
+        unnamed = action in ("click", "select", "check") and self._sign_in_seen
+        if unnamed:
             # The sign-in may have been seen in another document.
             record = {"at": record.get("at")}
         loc = record.get("locator")
@@ -1167,7 +1250,7 @@ class Recorder:
             step["option"] = shape_label(str(record.get("option") or ""), self.words)[:60]
         if action == "select" and not step["option"]:
             step["option"] = ""
-        if action == "check":
+        if action == "check" and not unnamed:
             step["checked"] = bool(record.get("checked"))
         if action == "fill":
             # Never the value. There is no value here to redact.
@@ -1616,11 +1699,20 @@ class Recorder:
                 method = str(response.request.method or "").upper()
                 entry["method"] = method if method in _METHODS else "other"
                 if not html and not unread:
-                    body = response.request.post_data or ""
-                    if len(body) <= _MAX_BODY_BYTES:
-                        batched = self._describe_body(body, entry)
-                        if batched is None:
+                    request = response.request
+                    content_type = getattr(request, "headers", {}).get("content-type") or ""
+                    media_type = content_type.partition(";")[0].strip().lower()
+                    if media_type in _FORM_TYPES:
+                        body = request.post_data_buffer or b""
+                        if len(body) <= _MAX_BODY_BYTES and _has_sign_in_keys(
+                                _form_keys(body, media_type, content_type)):
                             self._sign_in_seen = unread = True
+                    else:
+                        body = request.post_data or ""
+                        if len(body) <= _MAX_BODY_BYTES:
+                            batched = self._describe_body(body, entry)
+                            if batched is None:
+                                self._sign_in_seen = unread = True
             except Exception:
                 if html:
                     raise
@@ -1723,19 +1815,19 @@ class Recorder:
     @staticmethod
     def _has_sign_in_fields(body) -> bool:
         pending = [body]
+        keys = []
         while pending:
             part = pending.pop()
             if isinstance(part, dict):
-                if any(_SECRET_KEY.search(_CAMEL_WORD.sub(" ", key)) for key in part):
-                    return True
                 operation = part.get("operationName")
                 if isinstance(operation, str) and _SIGN_IN_OPERATION.search(
                         _CAMEL_WORD.sub(" ", operation)):
                     return True
+                keys.extend(part)
                 pending.extend(part.values())
             elif isinstance(part, list):
                 pending.extend(part)
-        return False
+        return _has_sign_in_keys(keys)
 
     def _keys_of(self, obj: dict) -> list:
         return sorted(shape(str(k), self.words)[:40] for k in obj)[:30]
