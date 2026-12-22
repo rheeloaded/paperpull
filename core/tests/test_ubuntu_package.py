@@ -131,3 +131,21 @@ def test_ubuntu_resolves_system_dependencies_from_staged_elf(tmp_path, monkeypat
         monkeypatch.setattr(build, "command", lambda cmd, *args, **kw:
                             original(cmd, f"--admindir={admin}", *args, **kw))
     assert "libc6 (>= " in build.libraries(stage, tmp_path)
+
+
+@pytest.mark.parametrize("rel", ["usr/lib/paperpull/python/lib/python3.12/http/cookies.py",
+                                "usr/lib/paperpull/python/lib/tcl9.0/history.tcl"])
+def test_ubuntu_payload_keeps_the_runtime_modules_named_like_browser_files(tmp_path, rel):
+    build.put(tmp_path / rel, "invented")
+    build.normalize(tmp_path, 1_700_000_000)
+    build.audit(tmp_path)
+
+
+@pytest.mark.parametrize("rel", ["usr/lib/paperpull/python/lib/History",
+                                "usr/lib/paperpull/python/lib/cookies.json",
+                                "usr/lib/paperpull/gui/cookies.py"])
+def test_ubuntu_payload_still_refuses_browser_files_beside_the_runtime(tmp_path, rel):
+    build.put(tmp_path / rel, "invented")
+    build.normalize(tmp_path, 1_700_000_000)
+    with pytest.raises(ValueError, match="private or forbidden"):
+        build.audit(tmp_path)

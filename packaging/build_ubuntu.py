@@ -66,12 +66,19 @@ def command(*args, cwd=REPO) -> str:
     return subprocess.check_output(args, cwd=cwd, text=True).strip()
 
 
+def runtime_source(path: Path) -> bool:
+    """Python's and Tcl's own modules, such as http/cookies.py and tcl9.0/history.tcl."""
+    return (path.parts[:5] == ("usr", "lib", "paperpull", "python", "lib")
+            and path.suffix in (".py", ".tcl"))
+
+
 def private(path: Path) -> bool:
     name = path.name.casefold()
     return (any(part.casefold() in PRIVATE_DIRS or "browser-profile" in part.casefold()
                 or part.casefold().startswith(("chromium-", "chromium_headless_shell-"))
                 for part in path.parts)
-            or any(name == word or name.startswith(word + ".") for word in PRIVATE_FILES)
+            or (any(name == word or name.startswith(word + ".") for word in PRIVATE_FILES)
+                and not runtime_source(path))
             or name.endswith((".pdf", ".csv", ".xlsx", ".xls",
                                   ".ppz", ".log", ".sqlite", ".sqlite3", ".key", ".pyc", ".pyo",
                                   ".json.bak", ".json.orig", ".csv.bak", " (rows waiting).json"))
