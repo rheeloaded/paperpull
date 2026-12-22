@@ -1068,6 +1068,8 @@ you use isn't here yet, you're the ideal person to add it:
 
 - 📖 **[Adding a provider](docs/adding-a-provider.md)**, a step-by-step guide
   (clone the closest app, rewrite one file, stay read-only, test, submit).
+- **[App patterns](docs/app-patterns.md)** compares how providers list and save
+  documents at audited commit `e5423dc547f0b0a7ac4b860671474c801f8cf633`.
 - 📋 **[PROVIDERS.md](PROVIDERS.md)**, what's supported and what's requested;
   claim one so nobody builds it twice.
 - 📥 Can't build it yourself? [Request a provider](https://github.com/rheeloaded/paperpull/issues/new/choose)
@@ -1085,7 +1087,7 @@ Every contribution keeps the **read-only, local, no-credentials** design, see
 
 - ✅ All **one hundred twenty-four** apps pass their tests, the one hundred two that are
   supported, the seventeen still waiting for a tester and the CIBC, MBNA,
-  Progressive, Office Depot and Sam's Club shells, 64,689 of them
+  Progressive, Office Depot and Sam's Club shells, 64,696 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).
