@@ -57,7 +57,7 @@ from paperpull_core import ubuntu
 
 from anyio import from_thread, sleep as async_sleep, to_thread
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, Response, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import MutableHeaders
 
@@ -153,7 +153,8 @@ _DEFAULT_ROOT = HERE.parent / "apps"
 
 
 def _ubuntu() -> bool:
-    return ubuntu.installed(HERE.parent)
+    # An open Ubuntu host keeps using its own paths after removal.
+    return _ubuntu_quit is not None or ubuntu.installed(HERE.parent)
 
 
 def _settings_path() -> Path:
@@ -206,6 +207,8 @@ def _read_settings(strict: bool = False) -> dict:
 
 
 def _write_settings(data: dict) -> None:
+    if _ubuntu_install_message():
+        raise OSError("PaperPull's installation changed")
     p = _settings_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".json.tmp")
@@ -805,9 +808,40 @@ class KeptPrivate:
         await self.app(scope, receive, said)
 
 
+def _ubuntu_install_message() -> str:
+    # The Ubuntu host replaces this with its check of the installed files.
+    return ""
+
+
+_UBUNTU_INSTALL_EVENTS = "/api/ubuntu/install"
+
+
+class UbuntuInstallChanged:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        method, path = scope["method"], scope["path"]
+        message = _ubuntu_install_message()
+        if not message or (method, path) == ("GET", _UBUNTU_INSTALL_EVENTS):
+            return await self.app(scope, receive, send)
+        if (method, path) == ("GET", "/"):
+            page = ('<!doctype html><html lang="en"><meta charset="utf-8">'
+                    '<meta name="viewport" content="width=device-width, initial-scale=1">'
+                    f'<title>PaperPull</title><main><p>{html.escape(message)}</p></main></html>')
+            response = HTMLResponse(page, headers={"Content-Security-Policy": _script_policy(page)})
+        else:
+            await _read_what_was_sent(receive)
+            response = JSONResponse({"detail": message}, status_code=410)
+        await response(scope, receive, send)
+
+
 # Added after the server's sign-in gate, so these come first, the frame and
 # privacy headers outermost of the panel's own, so that a refusal carries
 # them too.
+app.add_middleware(UbuntuInstallChanged)
 app.add_middleware(OwnAddressOnly)
 app.add_middleware(NotInAFrame)
 app.add_middleware(KeptPrivate)
@@ -833,7 +867,8 @@ def _not_in_sample() -> None:
 # Before the terms of use are accepted the page asks for these alone, to draw
 # itself behind the dialog and to offer the sample. Every other route of the
 # API carries _terms_first (gui/tests/test_terms.py holds each to it).
-BEFORE_THE_TERMS = {("POST", "/api/ubuntu/quit"), ("POST", "/api/terms"), ("POST", "/api/sample"), ("GET", "/api/apps"),
+BEFORE_THE_TERMS = {("POST", "/api/ubuntu/quit"), ("GET", _UBUNTU_INSTALL_EVENTS),
+                    ("POST", "/api/terms"), ("POST", "/api/sample"), ("GET", "/api/apps"),
                     ("GET", "/api/accounts"), ("GET", "/api/providers")}
 # I understand was pressed in this process, whether or not the answer could
 # be saved. A page whose answer was not saved goes on (api_terms), and the
@@ -6042,7 +6077,7 @@ def _start_run(app: str, account: str, action: str, scope_flags, redownload=Fals
                         running.pop("moving", None)
                 for told in said:
                     yield _event(told)
-            if _closes_its_window(action, code, result):
+            if _closes_its_window(action, code, result) and not _ubuntu_install_message():
                 for told in await to_thread.run_sync(_close_sign_in_window, meta, account):
                     yield _event(told)
             if result is not None:
@@ -6057,12 +6092,13 @@ def _start_run(app: str, account: str, action: str, scope_flags, redownload=Fals
             yield _event()
             yield _event(code, "done")
         finally:
-            if not noted and action in FINISHED_WHEN_LEFT and proc.poll() is None:
+            if not noted and (action in FINISHED_WHEN_LEFT or _ubuntu_install_message()) and proc.poll() is None:
                 # A Rename or a Move applying its changes moves every file and
                 # only then writes the ledgers, so stopped partway it would
                 # leave files the index no longer names. It finishes on its
                 # own, its output read and dropped, and the account stays
-                # claimed until it has.
+                # claimed until it has. After a package change the notice
+                # asks people to close the tab, so downloads finish too.
                 def finish():
                     try:
                         for _line in proc.stdout:
@@ -8481,8 +8517,7 @@ def _ubuntu_stop_children() -> None:
 @app.post("/api/ubuntu/quit", dependencies=[Depends(_same_origin_only), Depends(_desktop_only)])
 async def api_ubuntu_quit():
     global _UPDATE_RESTARTING
-    # Only the Ubuntu host sets this. It can still quit after the installed
-    # files, including the Ubuntu marker, have been removed.
+    # Only the Ubuntu host sets this.
     if _ubuntu_quit is None:
         raise HTTPException(404)
     if _what_an_exit_would_cut():
@@ -8490,6 +8525,24 @@ async def api_ubuntu_quit():
     _UPDATE_RESTARTING = True
     asyncio.get_running_loop().call_later(0.25, _ubuntu_quit)
     return {"closing": True}
+
+
+@app.get(_UBUNTU_INSTALL_EVENTS, dependencies=[Depends(_same_origin_only), Depends(_desktop_only)])
+async def api_ubuntu_install():
+    if _ubuntu_quit is None:
+        raise HTTPException(404)
+
+    async def stream():
+        while True:
+            message = _ubuntu_install_message()
+            if message:
+                yield _event(message)
+                return
+            if _UPDATE_RESTARTING:
+                return
+            await async_sleep(0.25)
+
+    return StreamingResponse(stream(), media_type="text/event-stream")
 
 
 @app.get("/api/ubuntu/chrome", dependencies=[Depends(_same_origin_only), Depends(_terms_first),

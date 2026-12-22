@@ -64,6 +64,7 @@ let PROVIDERS_BEFORE = [];   // the list a setup was chosen from, to name what i
 let VIEW = '';
 // The wait for a sign-in to finish, waitForSignIn below.
 let SIGNIN_WAIT = null;
+let NOTICE_ON_THIS_PAGE = false;
 const ROUTE = {view: '', app: '', account: ''};
 
 // PaperPull Server signs a session out after hours without use, and the
@@ -307,7 +308,7 @@ function route() {
   // Moving on is having seen how the run ended, and the Run page says the
   // rest, so neither the tab's title nor the link to that page stays.
   tabEnd = '';
-  if (VIEW === 'run' && !$('noticelink').hidden) notice('', '');
+  if ((changed && NOTICE_ON_THIS_PAGE) || (VIEW === 'run' && !$('noticelink').hidden)) notice('', '');
   renderRunbar();
   if (changed) {
     const h = document.querySelector('#view-' + VIEW + ' h1');
@@ -332,7 +333,8 @@ function renderAll() {
 }
 
 // link, the words of a link to the Run page, for a run that ended elsewhere.
-function notice(text, tone, link) {
+function notice(text, tone, link, onThisPage = false) {
+  NOTICE_ON_THIS_PAGE = onThisPage;
   $('noticetext').textContent = text;
   $('noticelink').textContent = link || '';
   $('noticelink').hidden = !link;
@@ -979,6 +981,22 @@ async function ubuntuQuit() {
     } else notice('PaperPull has quit. You can close this tab.', 'ok');
   } catch (e) { notice(e.message, 'warn'); }
 }
+function watchUbuntuInstall() {
+  const stream = new EventSource('/api/ubuntu/install');
+  stream.onmessage = e => {
+    stream.close();
+    // Keep the run's stream and page elements alive until the run finishes.
+    TERMS_OK = true;
+    document.body.classList.add('ubuntu-install-ended');
+    for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+    const page = $('ubuntu-install-ended');
+    page.textContent = e.data;
+    page.hidden = false;
+    document.title = 'PaperPull';
+    page.focus();
+  };
+  stream.onerror = () => stream.close();
+}
 function startRun(r, action, opts) {
   opts = opts || {};
   if (RUN.state === 'running') {
@@ -1040,7 +1058,7 @@ function startRun(r, action, opts) {
   closeMenus();
   // A later run of a round starts on its own, perhaps under a notice the
   // person is reading on another page.
-  if (!(opts.queue && opts.stay)) notice('', '');
+  if (NOTICE_ON_THIS_PAGE || !(opts.queue && opts.stay)) notice('', '');
   tabEnd = '';
   paintTitle();
   if (!opts.stay && location.hash !== '#/run') location.hash = '#/run'; else renderAll();
@@ -1310,6 +1328,7 @@ function rerunStep(run, key, num, after) {
 // its dialog again, and a run that found nobody signed in runs again.
 function signinThen(run) {
   const o = run.outcome || {};
+  if (run.action === 'login') return afterSignIn(run);
   if (o.resume) return {action: 'resume', scope: {}, again: false};
   if (o.relist) return {action: 'all', scope: {}, again: false};
   return {action: run.action, scope: run.scope, again: run.again};
@@ -1381,9 +1400,13 @@ function signInWaitEnded(wait, how) {
     }
   } else if (how === 'timed_out') {
     notice('PaperPull stopped waiting for your sign-in to ' + wait.provider + '. Once you have signed in, press ' +
-      words + '.', 'warn');
+      words + '.', 'warn', '', true);
   } else if (how === 'no_window') {
-    notice('The sign-in window for ' + wait.provider + ' was closed, so PaperPull stopped waiting.', 'warn');
+    if (wait.started === RUN.startedAt && RUN.outcome) {
+      Object.assign(RUN.outcome, {title: 'Sign-in window closed', say: '', tone: 'warn',
+        opened: false, rerun: false, signin: true});
+    }
+    notice('The sign-in window for ' + wait.provider + ' was closed, so PaperPull stopped waiting.', 'warn', '', true);
   }
   renderAll();
 }
@@ -3836,6 +3859,7 @@ if (UBUNTU) {
   for (const button of document.querySelectorAll('[data-do="ubuntu-quit"]')) button.hidden = false;
 }
 applyTheme();
+if (UBUNTU) watchUbuntuInstall();
 serverPage();
 placeMove(false);
 load();

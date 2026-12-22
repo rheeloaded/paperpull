@@ -368,6 +368,7 @@ ROUTES = {
     # neither is seen changing anything. Neither exists on the server, which
     # gives the steps that take the new image instead.
     ("GET", "/api/ubuntu/chrome"): dict(desktop="reads", server="reads"),
+    ("GET", "/api/ubuntu/install"): dict(desktop="reads", server="reads"),
     ("POST", "/api/ubuntu/quit"): dict(desktop="reads", server="reads"),
     ("GET", "/api/update"): dict(desktop="reads", server="reads"),
     ("POST", "/api/update/setting"): dict(body={"check": False}, desktop="changes", server="changes"),

@@ -79,6 +79,9 @@ html { -webkit-text-size-adjust: 100%; accent-color: var(--accent); caret-color:
 body { margin: 0; min-height: 100vh; display: grid; grid-template-columns: var(--side-w) minmax(0, 1fr);
        background: var(--bg); color: var(--ink); font: 15px/1.47 var(--sans);
        -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
+body.ubuntu-install-ended { display: block; padding: 16px; }
+body.ubuntu-install-ended > :not(#ubuntu-install-ended),
+body.ubuntu-install-ended > dialog::backdrop { display: none !important; }
 ::selection { background: color-mix(in srgb, var(--accent) 24%, transparent); }
 a { color: var(--link); text-underline-offset: 2px; }
 a:hover { color: var(--accent-text); }

@@ -20,10 +20,36 @@ from paperpull_core import ubuntu
 PORT = 8765
 READY_SECONDS = 120
 DRAIN_SECONDS = 25
+INSTALL_NOTICE_SECONDS = 2
 START_FAILED = "PaperPull could not start. Reinstall the Ubuntu package and try again."
 SESSION_FAILED = "PaperPull needs a private Ubuntu desktop session. Sign out of Ubuntu, sign back in, and try again."
 BUSY = "PaperPull is still starting or closing. Wait a moment and try again."
 MARKS = (b"<title>PaperPull</title>", b"const UBUNTU = true;")
+
+
+def watch_install(root: Path):
+    def stamp():
+        try:
+            info = (root / "VERSION").stat()
+            return info.st_dev, info.st_ino, info.st_ctime_ns
+        except OSError:
+            return None
+
+    # The file is replaced even when the package has the same version.
+    original = stamp()
+    message = ""
+
+    def changed() -> str:
+        nonlocal message
+        if not message:
+            current = stamp()
+            if current is None or not (root / ubuntu.MARKER).is_file():
+                message = "PaperPull was removed. You can close this tab. Your settings and documents are kept."
+            elif current != original:
+                message = "PaperPull was updated. Close this tab and open PaperPull again from your apps."
+        return message
+
+    return changed
 
 
 def runtime_dir() -> Path:
@@ -123,6 +149,7 @@ async def open_panel(url: str, stopping: asyncio.Event) -> None:
 
 
 async def serve(sock: socket.socket, path: Path) -> bool:
+    install_changed = watch_install(Path(__file__).resolve().parents[1])
     import uvicorn
     import app as panel
 
@@ -136,7 +163,15 @@ async def serve(sock: socket.socket, path: Path) -> bool:
     stopping = asyncio.Event()
     show = asyncio.Event()
     show.set()
+
+    def install_message():
+        message = install_changed()
+        if message:
+            panel._UPDATE_RESTARTING = True
+        return message
+
     panel._ubuntu_quit = stopping.set
+    panel._ubuntu_install_message = install_message
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         loop.add_signal_handler(sig, stopping.set)
@@ -161,19 +196,27 @@ async def serve(sock: socket.socket, path: Path) -> bool:
         try:
             deadline = loop.time() + READY_SECONDS
             while not stopping.is_set() and not runner.done() and loop.time() < deadline:
-                if server.started and await asyncio.to_thread(page_ready, port):
+                if server.started and (install_message() or await asyncio.to_thread(page_ready, port)):
                     break
                 await asyncio.sleep(0.1)
             else:
                 return stopping.is_set()
+            notice_until = None
             while not stopping.is_set() and not runner.done():
+                if install_message():
+                    if notice_until is None:
+                        notice_until = loop.time() + INSTALL_NOTICE_SECONDS
+                    if loop.time() >= notice_until and not panel._what_an_exit_would_cut():
+                        stopping.set()
+                        break
                 if show.is_set() and (opener is None or opener.done()):
                     show.clear()
                     opener = asyncio.create_task(open_panel(url, stopping))
                 await asyncio.sleep(0.1)
             panel._UPDATE_RESTARTING = True
             deadline = loop.time() + DRAIN_SECONDS
-            while panel._what_an_exit_would_cut() and loop.time() < deadline and not runner.done():
+            while panel._what_an_exit_would_cut() and not runner.done() \
+                    and (install_message() or loop.time() < deadline):
                 await asyncio.sleep(0.1)
             return stopping.is_set()
         finally:

@@ -1,6 +1,6 @@
 """Ubuntu package behavior with invented settings, processes and listeners."""
 import asyncio
-from io import BytesIO
+from io import BytesIO, StringIO
 import json
 import os
 import shutil
@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -21,7 +22,7 @@ sys.path.insert(0, str(GUI))
 import app as panel
 import ubuntu_host as host
 import updater
-from fastapi import HTTPException
+from fastapi import HTTPException, routing
 from fastapi.dependencies import utils as dependencies
 from paperpull_core import browser, ubuntu
 
@@ -31,7 +32,9 @@ def package(tmp_path, monkeypatch):
     root = tmp_path / "package"
     (root / "gui").mkdir(parents=True)
     (root / ubuntu.MARKER).touch()
+    (root / "VERSION").write_text("1.0.0\n")
     monkeypatch.setattr(panel, "HERE", root / "gui")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("XDG_CONFIG_HOME", "relative")
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "données inventées"))
     monkeypatch.setattr(panel, "_SAMPLE", None)
@@ -267,6 +270,85 @@ def test_ubuntu_update_requires_the_named_asset_and_cannot_self_update(package, 
         assert stopped.value.status_code == 409
 
 
+async def ask_panel(method, path, body=None, site="same-origin"):
+    messages = []
+    request = iter([{"type": "http.request", "body": json.dumps(body).encode()}])
+
+    async def receive():
+        message = next(request, None)
+        return message if message else await asyncio.Future()
+
+    async def send(message):
+        messages.append(message)
+
+    scope = {"type": "http", "scheme": "http", "method": method, "path": path,
+             "headers": [(b"host", b"127.0.0.1:8765"), (b"sec-fetch-site", site.encode()),
+                         (b"content-type", b"application/json")], "query_string": b""}
+    await asyncio.wait_for(panel.app(scope, receive, send), 2)
+    return messages[0]["status"], b"".join(m.get("body", b"") for m in messages[1:]).decode()
+
+
+@pytest.mark.parametrize("change, message", [
+    ("update", "PaperPull was updated. Close this tab and open PaperPull again from your apps."),
+    ("remove", "PaperPull was removed. You can close this tab. Your settings and documents are kept."),
+    ("remove_marker", "PaperPull was removed. You can close this tab. Your settings and documents are kept."),
+], ids=["update", "remove", "remove-marker"])
+def test_changed_install_only_serves_the_notice(package, tmp_path, monkeypatch, change, message):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setattr(panel, "_TERMS_TAKEN", False)
+    monkeypatch.setattr(panel, "_UPDATE_RESTARTING", False)
+    monkeypatch.setattr(panel, "_ubuntu_quit", lambda: None)
+    settings = panel._settings_path()
+    panel._write_settings({"update_check": False})
+    before = settings.read_bytes()
+
+    async def run_here(fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    monkeypatch.setattr(routing, "run_in_threadpool", run_here)
+    monkeypatch.setattr(dependencies, "run_in_threadpool", run_here)
+
+    async def check():
+        # The first-run tab is already listening when the package changes.
+        watch = asyncio.create_task(ask_panel("GET", "/api/ubuntu/install"))
+        assert "Before you start" in (await ask_panel("GET", "/"))[1]
+        assert not watch.done()
+        if change == "update":
+            # dpkg can replace the file with another copy of the same version.
+            replacement = package / "VERSION.new"
+            replacement.write_bytes((package / "VERSION").read_bytes())
+            replacement.replace(package / "VERSION")
+        elif change == "remove":
+            shutil.rmtree(package)
+        else:
+            (package / ubuntu.MARKER).unlink()
+
+        status, page = await ask_panel("GET", "/")
+        assert status == 200 and message in page
+        assert all(word not in page for word in ("Before you start", "<dialog", "<script", "<button", "Settings</"))
+        assert (await watch) == (200, f"data: {message}\n\n")
+        if change == "remove_marker":
+            (package / ubuntu.MARKER).touch()
+        for method, path, body in (
+            ("POST", "/api/terms", {"accepted": panel.TERMS_VERSION}),
+            ("POST", "/api/update/setting", {"enabled": True}),
+            ("POST", "/api/sample", {"on": True}),
+            ("POST", "/api/create", {}),
+            ("GET", "/api/run", None),
+        ):
+            status, response = await ask_panel(method, path, body)
+            assert (status, json.loads(response)) == (410, {"detail": message})
+        assert settings.read_bytes() == before
+        assert panel._settings_path() == settings
+        assert not panel._TERMS_TAKEN
+        with pytest.raises(OSError, match="installation changed"):
+            panel._write_settings({"update_check": True})
+        assert settings.read_bytes() == before
+
+    monkeypatch.setattr(panel, "_ubuntu_install_message", host.watch_install(package))
+    asyncio.run(check())
+
+
 def test_quit_is_same_origin_and_refuses_active_work_even_before_terms(package, monkeypatch):
     monkeypatch.setattr(panel, "_TERMS_TAKEN", False)
     monkeypatch.setattr(panel, "_ubuntu_quit", lambda: None)
@@ -280,16 +362,8 @@ def test_quit_is_same_origin_and_refuses_active_work_even_before_terms(package, 
     monkeypatch.setattr(dependencies, "run_in_threadpool", run_here)
 
     async def post(site="same-origin"):
-        messages = []
-        async def receive():
-            return {"type": "http.disconnect"}
-        async def send(message):
-            messages.append(message)
-        scope = {"type": "http", "scheme": "http", "method": "POST", "path": "/api/ubuntu/quit",
-                 "headers": [(b"host", b"127.0.0.1:8765"), (b"sec-fetch-site", site.encode())],
-                 "query_string": b""}
-        await asyncio.wait_for(panel.app(scope, receive, send), 2)
-        return messages[0]["status"], json.loads(messages[1]["body"])
+        status, body = await ask_panel("POST", "/api/ubuntu/quit", site=site)
+        return status, json.loads(body)
 
     async def quit_panel():
         asked = []
@@ -297,7 +371,6 @@ def test_quit_is_same_origin_and_refuses_active_work_even_before_terms(package, 
         assert (await post("cross-site"))[0] == 403
         assert (await post())[0] == 409
         busy.clear()
-        (package / ubuntu.MARKER).unlink()
         assert await post() == (200, {"closing": True})
         await asyncio.sleep(0.3)
         assert asked == [True]
@@ -400,7 +473,7 @@ def test_ubuntu_readiness_requires_the_ubuntu_panel(monkeypatch):
     assert host.page_ready(8765)
 
 
-def test_repeat_activation_queues_only_the_ready_local_panel(tmp_path, monkeypatch):
+def test_repeat_activation_queues_only_the_ready_local_panel(package, tmp_path, monkeypatch):
     opened = []
     replies = []
     ready = iter([False, True])
@@ -461,9 +534,226 @@ def test_repeat_activation_queues_only_the_ready_local_panel(tmp_path, monkeypat
     monkeypatch.setattr(host.asyncio, "start_unix_server", unix_server)
     monkeypatch.setattr(host, "open_panel", open_panel)
     monkeypatch.setattr(host, "page_ready", page_ready)
+    monkeypatch.setattr(host, "__file__", str(package / "gui/ubuntu_host.py"))
     monkeypatch.setattr(panel, "_ubuntu_quit", None)
+    monkeypatch.setattr(panel, "_ubuntu_install_message", lambda: "")
     monkeypatch.setattr(panel, "_UPDATE_RESTARTING", False)
     monkeypatch.setattr(panel, "_ubuntu_stop_children", stopped.set)
     monkeypatch.setitem(sys.modules, "uvicorn", SimpleNamespace(Server=Server, Config=lambda *a, **k: k))
     assert asyncio.run(asyncio.wait_for(host.serve(sock, tmp_path / "panel.sock"), 2))
     assert opened == ["http://127.0.0.1:9876/"]
+
+
+def test_changed_install_waits_for_the_download_before_stopping(package, tmp_path, monkeypatch):
+    from contextlib import asynccontextmanager
+
+    async def check():
+        changed = asyncio.Event()
+        stopped = asyncio.Event()
+        busy = {("provider", "primary"): {"action": "all"}}
+
+        @asynccontextmanager
+        async def unix_context():
+            yield
+
+        async def unix_server(*args, **kwargs):
+            return unix_context()
+
+        class Server:
+            started = False
+            should_exit = False
+
+            def __init__(self, config):
+                pass
+
+            async def serve(self, sockets):
+                self.started = True
+                await stopped.wait()
+                assert self.should_exit
+
+        async def open_panel(url, stopping):
+            (package / "VERSION").write_text("2.0.0\n")
+            changed.set()
+
+        def stop_children():
+            assert not busy
+            stopped.set()
+
+        async def run_here(fn, *args):
+            return fn(*args)
+
+        sock = SimpleNamespace(getsockname=lambda: ("127.0.0.1", 9876))
+        monkeypatch.setattr(host, "__file__", str(package / "gui/ubuntu_host.py"))
+        monkeypatch.setattr(host, "DRAIN_SECONDS", 0)
+        monkeypatch.setattr(host, "INSTALL_NOTICE_SECONDS", 0)
+        monkeypatch.setattr(host.asyncio, "to_thread", run_here)
+        monkeypatch.setattr(host.asyncio, "start_unix_server", unix_server)
+        monkeypatch.setattr(host, "open_panel", open_panel)
+        monkeypatch.setattr(host, "page_ready", lambda port: True)
+        monkeypatch.setattr(panel, "_ubuntu_quit", None)
+        monkeypatch.setattr(panel, "_ubuntu_install_message", lambda: "")
+        monkeypatch.setattr(panel, "_UPDATE_RESTARTING", False)
+        monkeypatch.setattr(panel, "_RUNS", busy)
+        monkeypatch.setattr(panel, "_ubuntu_stop_children", stop_children)
+        monkeypatch.setitem(sys.modules, "uvicorn", SimpleNamespace(Server=Server, Config=lambda *a, **k: k))
+        server = asyncio.create_task(host.serve(sock, tmp_path / "panel.sock"))
+        try:
+            await asyncio.wait_for(changed.wait(), 2)
+            await asyncio.sleep(0.3)
+            assert panel._UPDATE_RESTARTING
+            assert not server.done() and not stopped.is_set()
+            busy.clear()
+            assert await asyncio.wait_for(server, 2)
+            assert stopped.is_set()
+        finally:
+            busy.clear()
+            stopped.set()
+            server.cancel()
+            await asyncio.gather(server, return_exceptions=True)
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("close_tab", [False, True], ids=["finish-run", "close-tab"])
+def test_a_download_after_a_package_change_keeps_its_write_and_chrome(package, monkeypatch, close_tab):
+    can_finish = Event()
+    chrome_closed = []
+
+    class Download:
+        stdin = StringIO()
+        stdout = StringIO("Saving a document\n")
+        code = None
+
+        def poll(self):
+            return self.code
+
+        def terminate(self):
+            self.code = -signal.SIGTERM
+
+        def wait(self, timeout=None):
+            if self.code is None:
+                assert can_finish.wait(2)
+                self.code = 0
+            return self.code
+
+    async def run_here(fn, *args):
+        return fn(*args)
+
+    proc = Download()
+    monkeypatch.setattr(panel, "_RUNS", {})
+    monkeypatch.setattr(panel, "_RUNNING", set())
+    monkeypatch.setattr(panel, "_UBUNTU_CHILDREN", set())
+    monkeypatch.setattr(panel, "_UPDATE_RESTARTING", False)
+    monkeypatch.setattr(panel, "discover_apps", lambda: {"bank": {"dir": str(package)}})
+    monkeypatch.setattr(panel, "setup_needed", lambda meta: "")
+    monkeypatch.setattr(panel, "_build_cmd", lambda *args: ["download"])
+    monkeypatch.setattr(panel, "_documents_before_run", lambda *args: [])
+    monkeypatch.setattr(panel, "_ubuntu_run_problem", lambda *args: "")
+    monkeypatch.setattr(panel, "_account_root", lambda *args: None)
+    monkeypatch.setattr(panel, "_panel_child", lambda *args, **kwargs: proc)
+    monkeypatch.setattr(panel, "_closes_its_window", lambda *args: True)
+    monkeypatch.setattr(panel, "_close_own_window", lambda *args: chrome_closed.append(True) or [])
+    monkeypatch.setattr(panel.to_thread, "run_sync", run_here)
+    monkeypatch.setattr(panel, "_ubuntu_install_message", host.watch_install(package))
+
+    async def check():
+        stream = panel._start_run("bank", "primary", "all", []).body_iterator
+        assert "download" in await anext(stream)
+        assert "Saving a document" in await anext(stream)
+        (package / "VERSION").unlink()
+        try:
+            if close_tab:
+                await stream.aclose()
+                assert panel._what_an_exit_would_cut()
+                assert proc.poll() is None
+            can_finish.set()
+            if not close_tab:
+                assert "".join([part async for part in stream]).endswith("event: done\ndata: 0\n\n")
+            async with asyncio.timeout(2):
+                while panel._what_an_exit_would_cut():
+                    await asyncio.sleep(0.01)
+            assert proc.poll() == 0
+            assert not chrome_closed
+        finally:
+            can_finish.set()
+            await stream.aclose()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("case", ["install_notice", "sign_in_closed", "leave_run", "start_action"])
+def test_ubuntu_tab_state_without_a_browser(case):
+    import playwright
+
+    driver = Path(playwright.__file__).parent / "driver/node"
+    result = subprocess.run([str(driver), "-e", r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const [path, which] = process.argv.slice(1);
+const nodes = new Map();
+function get(id) {
+  if (!nodes.has(id)) nodes.set(id, {hidden: true, addEventListener() {}, focus() {}});
+  return nodes.get(id);
+}
+const classes = new Set();
+const terms = get('dlg-terms');
+terms.open = true;
+terms.close = () => { terms.open = false; };
+let source;
+const context = {
+  assert, which, terms, classes,
+  AbortController, URLSearchParams, setTimeout, clearTimeout,
+  location: {hash: '#/run'},
+  window: {addEventListener() {}, scrollTo() {}},
+  document: {addEventListener() {}, getElementById: get, querySelector: () => null,
+    querySelectorAll: selector => selector === 'dialog[open]' && terms.open ? [terms] : [],
+    body: {classList: classes}},
+  EventSource: class {
+    constructor(url) { this.url = url; source = this; }
+    addEventListener() {}
+    close() { this.closed = true; }
+  },
+  latest: () => source,
+};
+const page = fs.readFileSync(path, 'utf8').replace('__SERVER__', 'false')
+  .replace('__UBUNTU__', 'true').replace('__TERMS_DUE__', 'true');
+const check = `
+  VIEW = 'run';
+  renderAll = renderHome = renderRun = renderRunbar = closeMenus = lockStarts = () => {};
+  META = {apps: {bank: {}}};
+  if (which === 'install_notice') {
+    es = {close() { throw new Error('The download stream was closed'); }};
+    watchUbuntuInstall();
+    assert.equal(latest().url, '/api/ubuntu/install');
+    const words = 'PaperPull was removed. You can close this tab. Your settings and documents are kept.';
+    latest().onmessage({data: words});
+    assert(latest().closed && !terms.open && TERMS_OK);
+    assert(classes.has('ubuntu-install-ended') && !$('ubuntu-install-ended').hidden);
+    assert.equal($('ubuntu-install-ended').textContent, words);
+  } else {
+    Object.assign(RUN, {state: 'done', action: 'login', startedAt: new Date(),
+      then: {action: 'pilot', scope: {year: '2024'}, again: false},
+      outcome: {title: 'Sign-in window opened', say: 'Leave it open.', opened: true, rerun: true}});
+    const wait = {started: RUN.startedAt, provider: 'Bank', es: {close() {}},
+      then: {action: 'all'}, say: 'Leave it open.'};
+    SIGNIN_WAIT = wait;
+    signInWaitEnded(wait, which === 'leave_run' ? 'timed_out' : 'no_window');
+    assert(!$('notice').hidden);
+    if (which === 'sign_in_closed') {
+      assert.equal(RUN.outcome.title, 'Sign-in window closed');
+      assert(!RUN.outcome.rerun && !RUN.outcome.opened && RUN.outcome.signin);
+      assert.equal(signinThen(RUN), RUN.then);
+    } else if (which === 'leave_run') {
+      location.hash = '#/';
+      route();
+      assert($('notice').hidden);
+    } else {
+      startRun({app: 'bank', account: 'primary', provider: 'Bank'}, 'all', {queue: true, stay: true});
+      assert($('notice').hidden);
+    }
+  }
+`;
+vm.runInNewContext(page.slice(0, page.lastIndexOf('\napplyTheme();')) + check, context);
+""", str(GUI / "static/app.js"), case], capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
