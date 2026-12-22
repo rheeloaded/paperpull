@@ -267,7 +267,7 @@ The `.gitignore` already blocks all of the following. Do not override it.
     DKB, E-ZPass Virginia, FedEx, Fidelity, Fidelity Direct, Gap, GitHub,
     Home Depot, ING, Invest529, IRS, Kroger, Lowe's, Marin Water, MBNA, MILITARY STAR, myPay,
     NetBenefits, NW Natural, Office Depot, Optum Bank, Paylocity, Poppins Payroll, Portland General Electric,
-    Progressive, Raisin, Renault Bank direkt,
+    Progressive, Raisin, Renault Bank direkt, Rocket Mortgage,
     Sam's Club, Scalable Capital, SDG&E, Sonic, Stripe, Strike, Trade Republic, TSP, Tualatin Water, Uber, Ubiquiti Store, UKG, UPS,
     Verizon Mobile and Ziply Fiber) open the provider's
     pages by their address and read them, or ask for the same lists and

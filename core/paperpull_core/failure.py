@@ -610,13 +610,21 @@ def app_version() -> str:
     return found[:20]
 
 
+class RunFailure:
+    """The first failure file of a run that may need to add a later stop."""
+
+    def __init__(self):
+        self._path = None
+        self._first = None
+
+
 def write_failure(diagnostics_dir, command: str, step: str, reason: str = "",
                   page=None, selectors=None, provider: str = "",
                   version: str = "", error=None, extra=None, journal=None,
                   requests=None, identity=None,
                   say=print, kind: str = "paperpull-failure",
                   stem: str = "failure", note: str = "", told=None,
-                  page_facts=None, **ignored) -> Optional[str]:
+                  page_facts=None, run_file=None, **ignored) -> Optional[str]:
     """One file, written where the run already writes everything else.
 
     `step` and `reason` are written by the app, in its own source, and
@@ -630,6 +638,9 @@ def write_failure(diagnostics_dir, command: str, step: str, reason: str = "",
     facts went through the same reads and leave through the same word list
     as a read made now. Anything but what page_facts() made is refused, and
     the page is not read in its place.
+
+    With a RunFailure, a later stop updates the first file in place. The
+    first report was already through the word list and is kept as it was.
 
     Returns the path, or None if even this could not be done, which is
     not a reason to fail a run that was failing anyway."""
@@ -707,16 +718,25 @@ def write_failure(diagnostics_dir, command: str, step: str, reason: str = "",
             "and states and no text from the page, so there is nothing in "
             "it from your account. Read it through before attaching it."))
 
-        out = Path(diagnostics_dir) / ("%s-%s-%s.json" % (
-            stem, report["command"], time.strftime("%Y%m%d-%H%M%S")))
+        out = run_file._path if run_file is not None else None
+        updating = out is not None
+        if not updating:
+            out = Path(diagnostics_dir) / ("%s-%s-%s.json" % (
+                stem, report["command"], time.strftime("%Y%m%d-%H%M%S")))
         out.parent.mkdir(parents=True, exist_ok=True)
         from .storage import atomic_write_text
         # Every field above is built from the lists already. This is the
         # one rule over all of them on the way out, so a selector's name,
         # a request's path, a key in an answer or a word an app handed over
         # leaves as itself only when it is on the word list.
-        atomic_write_text(out, json.dumps(
-            shape_tree(report, words_for(provider), full_list=True), indent=2))
+        report = shape_tree(report, words_for(provider), full_list=True)
+        if updating:
+            report["first_failure"] = run_file._first
+        atomic_write_text(out, json.dumps(report, indent=2))
+        if updating:
+            return str(out)
+        if run_file is not None:
+            run_file._path, run_file._first = out, report
     except Exception:
         return None
     try:

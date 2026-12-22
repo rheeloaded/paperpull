@@ -35,7 +35,10 @@ APPROVED = ("shared_folder.", "_shared_folder.")
 CORE_REVIEWED = {
     "shared_folder.py:open_to_write:open('?')": "the desktop branch",
     "shared_folder.py:write_whole:os.open(write)": "a new file of its own, O_EXCL and O_NOFOLLOW",
-    "shared_folder.py:_link_new:os.link": "a second name for delivery's own staged file, never over one taken",
+    "shared_folder.py:_link_new:os.link": "a second name for delivery or Manual Review, never over a taken name",
+    "shared_folder.py:_write_review_copy:os.open(write)": "creates a new file exclusively",
+    "shared_folder.py:_write_review_copy:shutil.copystat": "desktop metadata copied to the staged file",
+    "shared_folder.py:_copy_review_file:os.symlink": "carries a desktop link itself to a free name",
     "shared_folder.py:copy_whole:os.open(write)": "a new file of its own, O_EXCL and O_NOFOLLOW",
     "pdf_reader.py:_trim:os.open(write)": "a new file of its own, O_EXCL and O_NOFOLLOW",
     "pdf_reader.py:_serve:os.open(write)": "os.devnull",
@@ -61,10 +64,6 @@ CORE_REVIEWED = {
     "testkit.py:file_a_receipt:out.write_bytes": "test support, a temp folder",
     "testkit.py:fake:out.write_bytes": "test support, a temp folder",
 }
-
-
-# A reviewed write that is there more than once, and how many times.
-CORE_COUNTS = {}
 
 
 def _sources(top_folder: Path):
@@ -190,7 +189,7 @@ def test_every_plain_write_left_in_the_core_is_one_reviewed():
     found = _core_writes()
     unreviewed = sorted(k for k in found if k not in CORE_REVIEWED)
     assert not unreviewed, "write these through shared_folder, or review them: %s" % unreviewed
-    more = {k: n for k, n in found.items() if n > CORE_COUNTS.get(k, 1)}
+    more = {k: n for k, n in found.items() if n > 1}
     assert not more, "more of these than were reviewed: %s" % more
 
 

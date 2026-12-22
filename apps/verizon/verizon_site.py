@@ -275,7 +275,7 @@ def goto_documents(page) -> bool:
             pass
         return page.get_by_role("combobox").count() >= 2
     except Exception as e:
-        log.info("goto_documents (downloadbill) failed: %s", e)
+        log.info("goto_documents (downloadbill) failed: %s", type(e).__name__)
         return page.get_by_role("combobox").count() >= 2
 
 
@@ -424,7 +424,7 @@ def download_bill(page, dl_dir, iso_date: str, out_path) -> bool:
         page.get_by_role("option", name=re.compile(escape_for_locator(display), re.I)).first.click()
         page.wait_for_timeout(800)
     except Exception as e:
-        log.info("could not pick date %s: %s", display, e)
+        log.info("could not pick the date: %s", type(e).__name__)
         return False
     # 2) delivery = Download PDF
     opts = _open_combobox(page, 1)
@@ -435,7 +435,7 @@ def download_bill(page, dl_dir, iso_date: str, out_path) -> bool:
         page.get_by_role("option", name=re.compile(r"download\s*pdf", re.I)).first.click()
         page.wait_for_timeout(800)
     except Exception as e:
-        log.info("could not pick 'Download PDF' for %s: %s", iso_date, e)
+        log.info("could not pick 'Download PDF': %s", type(e).__name__)
         return False
     # 3) Get My Bill -> file lands in dl_dir. The browser writes a bill over
     # a finished file of the same name in place, and compared by name alone
@@ -444,7 +444,7 @@ def download_bill(page, dl_dir, iso_date: str, out_path) -> bool:
     try:
         page.locator("#getmybill").click(timeout=8000)
     except Exception as e:
-        log.info("Get My Bill click failed for %s: %s", iso_date, e)
+        log.info("Get My Bill click failed: %s", type(e).__name__)
         return False
     for _ in range(40):                        # up to ~20s
         page.wait_for_timeout(500)

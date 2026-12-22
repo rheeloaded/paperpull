@@ -546,7 +546,7 @@ def goto_documents(page) -> bool:
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
             page.wait_for_timeout(5000)
         except Exception as e:
-            log.info("goto %s failed: %s", url, e)
+            log.info("navigation failed: %s", type(e).__name__)
             continue
         dismiss_overlay(page)
         if looks_signed_out(page):
@@ -1117,7 +1117,7 @@ def goto_docs_capturing(page, capture: list) -> bool:
                 break
             page.wait_for_timeout(500)
     except Exception as e:
-        log.info("goto documents failed: %s", e)
+        log.info("goto documents failed: %s", type(e).__name__)
     finally:
         try:
             page.remove_listener("response", on_response)
@@ -1578,7 +1578,7 @@ def show_period_for(page, iso_date: str, trace: Optional[list] = None) -> bool:
         return chosen
     except Exception as e:
         note["error"] = type(e).__name__
-        log.info("could not set the period for %s: %s", iso_date, e)
+        log.info("could not set the period: %s", type(e).__name__)
         return False
 
 
@@ -1615,7 +1615,7 @@ def _close_list(page) -> None:
             picker.click(timeout=5000)
             page.wait_for_timeout(300)
     except Exception as e:
-        log.info("could not close the period list: %s", e)
+        log.info("could not close the period list: %s", type(e).__name__)
 
 
 def widen_date_filter(page, capture: list, trace: Optional[list] = None) -> bool:
@@ -1652,7 +1652,7 @@ def widen_date_filter(page, capture: list, trace: Optional[list] = None) -> bool
         return got_any
     except Exception as e:
         note["error"] = type(e).__name__
-        log.info("could not widen the date filter: %s", e)
+        log.info("could not widen the date filter: %s", type(e).__name__)
         return False
 
 
@@ -1775,7 +1775,7 @@ def _choose_period(page, choice: str, capture: list, trace: Optional[list] = Non
         return got_list or bool(rows_now)
     except Exception as e:
         entry["error"] = type(e).__name__
-        log.info("could not choose the period %r: %s", choice, e)
+        log.info("could not choose the period: %s", type(e).__name__)
         return False
 
 
@@ -3505,7 +3505,7 @@ def _row_link_for(page, iso_date: str, title: str, trace: Optional[list] = None)
         _refuse(trace, "row link", "no row of this date names this document" if title
                 else "more than one row carries this date", iso_date, len(shown), 0)
     except Exception as e:
-        log.info("row link lookup failed: %s", e)
+        log.info("row link lookup failed: %s", type(e).__name__)
     return None, ""
 
 
@@ -3951,7 +3951,7 @@ def _row_by_date(page, iso_date: str, title: str):
                 "row_words": [r for r in row_words if isinstance(r, dict)] if isinstance(row_words, list) else [],
                 **counts}
     except Exception as e:
-        log.info("row by date: %s", e)
+        log.info("row by date: %s", type(e).__name__)
         return None
 
 

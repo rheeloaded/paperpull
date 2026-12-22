@@ -42,7 +42,7 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional
+from typing import Iterator, List, Optional
 
 from paperpull_core import doc_types, receipt_pdf, scope
 from paperpull_core import browser as browser_launcher
@@ -878,7 +878,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
@@ -959,21 +960,24 @@ class App:
         # later run can read it again (_place_from_saved).
         if site.note_combined(text, doc.plan, plans):
             doc.employer = site.employer_of(self._plans_by_digest[doc.plan])
-        covering = self._covered_already(doc, digest, spaced_digest)
         # Download again asks for each statement once, so a file saved
         # earlier in this run covers this plan, and one saved before does
         # not, since it may be the very file the person deleted.
-        if covering is not None and (not getattr(self.args, "redownload", False)
-                                     or covering in self._saved_this_run):
+        doc.text_sha256 = digest
+        also_owned_by = []
+        for covering, source in self._matching_statements(doc, digest, spaced_digest):
+            if not source.get("pdf_path") or (getattr(self.args, "redownload", False)
+                                              and covering not in self._saved_this_run):
+                also_owned_by.append(covering)
+                continue
             try:
                 out_path.unlink()
             except OSError:
                 log.warning("could not remove the second copy of a combined statement")
-            self._cover(doc, self.progress.get(covering) or {})
+            self._cover(doc, source)
             self.stats["skipped_completed"] += 1
             print("  The same statement as one already saved for another plan, not kept twice.")
             return None
-        doc.text_sha256 = digest
         if len(named) < 2:
             return out_path
         label = site.combined_label(named, site.employer_name(page) if page is not None else "", text)
@@ -987,7 +991,7 @@ class App:
         # so a naming pattern's folders follow the combined summary (#101).
         try:
             out_path = refile(out_path, self.paths.folder_for(doc.category), filename,
-                              self.config["max_path_length"])
+                              self.config["max_path_length"], also_owned_by=also_owned_by)
         except OSError:
             # The file keeps the name its own summary gave it, so the record
             # keeps that summary too, and Rename finds nothing to change.
@@ -1020,7 +1024,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, path.name,
                                      self.config["max_path_length"])
             try:
-                path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    path, quarantine, self.config["max_path_length"])
                 path = quarantine
             except OSError:
                 pass
@@ -1042,7 +1047,8 @@ class App:
         and nothing held, when it cannot be moved there."""
         held = unique_path(self.paths.manual_review, out_path.name, self.config["max_path_length"])
         try:
-            out_path.replace(held)
+            held = receipt_pdf.move_to_review(
+                out_path, held, self.config["max_path_length"])
         except OSError:
             return False
         log.info("%s %s waits for a statement that places another plan: %s", doc.title, doc.date, why)
@@ -1160,13 +1166,12 @@ class App:
                      notes="covered by the combined statement " + (source.get("pdf_filename") or ""))
         self._write_row(doc, "Covered by a combined statement", "Completed")
 
-    def _covered_already(self, doc: "Document", digest: str,
-                         spaced_digest: str = "") -> Optional[str]:
-        """The key of another plan's statement saved for this period that
-        names this plan and is, by the digest of its text, the very
-        statement this plan's own request just gave, or None. A name alone
-        never makes a plan covered, since a plan's name can be a few common
-        words another employer's statement also has.
+    def _matching_statements(self, doc: "Document", digest: str,
+                             spaced_digest: str = "") -> Iterator[tuple[str, dict]]:
+        """Other plans' records of this period's statement with the same
+        text. A saved file can cover this plan only when it names the plan.
+        A plan now covered by another file can still have older index rows
+        under its key. Its digest identifies those claims for Download again.
 
         A record's kept digest is compared with both forms of this
         statement's, `digest` and `spaced_digest`, since one saved by 0.52.0
@@ -1176,22 +1181,23 @@ class App:
         same text's lines elsewhere. That is one read of each candidate's
         file, and there are only as many as a statement covers plans."""
         if not digest:
-            return None
+            return
         ours = {d for d in (digest, spaced_digest) if d}
         for key, rec in list(self.progress.data.items()):
             if not (isinstance(rec, dict) and rec.get("downloaded_ok") is True
                     and rec.get("plan") and rec.get("plan") != doc.plan
-                    and doc.plan in (rec.get("covers") or [])
                     and self._same_period(rec, doc)):
                 continue
+            if rec.get("pdf_path") and doc.plan not in (rec.get("covers") or []):
+                continue
             if (rec.get("text_sha256") or "") in ours:
-                return key
+                yield key, rec
+                continue
             own = shared_folder.path_text(rec.get("pdf_path")).strip()
             if own and shared_folder.file_there(own):
                 text = receipt_pdf.pdf_text(Path(own))
                 if text.strip() and site.statement_digest(text) == digest:
-                    return key
-        return None
+                    yield key, rec
 
     # -- records -----------------------------------------------------------
 
@@ -1275,7 +1281,6 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             scope = ", ".join(self.config.get("document_types", []))
             print(f"This downloads ALL available Fidelity documents ({scope}).")
@@ -1283,6 +1288,7 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
+        self.stats["mode"] = mode_name
         self.cmd_discover()
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")

@@ -325,7 +325,7 @@ def goto_documents(page) -> bool:
         page.goto(URLS["home"], wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(5000)
     except Exception as e:
-        log.info("goto billing failed: %s", e)
+        log.info("goto billing failed: %s", type(e).__name__)
     return on_billing(page)
 
 

@@ -1705,7 +1705,7 @@ def find_invoice_pdf_links(page, order_id: str) -> List[Tuple[str, str]]:
         resp = redirects.get(page.context.request, invoice_popover_url(order_id),
                              is_safe_url, hops=3, timeout=30000)
     except Exception as e:
-        log.warning("invoice popover fetch failed: %s", str(e).splitlines()[0][:100])
+        log.warning("invoice popover fetch failed: %s", type(e).__name__)
         return []
     if not resp.ok or not is_safe_url(resp.url):
         return []
@@ -1737,7 +1737,7 @@ def download_invoice_pdf(page, url: str, out_path) -> bool:
         # the browser's cookies wherever one led.
         resp = redirects.get(page.context.request, url, is_safe_url, hops=3, timeout=90000)
     except Exception as e:
-        log.warning("invoice download failed: %s", str(e).splitlines()[0][:100])
+        log.warning("invoice download failed: %s", type(e).__name__)
         return False
     if not resp.ok or not is_safe_url(resp.url):
         log.warning("invoice download returned %s", resp.status)
