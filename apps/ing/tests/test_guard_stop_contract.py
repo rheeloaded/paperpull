@@ -97,3 +97,30 @@ def test_reload_poll_does_not_swallow_explicit_list_stop(monkeypatch, stop):
         site._confirm_manual_get(page, "postbox", "", {}, area, identity)
     read.assert_not_called()
     page.wait_for_timeout.assert_not_called()
+
+
+@pytest.mark.parametrize("on_ing", [True, False])
+def test_failure_diagnostics_only_read_an_ing_tab(tmp_path, monkeypatch, on_ing):
+    from ing_docs import App, failure
+
+    app = App.__new__(App)
+    app.stats = {}
+    app.paths = MagicMock(diagnostics=tmp_path)
+    page = MagicMock()
+    page.is_closed.return_value = False
+    page.url = (site.URLS["documents"] if on_ing
+                else "https://elsewhere.example/inbox")
+    app._work_page = page
+    app._journal = MagicMock()
+    write = MagicMock(return_value=None)
+    monkeypatch.setattr(failure, "write_failure", write)
+
+    app.write_failure("read the documents list again", "the list stopped partway")
+
+    if on_ing:
+        app._journal.checkpoint.assert_called_once_with("when the run gave up", page=page)
+    else:
+        app._journal.checkpoint.assert_not_called()
+    assert write.call_args.kwargs["page"] is (page if on_ing else None)
+    # Previously collected diagnostic counts remain available in either case.
+    assert write.call_args.kwargs["journal"] is app._journal

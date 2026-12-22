@@ -364,7 +364,18 @@ class GuardTests(unittest.TestCase):
         self.guard.session.detach.assert_not_called()
     def test_successful_cleanup(self):
         self.guard.__exit__()
-        self.assertIn("Fetch.disable",[c.args[0] for c in self.guard.session.send.call_args_list])
+        self.assertEqual([c.args for c in self.guard.session.send.call_args_list], [
+            ("Fetch.disable",), ("Network.setCacheDisabled", {"cacheDisabled": False}),
+            ("Network.disable",),
+        ])
+        self.guard.session.detach.assert_called_once()
+    def test_cleanup_failure_still_attempts_remaining_commands_and_detach(self):
+        def blocked(command,*args):
+            if command=="Network.setCacheDisabled": raise RuntimeError("synthetic CDP failure")
+        self.guard.session.send.side_effect=blocked
+        with self.assertRaises(site.ListStopped): self.guard.__exit__()
+        self.assertEqual([c.args[0] for c in self.guard.session.send.call_args_list],
+                         ["Fetch.disable", "Network.setCacheDisabled", "Network.disable"])
         self.guard.session.detach.assert_called_once()
     def test_strict_metadata_and_changed_links_preserved(self):
         before=((("same","unread"),),(("link-a",),))

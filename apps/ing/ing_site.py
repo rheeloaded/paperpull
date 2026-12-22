@@ -1912,16 +1912,13 @@ class _ExactListGet:
                 self.session.send("Page.stopLoading")
             except Exception:
                 raise ListStopped("the guarded navigation could not be cancelled; close the ING browser") from None
-        for command, args in (
-            ("Fetch.disable", None),
-            ("Network.setCacheDisabled", {"cacheDisabled": False}),
-            ("Network.disable", None),
+        for close in (
+            lambda: self.session.send("Fetch.disable"),
+            lambda: self.session.send("Network.setCacheDisabled", {"cacheDisabled": False}),
+            lambda: self.session.send("Network.disable"),
         ):
             try:
-                if args is None:
-                    self.session.send(command)
-                else:
-                    self.session.send(command, args)
+                close()
             except Exception:
                 failures = True
         try:

@@ -31,6 +31,7 @@ from paperpull_core import listing
 from paperpull_core import renaming
 from paperpull_core import saved_copy
 from paperpull_core import tabs
+from paperpull_core.tabs import on_site
 from paperpull_core.journal import Journal
 from paperpull_core.api_census import Requests
 from paperpull_core.run_reporting import (NEW_LIST_NOTE, NOTHING_OPENED, NOTHING_RECORDED,
@@ -746,8 +747,8 @@ class App:
     def process(self, docs: List[Document], dry_run: bool = False):
         if dry_run:
             return self._process_documents(docs, dry_run)
-        page = self.page()
         try:
+            page = self._on_its_site()
             with site.guarded_download_batch(page, self.config):
                 groups = {}
                 # Resolve with the original numbering across BOTH lists,
@@ -845,8 +846,12 @@ class App:
         log.info("the list could not be read again: %s", stop)
         self.write_failure("read the documents list again", "the list stopped partway",
                            tabs=site.tab_stop_facts(stop))
-        listing.read_again_stopped(self, (
-            "The ING list could not be read again whole (%s), so this run stops here." % stop))
+        page = getattr(self, "_work_page", None)
+        if page is not None and not tabs.on_site(page, site.is_safe_url):
+            said = "The ING tab you signed in with is not open, so this run stops here."
+        else:
+            said = "The ING list could not be read again whole (%s), so this run stops here." % stop
+        listing.read_again_stopped(self, said)
 
     def download_one(self, page, doc: Document, filename: str):
         """Download one document PDF straight to its final path.
@@ -959,7 +964,8 @@ class App:
         doc.pdf_size, doc.pdf_pages = result.size_bytes, result.page_count
         doc.downloaded_ok = True   # done for good, even if the file is deleted later
         self._record(doc, State.COMPLETED)
-        self.journal.checkpoint('a document is saved')
+        if tabs.on_site(page, site.is_safe_url):
+            self.journal.checkpoint('a document is saved', page=page)
         self._write_row(doc, "Downloaded", "Completed")
         self.stats["new_files"].append(str(out_path))
         if doc.date:
@@ -1160,16 +1166,21 @@ class App:
         # A checkpoint at the moment it gave up. It is also what makes the
         # journal when nothing had written to it yet, and every tester file
         # sent in on 2026-09-25 came back without one for that reason.
+        # The holder may have navigated away. Keep earlier diagnostic counts,
+        # but do not read a foreign page, including through the journal.
+        page = getattr(self, "_work_page", None)
+        if not on_site(page, site.is_safe_url):
+            page = None
         try:
-            if getattr(self, "_work_page", None) is not None:
-                self.journal.checkpoint("when the run gave up")
+            if page is not None:
+                self.journal.checkpoint("when the run gave up", page=page)
         except Exception:
             pass
         path = failure.write_failure(
             self.paths.diagnostics,
             command=self.stats.get("mode") or "run",
             step=step, reason=reason,
-            page=getattr(self, "_work_page", None),
+            page=page,
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal,
             requests=self._requests,
