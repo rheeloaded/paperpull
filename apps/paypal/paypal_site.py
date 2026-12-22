@@ -1888,12 +1888,18 @@ def read_through(page, view: Reports) -> bool:
     says no more follow, or none can be pressed. True when the whole list
     was read."""
     while view.more is True and not view.unread and len(view.pages) < REPORTS_MAX_PAGES:
-        view.checked_rows[view.current] = _drawn_rows(page)
+        _remember_report_rows(page, view)
         if not more_reports(page, view):
             break
     if view.whole and view.forward:
-        view.checked_rows[view.current] = _drawn_rows(page)
+        _remember_report_rows(page, view)
     return view.whole
+
+
+def _remember_report_rows(page, view: Reports) -> None:
+    rows = _drawn_rows(page)
+    if rows:
+        view.checked_rows[view.current] = rows
 
 
 def business_statements(page, landed: str = "", page_forward: bool = True) -> Listing:
@@ -1986,7 +1992,11 @@ def _drawn_rows(page) -> List[str]:
         rows = page.evaluate(ROWS_JS, ROW_SELECTOR)
     except Exception:
         return []
-    return [str(r or "") for r in rows] if isinstance(rows, list) else []
+    rows = [str(r or "") for r in rows] if isinstance(rows, list) else []
+    # The list can answer while the table still shows a loading placeholder.
+    if any(re.fullmatch(r"loading(?:\s*(?:\.\.\.|…))?", row, re.I) for row in rows):
+        return []
+    return rows
 
 
 def _table_drawn(page, wait_ms: int = 10000) -> bool:
@@ -2049,9 +2059,10 @@ def statement_request(page, ref: Period, view: Reports,
             if not on_reports(page):
                 raise why_unlisted(page, view)
             raise ReportsCutShort(page_named(page.url or ""), seen=view.seen)
-    if not _table_drawn(page):
+    rows = _drawn_rows(page) if _table_drawn(page) else []
+    if not rows:
         return None, NO_ROWS
-    chosen, level, why = choose_row(_drawn_rows(page), ref)
+    chosen, level, why = choose_row(rows, ref)
     if chosen < 0:
         return None, why
     row = page.locator("table tbody tr").nth(chosen)

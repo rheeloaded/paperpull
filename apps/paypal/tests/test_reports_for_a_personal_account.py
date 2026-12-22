@@ -1175,6 +1175,39 @@ def test_next_can_return_to_the_checked_last_page_from_cache():
     assert page.listeners == {}
 
 
+def test_a_loading_row_is_not_checked_and_the_last_page_can_be_redrawn():
+    next_button, previous = _El("Next"), _El("Previous")
+    page = _PagingTable(next_button)
+    first_rows = ["Aug 1, 2031 - Aug 31, 2031 PDF Download"]
+    second_rows = ["Jul 1, 2031 - Jul 31, 2031 PDF Processing"]
+    page.rows = first_rows
+    view = _view(READY, more=True, page=page)
+    waited = 0
+
+    def next_page():
+        next_button.clicked += 1
+        page.rows, page.els = ["Loading"], (previous,)
+        page.answer(200, [PENDING])
+
+    def previous_page():
+        page.rows, page.els = first_rows, (next_button,)
+
+    def wait(ms):
+        nonlocal waited
+        if next_button.clicked == 2:
+            waited += ms
+            if waited > 500 + site.REPORTS_SETTLE_MS:
+                page.rows = second_rows
+
+    next_button.click, previous.click = next_page, previous_page
+    page.wait_for_timeout = wait
+    assert site.read_through(page, view)
+    assert site.show_report_page(page, view, 0)
+    assert site.show_report_page(page, view, 1)
+    assert 1 not in view.checked_rows
+    assert page.rows == second_rows and view.drawn == [PENDING]
+
+
 @pytest.mark.parametrize("redraw", [True, False], ids=["late redraw", "no redraw"])
 def test_previous_waits_for_the_checked_table_or_stops_without_changing_the_record(
         tmp_path, monkeypatch, capsys, redraw):
@@ -1273,12 +1306,15 @@ def test_icon_only_previous_steps_back_one_page_past_the_first_button(first_icon
     assert view.drawn == [READY] and page.rows == rows[0]
 
 
+@pytest.mark.parametrize("last_page", [False, True], ids=["first page", "last page"])
 def test_an_undrawn_table_on_a_next_only_reload_stops_and_keeps_the_record(
-        tmp_path, monkeypatch, capsys):
+        tmp_path, monkeypatch, capsys, last_page):
     page = _PagingTable()
+    page.rows = ["Aug 1, 2031 - Aug 31, 2031 PDF Download"]
     view = _view(READY, more=True, page=page)
+    second = dict(PENDING, reportStatus="Ready")
     app = _app_for_download(tmp_path, monkeypatch)
-    raw, = site.listing_of(view)
+    raw, = site.listing_of(_view(second) if last_page else view)
     app._record_rawdoc(raw, site.REPORTS_PAGE)
     doc, = app._select()
     app._record(doc, paypal_docs.State.FAILED, notes="Earlier attempt")
@@ -1290,13 +1326,18 @@ def test_an_undrawn_table_on_a_next_only_reload_stops_and_keeps_the_record(
     monkeypatch.setattr(paypal_docs.delivery, "deliver",
                         lambda *a, **k: pytest.fail("reached downloads"))
 
+    paged = []
+
     def next_page(tab):
-        assert tab.load == 1
-        tab.answer(200, [PENDING])
+        paged.append(tab.load)
+        if tab.load == 1:
+            tab.rows = ["Jul 1, 2031 - Jul 31, 2031 PDF Download"]
+        tab.answer(200, [second])
         return True
 
     def reopen(tab):
         tab.load += 1
+        tab.rows = []
         return _view(READY, more=True, page=tab)
 
     monkeypatch.setattr(site, "next_reports_page", next_page)
@@ -1306,8 +1347,62 @@ def test_an_undrawn_table_on_a_next_only_reload_stops_and_keeps_the_record(
         app.process([doc])
 
     assert page.load == 2
+    assert paged == ([1, 2] if last_page else [1])
     assert "could not page" in capsys.readouterr().out
     assert [p.read_bytes() for p in paths] == before
+
+
+def test_resume_reloads_a_next_only_list_for_a_statement_on_an_earlier_page(tmp_path, monkeypatch):
+    july = dict(PENDING, reportStatus="Ready")
+    download = _El("Download")
+    page = _PagingTable(download)
+    july_rows = ["Jul 1, 2031 - Jul 31, 2031 PDF Download"]
+    august_rows = ["Aug 1, 2031 - Aug 31, 2031 PDF Download"]
+    page.rows = july_rows
+    app = _app_for_download(tmp_path, monkeypatch)
+    for raw in site.listing_of(_view(july, READY)):
+        app._record_rawdoc(raw, site.REPORTS_PAGE)
+    docs = app._select()
+    for doc in docs:
+        app._record(doc, paypal_docs.State.FAILED, notes="Earlier attempt")
+    paypal_docs.listing.read_whole(app)
+    app._reports = _view(july, more=True, page=page)
+    app._dl_dir = tmp_path
+    monkeypatch.setattr(app, "_on_its_site", lambda: page)
+    monkeypatch.setattr(site, "_table_drawn", lambda tab: bool(tab.rows))
+    monkeypatch.setattr(site.blob_capture, "arm", lambda tab: None)
+
+    def next_page(tab):
+        tab.rows = august_rows
+        tab.answer(200, [READY])
+        return True
+
+    def reopen(tab):
+        tab.load += 1
+        tab.rows = july_rows
+        return _view(july, more=True, page=tab)
+
+    presses = []
+    pdfs = {
+        tuple(august_rows): text_pdf(["PayPal", "Statement period 08/01/2031 to 08/31/2031"]),
+        tuple(july_rows): text_pdf(["PayPal", "Statement period 07/01/2031 to 07/31/2031"]),
+    }
+    download.click = lambda timeout=None: presses.append(page.rows)
+
+    def deliver(tab, request, path, **kwargs):
+        request.trigger()
+        return paypal_docs.delivery.place(pdfs[tuple(tab.rows)], path, expect=request.expect)
+
+    monkeypatch.setattr(site, "next_reports_page", next_page)
+    monkeypatch.setattr(site, "open_reports", reopen)
+    monkeypatch.setattr(paypal_docs.delivery, "deliver", deliver)
+
+    app.cmd_resume()
+
+    assert [app.progress.get(doc.key)["state"] for doc in docs] == [
+        paypal_docs.State.COMPLETED.value, paypal_docs.State.COMPLETED.value]
+    assert presses == [august_rows, july_rows]
+    assert page.load == 3
 
 
 @pytest.mark.parametrize("later", ["failed", "failed then readable", "added running copy"])

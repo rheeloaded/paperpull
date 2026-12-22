@@ -58,13 +58,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
   leaves response bodies unread.
 
 - **PayPal keeps your statement records and files when it cannot check the
-  reports list (#346, #307).** Downloads can continue when the list arrives
-  before the page finishes loading. Paging back waits for the right rows to
-  draw. With only Next, the app checks each page it revisits after reloading.
-  Diagnose uses the same monthly answer throughout.
-
-- **PayPal names the business settings page when it opens instead of
-  statements and the reports page fails to open (#346).**
+  reports list (#346, #307).** Resume goes back to page one when only Next is
+  available. Paging can continue once a Loading row clears, and a table that
+  never draws leaves the statement's record alone. The list can arrive before
+  the page finishes loading. If the reports page fails after PayPal shows
+  business settings, the run names the settings page. Diagnose uses the same
+  monthly answer throughout.
 
 ## [0.81.0] - 2026-12-20
 

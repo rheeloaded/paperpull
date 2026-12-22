@@ -920,10 +920,13 @@ class App:
 
     def _business_view(self, page):
         """Use the list checked for downloads or a load still on its first
-        page. After Discover paged through a list, open it for downloading."""
+        page. Start a replay again at page one after it has paged forward."""
         view = self._reports
-        if view is not None and (view.verified or view.forward == 0) and view.on_load(page):
-            return view
+        if view is not None and view.on_load(page):
+            if view.verified or view.forward == 0:
+                return view
+            if view.forward_pages:
+                return self._replay_reports(page, view)
         self._reports = site.open_reports(page)
         return self._reports
 
@@ -970,19 +973,23 @@ class App:
                 facts = dict(site.reports_facts(found), unread=found.unread[:20])
             raise site.ReportsCutShort(site.page_named(page.url or ""), seen=view.seen, facts=facts)
         if view.forward and not site.has_previous_reports_page(page):
-            # Without Previous, getting back to page one takes a new load.
-            # Each page it visits must still match the whole list.
-            view.require_load(page)
-            again = site.open_reports(page)
-            if not again.listed:
-                raise site.why_unlisted(page, again)
-            if again.unread or again.pages != view.pages[:len(again.pages)]:
-                raise site.ReportsCutShort(site.page_named(page.url or ""), seen=again.seen)
-            again.forward_pages = view.pages
-            self._reports = again
-            return again
+            return self._replay_reports(page, view)
         view.verified = True
         return view
+
+    def _replay_reports(self, page, view):
+        """Return to page one when there is only Next. Every page visited
+        again must still match the checked list."""
+        view.require_load(page)
+        checked = view.forward_pages or view.pages
+        again = site.open_reports(page)
+        if not again.listed:
+            raise site.why_unlisted(page, again)
+        if again.unread or again.pages != checked[:len(again.pages)]:
+            raise site.ReportsCutShort(site.page_named(page.url or ""), seen=again.seen)
+        again.forward_pages = checked
+        self._reports = again
+        return again
 
     def _take_business(self, page, doc: Document, ref, out_path) -> Optional[bool]:
         """One business statement, pressed for in its own row and taken by the
@@ -1001,8 +1008,8 @@ class App:
         request, why = site.statement_request(page, ref, view, rivals=rivals)
         if request is None:
             view.require_load(page)
-            if view.more is True:
-                # A failed read on a partial reload leaves the record alone.
+            if view.more is True or (why == site.NO_ROWS and view.forward_pages):
+                # A partial replay or a replay with no table leaves the record alone.
                 raise site.ReportsCutShort(site.page_named(page.url or ""), seen=view.seen)
             self._record(doc, State.NEEDS_MANUAL_REVIEW,
                          notes="Not pressed for, because %s" % why)
