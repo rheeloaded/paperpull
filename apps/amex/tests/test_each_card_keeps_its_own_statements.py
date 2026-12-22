@@ -778,6 +778,8 @@ def switcher_run(tmp_path, capsys, monkeypatch):
                 locator=lambda css: (fields or {}).get(css, Nodes()))
 
         def display(card, *, plain=False, untagged=False, tid=""):
+            if untagged and "untagged_display" in card:
+                return node(card["untagged_display"], tid=tid)
             name, digits = card["name"], card["digits"]
             number = "••••" + digits if digits else ""
             fields = {}
@@ -849,8 +851,8 @@ def switcher_run(tmp_path, capsys, monkeypatch):
             card = cards[listed]
             assert date in card["dates"]
             captures.append(listed)
-            path.write_bytes(testkit.text_pdf([
-                card.get("pdf", f"Account Ending 1-{card['digits']}")]))
+            text = card.get("pdf", f"Account Ending 1-{card['digits']}")
+            path.write_bytes(testkit.text_pdf(text.splitlines()))
             return True
 
         page = SimpleNamespace(
@@ -982,6 +984,20 @@ def test_a_grouped_card_number_is_compared_at_its_end(switcher_run):
             assert not site.names_card(f"Card Number {number}", "Bravo Card (1234)", labeled)
 
 
+def test_a_card_number_split_over_lines_does_not_match_its_first_group(switcher_run):
+    text = "Card Number 1234\n567890 23456"
+    alpha = dict(A, digits="23456", pdf=text)
+    bravo = dict(B, digits="1234", dates=alpha["dates"])
+    credit = dict(name="Line of Credit", digits="", dates=[])
+    out, pressed, captures = switcher_run([alpha, bravo, credit], redraw_old=True, resume=True)
+    assert pressed == [1] and captures == [0], out
+    result = panel_reads(out)
+    assert (result["manual_review"], result["new_files"]) == (1, 0), out
+    for labeled in (True, False):
+        assert site.names_card(text, "Alpha Card (23456)", labeled)
+        assert not site.names_card(text, "Bravo Card (1234)", labeled)
+
+
 def test_a_labeled_ending_for_another_card_cannot_match_its_shorter_suffix(switcher_run, tmp_path):
     alpha = dict(A, digits="12345")
     bravo = dict(B, digits="2345", dates=alpha["dates"])
@@ -1022,6 +1038,13 @@ def test_switch_from_a_blank_credit_line_waits_for_a_visible_list(switcher_run, 
 
 def test_switch_to_a_tagged_name_with_an_untagged_masked_number(switcher_run):
     out, pressed, captures = switcher_run([A, B], untagged=True)
+    assert pressed[:2] == [1, 0] and sorted(captures) == [0, 1], out
+    assert panel_reads(out)["new_files"] == 2, out
+
+
+def test_switch_to_an_untagged_masked_number_with_a_hyphen(switcher_run):
+    bravo = dict(B, digits="23456", untagged_display="••••-23456")
+    out, pressed, captures = switcher_run([A, bravo], untagged=True)
     assert pressed[:2] == [1, 0] and sorted(captures) == [0, 1], out
     assert panel_reads(out)["new_files"] == 2, out
 

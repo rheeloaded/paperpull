@@ -914,7 +914,7 @@ def _current_card_digits(page) -> str:
     name_el = container.locator(_SWITCHER_NAME_SEL)
     if name_el.count() and name_el.first.is_visible():
         txt = txt.removeprefix(name_el.first.inner_text().strip()).strip()
-    match = re.search(r"(?:^|[•*xX]{2,}\s*)(\d{4,5})$", txt)
+    match = re.search(r"(?:^|[•*xX]{2,}\s*(?:-\s*)?)(\d{4,5})$", txt)
     return match.group(1) if match else ""
 
 
@@ -1310,14 +1310,14 @@ def names_card(text: str, account: str, require_number_label: bool = False) -> b
     """Whether a PDF's text names the card of `account`, by the digits it
     ends in. A statement prints them after "Account Ending" on its first
     page, and a year-end summary beside its sections, as 127 statements and a
-    summary of one account did. A full card number can have spaces and
-    hyphens between its digits."""
+    summary of one account did. A full card number can have spaces, hyphens
+    and line breaks between its digits."""
     digits = card_digits(account)
     if not digits:
         return False
     text = text or ""
     numbers = [re.sub(r"\D", "", number) for number in re.findall(
-        r"\bcard number\s*:?\s*([\dx*•]+(?:[ \t-]+[\dx*•]+)*)", text, re.I)
+        r"\bcard number\s*:?\s*([\dx*•]+(?:[\s-]+[\dx*•]+)*)", text, re.I)
         if not re.search(r"[x*•]", number, re.I)]
     if numbers:
         # Four or five digits can be a printed ending on its own.

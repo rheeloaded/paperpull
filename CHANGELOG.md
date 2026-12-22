@@ -21,8 +21,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 - American Express reaches numbered cards from Overview and skips accounts
   without a number, including on Resume. Discover, Run All and Resume stop
-  when cards share an ending. The app checks grouped card numbers at their
-  ends and discards a wrong-card PDF if Manual Review cannot take it
+  when cards share an ending. Card switches recognize masked endings with
+  a hyphen. The app checks grouped card numbers at their ends even across
+  line breaks and discards a wrong-card PDF if Manual Review cannot take it
   (#400, thanks @chasedeluca).
 - **PayPal no longer skips the later of two reports with the same dates
   (#384).** A report made before its period ended can hold less than one made
