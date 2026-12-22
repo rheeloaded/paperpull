@@ -1415,22 +1415,22 @@ class _ListAnswers:
     JSON. Nothing is asked for here. Guarded whole, since it runs inside
     Playwright's event loop."""
 
-    def __init__(self, page, opening=False):
+    def __init__(self, page, by_load=False):
         self.page = page
         self._got: list = []
-        # A fragment change can leave the same document answering.
-        self.by_load = {} if opening else None
+        # Keep answers apart when the tab can load a new document.
+        self.by_load = {} if by_load else None
         self.requested = False
         try:
             page.on("response", self._answered)
-            if not opening:
+            if not by_load:
                 page.on("request", self._requested)
         except Exception:
             pass
 
     @property
     def got(self) -> list:
-        """The answers for the document the tab shows now when opening."""
+        """The answers for the document the tab shows now when kept by load."""
         if self.by_load:
             return self.by_load.get(_reports_load(self.page), [])
         return self._got
@@ -1603,7 +1603,7 @@ def open_reports(page, wait_ms: Optional[int] = None) -> Reports:
     view = Reports(page)
     before = getattr(page, "url", "") or ""
     before_load = _reports_load(page)
-    listening = _ListAnswers(page, opening=True)
+    listening = _ListAnswers(page, by_load=True)
     try:
         try:
             page.goto(REPORTS_PAGE, wait_until="domcontentloaded", timeout=60000)
@@ -1701,7 +1701,7 @@ def _is_pagination_control(old, careful, matches) -> bool:
 def more_reports(page, view: Reports) -> bool:
     """The list's next page, by its own next-page control, added to `view`.
     True when a new page came and every answer could be read."""
-    listening = _ListAnswers(page)
+    listening = _ListAnswers(page, by_load=True)
     try:
         if not view.on_load(page) or not next_reports_page(page):
             return False
@@ -1709,7 +1709,11 @@ def more_reports(page, view: Reports) -> bool:
         _wait_for_list(page, listening, REPORTS_WAIT_MS)
     finally:
         listening.stop()
-    return view.on_load(page) and view.take(listening.got) > 0 and not view.unread
+    load = _reports_load(page)
+    if view.take(listening.by_load.get(load, ())) > 0 and not view.unread:
+        view.load = load
+        return True
+    return False
 
 
 def _wait_for_report_rows(page, view: Reports, before, checked) -> bool:

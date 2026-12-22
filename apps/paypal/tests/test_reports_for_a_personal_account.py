@@ -1122,6 +1122,33 @@ def test_a_redirect_after_the_reports_page_loads_uses_the_answer_from_the_new_do
     assert page.listeners == {}
 
 
+def test_a_next_link_that_loads_a_new_document_keeps_its_list_answer():
+    href = site.REPORTS_PAGE + "?page=2"
+    next_link = _El("Next", tag="a", type=None, href=href)
+    page = _PagingTable(next_link)
+    second = dict(PENDING, reportStatus="Ready")
+
+    def open_first(url, **kwargs):
+        page.url = url
+        page.answer(200, [READY], more=True)
+
+    def open_next():
+        page.answer(200, [READY], more=True)
+        page.url = href
+        page.load += 1
+        page.answer(200, [second])
+
+    page.goto = open_first
+    next_link.click = open_next
+
+    found = site.business_statements(page)
+
+    assert found.whole and len(found) == 2
+    assert found.view.drawn == [second] and found.view.on_load(page)
+    assert found.view.seen == 2 and found.view.forward == 1
+    assert page.listeners == {}
+
+
 def test_previous_can_return_to_the_checked_rows_from_cache(monkeypatch):
     previous = _El("Previous", aria="Previous page")
     page = _PagingTable()
