@@ -62,8 +62,10 @@ How it stops rather than guess:
 - **A list shown whole.** The app reads a numbered list from page zero
   through the last page when the answer gives the page size and both totals
   and the first call names the page field. Every page must agree with those
-  counts. A single answer must show that all entries are there. When the
-  app cannot read the whole list, it stops before recording any entries.
+  counts and match a second read in the same order. The two reads share
+  one minute for the page requests. A single answer must show that all
+  entries are there. When the app cannot read the whole list, it stops
+  before recording any entries.
 - **Unread.** Opening a message at AOK may mark it read, so this version
   never opens one. A message is taken only when its list entry carries a
   read mark the app knows by name (`readAt` as a real, plausible date,
@@ -92,9 +94,8 @@ How it stops rather than guess:
   first run, since the real format is not seen yet. Send the failure file it
   wrote, which says what the list looked like in counts and types only.
 - **A list call's query.** For a numbered list, the app changes the page
-  field alone and can carry the sort field and one unrecognized field
-  with a word as its value. Filters, folders and cursors stop the list.
-  A single-page list requires every parameter to be explained. The failure
+  field alone. Every parameter must be explained, just as for a
+  single-page list. Filters, folders and cursors stop the list. The failure
   file gives each unexplained field's place on a fixed list (0 for a name
   off it), its value's kind, and whether it matches the answer's page
   size or number. If the query prevents the app from reading a numbered list,

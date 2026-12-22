@@ -32,7 +32,8 @@ What the recording does not show, and how each is handled:
   - Whether the list is whole. It is taken only when the answer itself says
     so, a total that is exactly the entries given, a last page, or no
     further page. A numbered list with a total is read page by page when
-    the first call names the page field. A list that cannot be read whole stops.
+    the first call names the page field. The pages must agree on a second
+    read. A list that cannot be read whole stops.
   - Whether a message is read. Only an entry whose list answer carries a
     read time (readAt) that is filled is taken. An entry with it empty is
     left for the person, counted, never asked for, since AOK may mark a
@@ -69,6 +70,7 @@ import logging
 import os
 import re
 from datetime import datetime
+from time import monotonic
 from typing import List, Optional
 from urllib.parse import parse_qsl, urldefrag, urlsplit
 
@@ -441,6 +443,7 @@ SUBJECT_KEYS = ("subject", "title")
 # detail call to pace.
 MAX_ENTRIES = 1000
 IDLE_MS = 8000
+PAGING_SECONDS = 60
 # How long a list call that started and has not answered is waited for, and
 # the step it is looked at in.
 PENDING_WAIT_MS = 5000
@@ -1002,27 +1005,27 @@ def _page_query(url: str, size: int):
             or parts.fragment or any(name in START_PARAMS and name not in PAGE_PARAMS
                                      for name in names)):
         return None
-    opaque = 0
     for name, (_, value) in zip(names, pairs):
-        if _explained(name, value):
-            if name in SIZE_PARAMS and _number_of(value) != size:
-                return None
-        elif name == "sort" and _value_kind(value) == "other":
-            # The first call in #303 had a sort field outside the usual shape.
-            continue
-        elif (name and name not in NAMED_QUERY_PARAMS and _value_kind(value) == "word"
-              and not any(word in name for word in ("filter", "folder", "cursor", "token", "continu"))):
-            opaque += 1
-        else:
+        if not _explained(name, value) or (name in SIZE_PARAMS and _number_of(value) != size):
             return None
-    return (parts, fields, pages[0]) if opaque <= 1 else None
+    return parts, fields, pages[0]
 
 
-def _later_page(page, address):
-    """One more list answer at the page's own address with its page number changed."""
+def _page_timeout(deadline: float) -> int:
+    remaining = int((deadline - monotonic()) * 1000)
+    if remaining <= 0:
+        raise _stop("Reading the AOK Postfach pages took too long. Try running again.",
+                    "list_paging_timeout") from None
+    return min(IDLE_MS, remaining)
+
+
+def _get_list_page(page, address, deadline):
+    """One list answer from the numbered list's own address."""
+    timeout = _page_timeout(deadline)
     try:
-        response = page.context.request.get(address, max_redirects=0, timeout=IDLE_MS)
+        response = page.context.request.get(address, max_redirects=0, timeout=timeout)
     except Exception:
+        _page_timeout(deadline)
         raise _stop("AOK's next list page could not be read.", "list_unreadable") from None
     try:
         body = _answer(response)
@@ -1030,6 +1033,7 @@ def _later_page(page, address):
         numbers = _page_numbers(body)
         if numbers is not None:
             _headers_check(response, len(body["content"]), numbered=True)
+        _page_timeout(deadline)
         return body, numbers
     finally:
         try:
@@ -1046,8 +1050,9 @@ def _read_pages(page, guard, before, answers, query, numbers, entries, ids):
         raise _stop("AOK's list page does not agree with its total.", "list_total_wrong")
     parts, fields, index = query
     key = fields[index].partition("=")[0]
-    entries = list(entries)
-    for number in range(1, pages):
+    deadline = monotonic() + PAGING_SECONDS
+
+    def check_postbox():
         guard.confirm(before)
         _same_list_calls(page, answers)
         if dialog_shown(page):
@@ -1056,19 +1061,42 @@ def _read_pages(page, guard, before, answers, query, numbers, entries, ids):
         if detect_security_challenge(page):
             raise _stop("AOK is asking for a code or a check. Answer it yourself in the browser "
                         "window, open the Postfach, then run again.", "challenge_shown")
-        fields[index] = f"{key}={number}"
-        body, got = _later_page(page, parts._replace(query="&".join(fields)).geturl())
+
+    def read(number):
+        check_postbox()
+        address = parts.geturl()
+        if number:
+            fields[index] = f"{key}={number}"
+            address = parts._replace(query="&".join(fields)).geturl()
+        body, got = _get_list_page(page, address, deadline)
         if got != (number, size, pages, total):
             raise _stop("AOK's next list page did not match the expected page and counts.",
                         "list_not_known_whole")
         more = body["content"]
-        if len(more) != min(size, total - len(entries)):
+        if len(more) != min(size, total - number * size):
             raise _stop("AOK's list page does not agree with its total.", "list_total_wrong")
+        return more
+
+    log.info("Reading the AOK Postfach pages")
+    entries = list(entries)
+    for number in range(1, pages):
+        more = read(number)
         new_ids = _entry_ids(more)
         if ids & new_ids:
             raise _stop("Two AOK entries have the same id.", "entry_id_shared")
         ids.update(new_ids)
         entries.extend(more)
+
+    # An entry can move across a page boundary while the total stays the same.
+    # Compare the entries in order, including the types of their read marks.
+    log.info("Checking the AOK Postfach pages again")
+    for number in range(pages):
+        start = number * size
+        original = entries[start:start + size]
+        if json.dumps(read(number), sort_keys=True) != json.dumps(original, sort_keys=True):
+            raise _stop("The AOK Postfach changed while it was read. Refresh it and run again.",
+                        "list_changed")
+    check_postbox()
     return entries
 
 
