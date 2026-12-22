@@ -1,0 +1,28 @@
+{
+  "owner": "",
+  "owner_in_filename": false,
+  "output_dir": ".",
+  "documents_dir": "",
+  "account_documents_dirs": {},
+  "profile_dir": "./atruvia-browser-profile",
+  "cdp_url": "http://127.0.0.1:9348",
+  "document_types": [
+    "Statement",
+    "Credit Card Statement",
+    "Securities Document",
+    "Tax Document",
+    "Contract Information",
+    "Message",
+    "Other Document"
+  ],
+  "default_start_date": "",
+  "min_pdf_bytes": 2000,
+  "max_path_length": 240,
+  "delay_min_seconds": 2.5,
+  "delay_max_seconds": 5,
+  "pilot_count": 5,
+  "browser": "auto",
+  "base_url": "",
+  "filename_pattern": "{date:yyyy-mm-dd} {summary}",
+  "mailbox_names": {}
+}

@@ -263,7 +263,7 @@ The `.gitignore` already blocks all of the following. Do not override it.
     the blocklist inline, since a document allowlist would refuse the paging
     they need.
   - **Apps that click nothing at all during a run** (1822direkt, Affirm, Amazon, Amazon Visa,
-    American Express Banking, Anthem, AOK, Apple, BBVA, Cetera, CHECK24, CIBC, Citi, Cloudflare, Consorsbank,
+    American Express Banking, Anthem, AOK, Apple, Atruvia, BBVA, Cetera, CHECK24, CIBC, Citi, Cloudflare, Consorsbank,
     DKB, E-ZPass Virginia, FedEx, Fidelity, Fidelity Direct, Gap, GitHub,
     Home Depot, ING, Invest529, IRS, Kroger, Lowe's, Marin Water, MBNA, MILITARY STAR, myPay,
     NetBenefits, NW Natural, Office Depot, Optum Bank, Paylocity, Poppins Payroll, Portland General Electric,
