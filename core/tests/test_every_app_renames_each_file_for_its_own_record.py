@@ -349,7 +349,7 @@ def where_its_download_saves(app, doc, filename: str) -> Path:
     raise AssertionError("%s's download_one saved the document nowhere" % mod.__name__)
 
 
-def downloaded(app, doc, body: bytes = b"") -> Path:
+def downloaded(app, doc, body: bytes = b"", *, path=None) -> Path:
     """One listed document then downloaded, written down by the app's own
     code, with a file where the app's own download saves it, under the
     name its run hands the download."""
@@ -357,8 +357,9 @@ def downloaded(app, doc, body: bytes = b"") -> Path:
         listed = doc.to_dict()
         listed["state"] = State.DISCOVERED.value
         app.discovery.update(doc.key, listed, save=False)
-    name = core_storage.build_pdf_filename(doc.date, doc.summary, "", record=doc)
-    path = where_its_download_saves(app, doc, name)
+    if path is None:
+        name = core_storage.build_pdf_filename(doc.date, doc.summary, "", record=doc)
+        path = where_its_download_saves(app, doc, name)
     path.write_bytes(body or body_of(doc.account))
     doc.pdf_path, doc.pdf_filename = str(path), path.name
     doc.downloaded_ok = True
@@ -475,24 +476,13 @@ def test_a_pattern_change_renames_each_file_for_its_own_record(home):
 
 @pytest.mark.parametrize("home", APPS, ids=IDS, indirect=True)
 def test_a_name_a_deleted_file_freed_is_never_given_its_old_document(home):
-    """A file deleted after it was imported elsewhere frees its name, and a
-    later document of that day and summary is saved under it, since a free
-    name goes to whoever asks. The index then has a row for each, both
-    naming the one file, and both records name it. The file holds the later
-    document, and Rename named it for the deleted one."""
+    """An earlier release gave a deleted file's name to a later document
+    of the same day and summary. Both rows and records name the one file,
+    which holds the later document. Rename keeps it from being named for
+    the deleted one."""
     app = home.build()
-    if hasattr(home.mod, "Document"):
-        first, later = two_documents(home, titles=(TITLE, "Statement - September 12, 2026"))
-        path = downloaded(app, first)
-        path.unlink()
-        assert downloaded(app, later) == path, "the later document took another name"
-        old = ACCOUNTS[0]
-    else:
-        path = purchased(home, app, "ORD" + ACCOUNTS[0])
-        path.unlink()
-        assert purchased(home, app, "ORD" + ACCOUNTS[1]) == path, (
-            "the later purchase took another name")
-        old = "ORD" + ACCOUNTS[0]
+    a_freed_name_taken(home, app)
+    old = ACCOUNTS[0] if hasattr(home.mod, "Document") else "ORD" + ACCOUNTS[0]
     saved(app)
     home.set_pattern(PATTERN)
     said = home.rename("--apply")
@@ -505,20 +495,18 @@ def test_a_name_a_deleted_file_freed_is_never_given_its_old_document(home):
 
 
 def a_freed_name_taken(home: Home, app):
-    """A file deleted after it was imported elsewhere, and a later document
-    or purchase of that day and summary saved under the name it freed, each
-    written down by the app's own code. The file, and for each of the two
-    what tells its rows apart, the earlier first."""
+    """A deleted file's name as an earlier release gave it to another
+    document. Return the reused path and what tells the rows apart."""
     if hasattr(home.mod, "Document"):
         first, later = two_documents(home, titles=(TITLE, OTHER_TITLE))
         path = downloaded(app, first)
         path.unlink()
-        assert downloaded(app, later) == path, "the later document took another name"
+        downloaded(app, later, path=path)
         return path, [("Document Title", first.title), ("Document Title", later.title)]
     numbers = ["ORD" + a for a in ACCOUNTS]
     path = purchased(home, app, numbers[0])
     path.unlink()
-    assert purchased(home, app, numbers[1]) == path, "the later purchase took another name"
+    purchased(home, app, numbers[1], path=path)
     return path, [("Order or Receipt Number", n) for n in numbers]
 
 
@@ -580,7 +568,7 @@ def test_a_freed_name_whose_first_owner_kept_only_its_record_keeps_its_name(home
     keeps_its_name(home, path, said)
 
 
-def invoiced(home: Home, app, number: str, which: int) -> Path:
+def invoiced(home: Home, app, number: str, which: int, *, paths=()) -> Path:
     """One Target order split into two invoices, saved and written down as
     its own _place_invoice and _file_invoices write one, its record naming
     invoice `which` and the order's invoices both, and one index row for
@@ -590,11 +578,14 @@ def invoiced(home: Home, app, number: str, which: int) -> Path:
                           document_type="Invoice", confidence="High")
     files = []
     for part in (1, 2):
-        name = core_storage.build_pdf_filename(DATE, p.summary, "Invoice", part=(part, 2),
-                                               record=p)
-        path = core_storage.unique_path(app.paths.invoices, name,
-                                        app.config["max_path_length"],
-                                        distinguisher=number)
+        if paths:
+            path = paths[part - 1]
+        else:
+            name = core_storage.build_pdf_filename(DATE, p.summary, "Invoice", part=(part, 2),
+                                                   record=p)
+            path = core_storage.unique_path(app.paths.invoices, name,
+                                            app.config["max_path_length"],
+                                            distinguisher=number)
         path.write_bytes(body_of("%s part %d" % (number[3:], part)))
         files.append(path)
     p.pdf_path, p.pdf_filename = str(files[which - 1]), files[which - 1].name
@@ -617,10 +608,11 @@ def test_a_freed_invoice_name_another_orders_invoices_name_keeps_its_name(home):
     order's record named the file by pdf_path, so Rename named the later
     order's invoice for the deleted order."""
     app = home.build()
-    first = invoiced(home, app, "ORD" + ACCOUNTS[0], which=1)
-    for f in app.paths.invoices.glob("*.pdf"):
+    invoiced(home, app, "ORD" + ACCOUNTS[0], which=1)
+    paths = sorted(app.paths.invoices.glob("*.pdf"))
+    for f in paths:
         f.unlink()
-    assert invoiced(home, app, "ORD" + ACCOUNTS[1], which=2) == first
+    first = invoiced(home, app, "ORD" + ACCOUNTS[1], which=2, paths=paths)
     rows_gone(app, "Order or Receipt Number", "ORD" + ACCOUNTS[1])
     saved(app)
     home.set_pattern(PATTERN)
@@ -633,7 +625,7 @@ def test_a_freed_invoice_name_another_orders_invoices_name_keeps_its_name(home):
 
 
 def purchased(home: Home, app, number: str, body: bytes = b"",
-              summary: str = "Household Goods") -> Path:
+              summary: str = "Household Goods", *, path=None) -> Path:
     """One purchase listed then downloaded, written down by the app's own
     code, of one day and one summary with the other, under its own order
     number."""
@@ -645,11 +637,12 @@ def purchased(home: Home, app, number: str, body: bytes = b"",
     listed = p.to_dict()
     listed["state"] = State.DISCOVERED.value
     app.discovery.update(p.key, listed, save=False)
-    name = core_storage.build_pdf_filename(p.purchase_date, p.summary, p.document_type,
-                                           record=p)
-    path = core_storage.unique_path(app.paths.folder_for(p.purchase_type, p.document_type),
-                                    name, app.config["max_path_length"],
-                                    distinguisher=p.order_number)
+    if path is None:
+        name = core_storage.build_pdf_filename(p.purchase_date, p.summary, p.document_type,
+                                               record=p)
+        path = core_storage.unique_path(app.paths.folder_for(p.purchase_type, p.document_type),
+                                        name, app.config["max_path_length"],
+                                        distinguisher=p.order_number)
     path.write_bytes(body or body_of(number[3:]))
     p.pdf_path, p.pdf_filename = str(path), path.name
     app._record_state(p, State.COMPLETED, extra={"downloaded_ok": True})

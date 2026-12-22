@@ -558,7 +558,7 @@ def goto_documents(page) -> bool:
     try:
         settled_here(page, "opening the parcel page", before)
     except ListStopped as stop:
-        log.info("%s", stop)
+        log.info("%s", type(stop).__name__)
         return False
     if not landed_on_parcel(page.url or ""):
         log.info("the page did not land on the configured parcel")
@@ -1016,7 +1016,7 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
         return _press_for_blob(page, link.first, (link.first.inner_text(timeout=1000) or ""), out_path, trace,
                                css=pressing.LINKS, expect=lambda d: pdf_names_receipt(d, cells[2], cells[1]))
     except ListStopped as stop:
-        log.info("the list stopped while looking for the document: %s", stop)
+        log.info("the list stopped while looking for the document: %s", type(stop).__name__)
         raise
 
 

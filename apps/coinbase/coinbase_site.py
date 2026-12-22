@@ -706,7 +706,7 @@ def reload_statements(page) -> bool:
     try:
         page.goto(STATEMENTS_URL, wait_until="domcontentloaded", timeout=60000)
     except Exception as e:
-        log.info("goto %s failed: %s", STATEMENTS_URL, e)
+        log.info("navigation failed: %s", type(e).__name__)
         return False
     if looks_signed_out(page):
         return False
@@ -1155,7 +1155,7 @@ def _fetch_tax_pdf(page, title: str, out_path: Path, trace: Optional[list],
         elif len(items) > 1:
             items = []
     except ListStopped as stop:
-        log.info("could not read the list for %s: %s", title, stop)
+        log.info("could not read the account list: %s", type(stop).__name__)
         raise
     if len(items) != 1:
         log.info("no single listed document matches %r (%d)", title, len(items))
@@ -1216,7 +1216,7 @@ def _catch_statement(page, dl_dir, label: str, out_path: Path, trace: Optional[l
             rows = _read_rows(page)
             idx, btn_label = row_index_for(rows, label)
     except ListStopped as stop:
-        log.info("the list stopped while looking for %s: %s", label, stop)
+        log.info("the list stopped while looking for the document: %s", type(stop).__name__)
         raise
     if idx < 0:
         if trace is not None:
