@@ -1055,6 +1055,32 @@ class _PagingTable(_Table):
             json=lambda: [{"reports": list(rows), "hasMore": more}]))
 
 
+@pytest.mark.parametrize("first_answer", [False, True], ids=["no first answer", "first answer"])
+def test_a_redirect_after_the_reports_page_loads_uses_the_answer_from_the_new_document(first_answer):
+    class RedirectingPage(_PagingTable):
+        answered = False
+
+        def goto(self, url, **kwargs):
+            self.url = url
+            if first_answer:
+                self.answer(200, [PENDING])
+
+        def wait_for_timeout(self, _ms):
+            if self.load == 1:
+                self.load += 1
+                self.url += "?redirected=1"
+            elif not self.answered:
+                self.answered = True
+                self.answer(200, [READY])
+
+    page = RedirectingPage()
+    view = site.open_reports(page, wait_ms=2000)
+
+    assert view.whole and view.drawn == [READY]
+    assert view.seen == 1 and view.on_load(page)
+    assert page.listeners == {}
+
+
 def test_previous_can_return_to_the_checked_rows_from_cache(monkeypatch):
     previous = _El("Previous", aria="Previous page")
     page = _PagingTable()
@@ -1080,6 +1106,69 @@ def test_previous_can_return_to_the_checked_rows_from_cache(monkeypatch):
     page.wait_for_timeout = wait
     assert site.show_report_page(page, view, 0)
     assert previous.clicked == 1 and view.drawn == [READY]
+
+
+def test_next_can_return_to_the_checked_last_page_from_cache():
+    next_button, previous = _El("Next"), _El("Previous")
+    page = _PagingTable(next_button)
+    first_rows = ["Aug 1, 2031 - Aug 31, 2031 PDF Download"]
+    second_rows = ["Jul 1, 2031 - Jul 31, 2031 PDF Download"]
+    second = dict(PENDING, reportStatus="Ready")
+    page.rows = first_rows
+    view = _view(READY, more=True, page=page)
+
+    def next_page():
+        next_button.clicked += 1
+        page.rows, page.els = second_rows, (previous,)
+        if next_button.clicked == 1:
+            page.answer(200, [second])
+
+    def previous_page():
+        page.rows, page.els = first_rows, (next_button,)
+
+    next_button.click, previous.click = next_page, previous_page
+    assert site.read_through(page, view)
+    assert site.show_report_page(page, view, 0)
+    assert site.show_report_page(page, view, 1)
+    assert next_button.clicked == 2 and view.drawn == [second]
+    assert page.listeners == {}
+
+
+def test_an_undrawn_table_on_a_next_only_reload_stops_and_keeps_the_record(
+        tmp_path, monkeypatch, capsys):
+    page = _PagingTable()
+    view = _view(READY, more=True, page=page)
+    app = _app_for_download(tmp_path, monkeypatch)
+    raw, = site.listing_of(view)
+    app._record_rawdoc(raw, site.REPORTS_PAGE)
+    doc, = app._select()
+    app._record(doc, paypal_docs.State.FAILED, notes="Earlier attempt")
+    paths = app.paths.progress_json, app.paths.discovery_json
+    before = [p.read_bytes() for p in paths]
+    app._reports = view
+    monkeypatch.setattr(app, "_on_its_site", lambda: page)
+    monkeypatch.setattr(site, "_table_drawn", lambda tab: bool(tab.rows))
+    monkeypatch.setattr(paypal_docs.delivery, "deliver",
+                        lambda *a, **k: pytest.fail("reached downloads"))
+
+    def next_page(tab):
+        assert tab.load == 1
+        tab.answer(200, [PENDING])
+        return True
+
+    def reopen(tab):
+        tab.load += 1
+        return _view(READY, more=True, page=tab)
+
+    monkeypatch.setattr(site, "next_reports_page", next_page)
+    monkeypatch.setattr(site, "open_reports", reopen)
+
+    with pytest.raises(SystemExit):
+        app.process([doc])
+
+    assert page.load == 2
+    assert "could not page" in capsys.readouterr().out
+    assert [p.read_bytes() for p in paths] == before
 
 
 @pytest.mark.parametrize("later", ["failed", "failed then readable", "added running copy"])

@@ -1000,6 +1000,9 @@ class App:
         request, why = site.statement_request(page, ref, view, rivals=rivals)
         if request is None:
             view.require_load(page)
+            if view.more is True:
+                # A failed read on a partial reload leaves the record alone.
+                raise site.ReportsCutShort(site.page_named(page.url or ""), seen=view.seen)
             self._record(doc, State.NEEDS_MANUAL_REVIEW,
                          notes="Not pressed for, because %s" % why)
             self._write_row(doc, "Not pressed for", "Needs Manual Review")

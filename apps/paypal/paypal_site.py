@@ -1417,7 +1417,7 @@ class _ListAnswers:
 
     def __init__(self, page, opening=False):
         self.page = page
-        self.got: list = []
+        self._got: list = []
         # A fragment change can leave the same document answering.
         self.by_load = {} if opening else None
         self.requested = False
@@ -1428,6 +1428,13 @@ class _ListAnswers:
         except Exception:
             pass
 
+    @property
+    def got(self) -> list:
+        """The answers for the document the tab shows now when opening."""
+        if self.by_load:
+            return self.by_load.get(_reports_load(self.page), [])
+        return self._got
+
     def _requested(self, request):
         if is_list_answer(request.url, request.method):
             self.requested = True
@@ -1436,8 +1443,12 @@ class _ListAnswers:
         try:
             if not is_list_answer(response.url, response.request.method):
                 return
-            got = self.got if self.by_load is None else self.by_load.setdefault(
-                _reports_load(self.page), [])
+            got = self._got
+            if self.by_load is not None:
+                load = _reports_load(self.page)
+                if load is None:
+                    return
+                got = self.by_load.setdefault(load, [])
             body = None
             kind = ((response.headers or {}).get("content-type") or "").lower()
             if response.status == 200 and "json" in kind:
@@ -1564,12 +1575,15 @@ def _pause(page, ms: int) -> bool:
 
 def _wait_for_list(page, listening, wait_ms: int, cached_rows=()) -> bool:
     """Wait for the page's own list answer and give the table time to draw.
-    Previous can also draw checked rows from its cache without a request."""
+    Pagination can also draw checked rows from its cache without a request."""
     waited, step = 0, 500
     while waited < wait_ms:
-        if listening.got:
+        got = listening.got
+        if got:
             _pause(page, REPORTS_SETTLE_MS)
-            return True
+            # A redirect can replace the document while it settles.
+            if listening.got is got:
+                return True
         if cached_rows and not listening.requested:
             if _drawn_rows(page) == cached_rows and not listening.requested and not listening.got:
                 return True
@@ -1597,14 +1611,12 @@ def open_reports(page, wait_ms: Optional[int] = None) -> Reports:
             view.stayed_at = before
             # Chromium can finish showing its error page after goto fails.
             _pause(page, REPORTS_SETTLE_MS)
-        else:
-            view.load = _reports_load(page)
-            listening.got = listening.by_load.setdefault(view.load, [])
         _wait_for_list(page, listening, REPORTS_WAIT_MS if wait_ms is None else wait_ms)
     finally:
         listening.stop()
-    if view.on_load(page):
-        view.take(listening.got)
+    if view.stayed_at is None:
+        view.load = _reports_load(page)
+        view.take(listening.by_load.get(view.load, ()))
     return view
 
 
@@ -1699,7 +1711,7 @@ def more_reports(page, view: Reports) -> bool:
 
 def show_report_page(page, view: Reports, target: int) -> bool:
     """Return to a page of the checked list using its own pagination.
-    Previous can redraw the checked rows from the page's cache."""
+    Either direction can redraw the checked rows from the page's cache."""
     if not view.on_load(page):
         return False
     if target == view.current:
@@ -1712,7 +1724,7 @@ def show_report_page(page, view: Reports, target: int) -> bool:
             listening.got.clear()
             listening.requested = False
             index = view.current + step
-            cached_rows = view.checked_rows.get(index) if step == -1 else None
+            cached_rows = view.checked_rows.get(index)
             if cached_rows and cached_rows == _drawn_rows(page):
                 cached_rows = None
             if not _press_pagination(page, allowed) or not _wait_for_list(
@@ -1860,6 +1872,8 @@ def read_through(page, view: Reports) -> bool:
         view.checked_rows[view.current] = _drawn_rows(page)
         if not more_reports(page, view):
             break
+    if view.whole and view.forward:
+        view.checked_rows[view.current] = _drawn_rows(page)
     return view.whole
 
 

@@ -19,16 +19,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
   statements page, keeping any copy you already saved. Copies made after the
   period ended are still saved once, as before.
 
-- **PayPal keeps your statement records and files when the reports list cannot
-  be read whole before downloading (#346, #307).** With Previous, downloads
-  use the list that was checked. With only Next, PayPal reloads and compares
-  the first page before downloading. A blank tab or browser error says the
-  page did not load. Diagnose checks for monthly statements once, even for an
-  account without a monthly list.
-
-- **PayPal stops when a later statements page fails or changes (#346).**
-  Cached Previous pages and lists that add a URL fragment still work, and
-  Diagnose checks only once when PayPal says there is no monthly list.
+- **PayPal keeps your statement records and files when it cannot check the
+  reports list (#346, #307).** Downloads now work through redirects and cached
+  pages. With only Next, the app compares the pages it visits after reloading
+  and stops if a page changes or fails to load. Diagnose checks for monthly
+  statements once.
 
 ## [0.81.0] - 2026-12-20
 
