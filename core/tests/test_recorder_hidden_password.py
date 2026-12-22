@@ -111,6 +111,8 @@ def test_a_sign_in_page_refuses(browser_page):
 
 
 def test_naming_a_clicked_input_never_reads_its_value(browser_page):
+    """A field's value is never read. A button's value attribute is its
+    caption, which nobody types, and names it (#399, round 10)."""
     browser_page.set_content("""
       <style>input {visibility: hidden}</style>
       <input type="password" value="sample">
@@ -126,13 +128,13 @@ def test_naming_a_clicked_input_never_reads_its_value(browser_page):
       <input type="reset" value="sample">
     """)
     result = browser_page.evaluate(r"""script => {
-      const posts = [], reads = [];
+      const posts = [], reads = [], captions = [];
       window.postStep = step => posts.push(step);
       const inputs = [...document.querySelectorAll("input")];
       for (const [index, input] of inputs.entries()) {
         const getAttribute = input.getAttribute.bind(input);
         input.getAttribute = name => {
-          if (name === "value") reads.push(index);
+          if (name === "value") captions.push(index);
           return getAttribute(name);
         };
         for (const name of ["value", "defaultValue"])
@@ -143,10 +145,10 @@ def test_naming_a_clicked_input_never_reads_its_value(browser_page):
         input.dispatchEvent(new MouseEvent("click", {bubbles: true}));
         input.dispatchEvent(new Event("change", {bubbles: true}));
       }
-      return {reads, steps: posts.filter(step => step.action !== "sign_in")};
+      return {reads, captions, steps: posts.filter(step => step.action !== "sign_in")};
     }""", recorder._CAPTURE_JS)
-    assert result["reads"] == []
+    assert result["reads"] == [] and set(result["captions"]) <= {8, 9, 10}
     steps = result["steps"]
     assert [step["action"] for step in steps] == ["click", "fill"] * 11
-    assert [step["label"] for step in steps] == ["Password"] * 14 + [""] * 8
+    assert [step["label"] for step in steps] == ["Password"] * 14 + [""] * 2 + ["sample"] * 6
     assert all(step["locator"] == {"how": "unresolved", "tag": "input"} for step in steps[:14])

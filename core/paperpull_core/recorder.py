@@ -192,7 +192,7 @@ def _form_keys(body: bytes, media_type: str, content_type: str):
     header["Content-Type"] = content_type
     boundary = header.get_boundary()
     if not boundary:
-        return
+        raise ValueError("a multipart body without a boundary")
     head = (rb"(?:\A|\r\n)--" + re.escape(boundary.encode("ascii")) +
             rb"\r\n((?:[\w-]+:[^\r\n]*\r\n)+)\r\n")
     parser = BytesHeaderParser()
@@ -202,6 +202,120 @@ def _form_keys(body: bytes, media_type: str, content_type: str):
             key = part.get_param("name", header="content-disposition")
             if isinstance(key, str):
                 yield key
+
+# A body whose names cannot be told is not read.
+UNCHECKED = "unchecked"
+_JSON_TOKEN = re.compile(rb'[ \t\r\n]*+(?:([{}\[\]:,])|(")|(-?(?:0|[1-9][0-9]*+)(?:\.[0-9]++)?'
+                         rb'(?:[eE][+-]?[0-9]++)?)|(true|false|null))')
+_JSON_STRING_END = re.compile(rb'[^"\\]*+(?:\\.[^"\\]*+)*+"', re.S)
+_JSON_NAME_MOST = 1000      # bytes of a key or an operation name, which are short
+_JSON_NEST_MOST = 512
+
+
+def _json_names(body: bytes):
+    """The names in a JSON body, every object's keys and every GraphQL
+    operation name, with the outer value's kind, its keys or, for an array,
+    the kind and names of its first items. A string that is a value is
+    passed over by finding where it ends and is never decoded, so a typed
+    search or a password in a body never becomes text here. Only a key, and
+    the value of a key called operationName, is decoded. None when the body
+    is not one JSON object or array, so its names cannot be told. Otherwise
+    the outer value, every key and every operation name."""
+    import json as _json
+    keys, operations = [], []
+    stack = []                # [kind, info, the key a value is for]
+    state, pos, top = "first", 0, None
+
+    def name(start, end):
+        if end - start > _JSON_NAME_MOST:
+            return None
+        return whole_json(_json.loads(body[start:end]))
+
+    while True:
+        m = _JSON_TOKEN.match(body, pos)
+        if m is None:
+            break
+        pos = m.end()
+        mark = m.group(1)
+        if state == "done":
+            return None
+        if state in ("first", "value", "item"):
+            if mark == b"]" and state == "item":
+                info = stack.pop()[1]
+            elif mark == b"{":
+                if len(stack) >= _JSON_NEST_MOST:
+                    return None
+                stack.append(["dict", {"kind": "dict", "keys": []}, None])
+                state = "key_or_close"
+                continue
+            elif mark == b"[":
+                if len(stack) >= _JSON_NEST_MOST:
+                    return None
+                stack.append(["list", {"kind": "list", "items": [], "count": 0}, None])
+                state = "item"
+                continue
+            elif mark is not None or state == "first":
+                return None   # the body is one object or array
+            elif m.group(2) is not None:
+                end = _JSON_STRING_END.match(body, pos)
+                if end is None:
+                    return None
+                start, pos = pos - 1, end.end()
+                info = {"kind": "str"}
+                if stack and stack[-1][0] == "dict" and stack[-1][2] == "operationName":
+                    operation = name(start, pos)
+                    if operation is None:
+                        return None   # a sign-in's name may be in it
+                    stack[-1][1]["operation"] = operation
+                    operations.append(operation)
+            elif m.group(3) is not None:
+                info = {"kind": "float" if re.search(rb"[.eE]", m.group(3)) else "int"}
+            else:
+                info = {"kind": "NoneType" if m.group(4) == b"null" else "bool"}
+        elif state in ("key", "key_or_close"):
+            if mark == b"}" and state == "key_or_close":
+                info = stack.pop()[1]
+            elif m.group(2) is not None:
+                end = _JSON_STRING_END.match(body, pos)
+                if end is None:
+                    return None
+                start, pos = pos - 1, end.end()
+                key = name(start, pos)
+                if not isinstance(key, str):
+                    return None
+                keys.append(key)
+                stack[-1][1]["keys"].append(key)
+                stack[-1][2] = key
+                state = "colon"
+                continue
+            else:
+                return None
+        elif state == "colon":
+            if mark != b":":
+                return None
+            state = "value"
+            continue
+        else:                 # after a value inside an object or an array
+            kind = stack[-1][0]
+            if mark == b",":
+                state = "key" if kind == "dict" else "value"
+                continue
+            if mark != (b"}" if kind == "dict" else b"]"):
+                return None
+            info = stack.pop()[1]
+        # A value is complete.
+        if not stack:
+            top, state = info, "done"
+            continue
+        parent = stack[-1]
+        if parent[0] == "list":
+            parent[1]["count"] += 1
+            if len(stack) == 1 and len(parent[1]["items"]) < _BATCH_MOST:
+                parent[1]["items"].append(info)
+        state = "after"
+    if state != "done" or body[pos:].strip(b" \t\r\n"):
+        return None
+    return top, keys, operations
 
 # ---------------------------------------------------------------------------
 # The shape of the page around a step
@@ -290,6 +404,11 @@ _CAPTURE_JS = r"""
     '[role~="textbox" i], [role~="searchbox" i], [role~="combobox" i]';
   const FIELDS = "input, textarea, select, " + EDITABLE;
   const LABEL_SKIP = FIELDS + ", button, option, output, meter, progress, object";
+  // A part of the page that announces what changes, a status line, an alert,
+  // a log. A search echoes what was typed into one, so the look for a
+  // sign-in never reads its words.
+  const LIVE = 'output, [role~="status" i], [role~="alert" i], [role~="log" i], ' +
+    '[role~="marquee" i], [role~="timer" i], [aria-live]:not([aria-live="off" i])';
   const SECRET = new RegExp(__SECRET_FIELD__, "i");
   const HIDDEN_SECRET = new RegExp(__HIDDEN_SECRET__, "i");
   const namedSecret = (el, rule) => ["name", "id"].some(attr =>
@@ -401,7 +520,14 @@ _CAPTURE_JS = r"""
     // which on a server-rendered page is the account holder's own words,
     // and a field is named by its label or it is not named at all.
     const text = typed ? "" : ownText(el).trim();
-    return text.replace(/\s+/g, " ");
+    if (text) return text.replace(/\s+/g, " ");
+    // A button's own caption, never a text field's contents. The value
+    // attribute, not the property, so what somebody typed is not in it
+    // even for the kinds of field that are allowed through here.
+    const kind = (el.getAttribute("type") || "").toLowerCase();
+    if (tag === "input" && (kind === "submit" || kind === "button" || kind === "reset"))
+      return (el.getAttribute("value") || "").trim().replace(/\s+/g, " ");
+    return "";
   };
 
   // The attributes a site's own tests find its controls by. A control can
@@ -437,6 +563,15 @@ _CAPTURE_JS = r"""
     return !testIdOf(el);
   };
 
+  // A control's own marker, a test id, an id or a name, that is a key's
+  // character or names one ("Q", "key-7", "btn7"). Asked as a yes or no.
+  // A field a person types in keeps its own, which says nothing they typed.
+  const TYPED = 'textarea, select, input:not([type="radio" i]):not([type="checkbox" i])' +
+    ':not([type="button" i]):not([type="submit" i]):not([type="reset" i]):not([type="image" i])';
+  const keyMarker = (el, attr) => !el.matches(TYPED) && !el.matches(EDITABLE) &&
+    domTest(el, "@" + attr + "[" + keyTest().marker + "]");
+  const testIdAttr = (el) => TEST_IDS.find((a) => el.getAttribute(a)) || "";
+
   // In preference order. Never a class, never a position among siblings.
   const locate = (el, words = speaks(el) ? nameOf(el) : "") => {
     const role = roleOf(el);
@@ -444,15 +579,15 @@ _CAPTURE_JS = r"""
     const name = words.slice(0, 80);
     if (role && name) return { how: "role", role: role, name: name };
     const testid = testIdOf(el);
-    if (stable(testid)) return { how: "testid", value: testid };
+    if (stable(testid) && !keyMarker(el, testIdAttr(el))) return { how: "testid", value: testid };
     // A container's aria-label is its words too. A section marked with a
     // test id a build generates fell through to "Auto policy for" and the
     // policyholder's name (second review of 0.41.0).
     const label = talk ? el.getAttribute("aria-label") : "";
     if (label && label.trim()) return { how: "label", value: label.trim().slice(0, 80) };
-    if (stable(el.id)) return { how: "id", value: el.id };
+    if (stable(el.id) && !keyMarker(el, "id")) return { how: "id", value: el.id };
     const nm = el.getAttribute("name");
-    if (stable(nm)) return { how: "name", value: nm };
+    if (stable(nm) && !keyMarker(el, "name")) return { how: "name", value: nm };
     if (name) return { how: "text", value: name };
     if (role) return { how: "role", role: role };   // a container, by its role and never its words
     return { how: "unresolved", tag: el.tagName.toLowerCase() };
@@ -499,7 +634,10 @@ _CAPTURE_JS = r"""
   const SHAPE_TAGS = new Set(__SHAPE_TAGS__);
   const SHAPE_ROLES = new Set(__SHAPE_ROLES__);
   const SHAPE_ATTRS = new Set(__SHAPE_ATTRS__);
-  const shapeOf = (ev, target) => {
+  // For a key, each level keeps only the way down to it and a count of the
+  // rest, so where it sits among the other keys, which would tell which
+  // key it is on a pad of a fixed order, is not recorded.
+  const shapeOf = (ev, target, key = false) => {
     try {
       let budget = __SHAPE_MAX_NODES__, truncated = false;
       const down = (ev.composedPath ? ev.composedPath() : [])
@@ -580,6 +718,7 @@ _CAPTURE_JS = r"""
             children.push(walk(next));
             continue;
           }
+          if (key) continue;
           if (budget <= 0) { truncated = true; continue; }
           if (shown >= __SHAPE_MAX_SIBLINGS__) continue;
           shown++;
@@ -636,7 +775,7 @@ _CAPTURE_JS = r"""
     // A lone key can be the password even on a page with no prompt.
     const face = singleKey(el);
     const label = !face && speaks(el) ? nameOf(el) : "";
-    const key = face || keyLabel(label);
+    const key = face || keyLabel(label) || padPicture(el);
     const role = roleOf(el);
     const loc = key ? (role ? { how: "role", role } : { how: "unresolved", tag })
                     : locate(el, label);
@@ -648,7 +787,7 @@ _CAPTURE_JS = r"""
            marked: !!marked,
            in_shadow: !!(el.getRootNode && el.getRootNode() !== document),
            in_frame: inFrame(),
-           structure: shapeOf(ev, el) });
+           structure: shapeOf(ev, el, key) });
   }, true);
 
   document.addEventListener("change", (ev) => {
@@ -663,9 +802,12 @@ _CAPTURE_JS = r"""
       if (told) { unnamedStep(tag === "select" ? "select" : "check"); return; }
     }
     if (secretInput(el)) { secretStep("fill"); return; }
-    const loc = locate(el);
-    const label = nameOf(el).slice(0, 120);
-    const structure = shapeOf(ev, el);
+    // A choice of one letter or digit, a radio of a letter picker, is a key
+    // as a click on it is, and keeps no name.
+    const key = check && singleKey(el);
+    const loc = key ? { how: "role", role: roleOf(el) } : locate(el);
+    const label = key ? "" : nameOf(el).slice(0, 120);
+    const structure = shapeOf(ev, el, key);
     if (tag === "select") {
       const opt = el.options && el.options[el.selectedIndex];
       // The option's visible label. A statement picker's options are
@@ -706,6 +848,10 @@ _CAPTURE_JS = r"""
     "bestell|cvv|cvc|credit.?card|debit.?card|card.?number|promo|coupon|voucher|gift|" +
     "discount|referral|redeem|gutschein|rabatt|zip|postal|postleit|pin[ _-]*codes?|country|area.?code|" +
     "swift|(^|[^a-z])bic|sort.?code|bank.?code|branch|invite|product|item|model|tax");
+  const OTHER_WORDS = ["booking", "reservation", "trip", "flight", "order", "buchung", "bestell",
+    "cvv", "cvc", "credit", "debit", "card", "promo", "coupon", "voucher", "gift", "discount",
+    "referral", "redeem", "gutschein", "rabatt", "zip", "postal", "postleit", "pin", "country",
+    "area", "swift", "bic", "sort", "bank", "branch", "invite", "product", "item", "model", "tax"];
   // One that is nothing else, whatever it is said to be for.
   const SURE = new RegExp("(one.?time|einmal)((?!promo|coupon|voucher|gift|discount).){0,40}?" +
     "(codes?|pass(code|word|wort)?|pin)([^a-z]|$)|sms.?(code|tan)([^a-z]|$)|usage unique");
@@ -713,12 +859,25 @@ _CAPTURE_JS = r"""
     const t = text.replace(/\s+/g, " ").toLowerCase();
     return SURE.test(t) || (rule.test(t) && !OTHER.test(t));
   };
-  // The words the page shows in a part of it, when they are few.
-  const words = (el, most) => {
-    if (!el) return "";
+  // Whether a text has any of these in it, as a yes or no, and whether any
+  // text an element shows does, not a script's or a text field's.
+  const mentions = (stems) => stems.map((w) => "contains(translate(., " +
+    "'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), '" + w + "')").join(" or ");
+  const shows = (stems) => ".//text()[not(ancestor::script or ancestor::style or " +
+    "ancestor::textarea)][" + mentions(stems) + "]";
+  // What a prompt for a code or a credential has in it (NEAR, SIGN_IN, SECRET
+  // and QUESTION all need one of these).
+  const NEAR_WORDS = ["pin", "tan", "code", "pass", "unique", "sign", "log", "authent", "verify",
+    "pw", "kennwort", "credential", "memorable", "security", "secret", "answer", "what"];
+  // The words the page shows in a part of it, when they are few and may ask
+  // for a code. None in a live region, where a page echoes what was typed.
+  const words = (el, most, stems = NEAR_WORDS) => {
+    if (!el || el.closest(LIVE)) return "";
     const box = el.getBoundingClientRect();
     if (!box.width || !box.height) return "";
-    const t = ownText(el, most, true);
+    if (stems && !domTest(el, shows(stems))) return "";
+    const t = el.querySelector(LIVE) ? textOutside(el, FIELDS + ", " + LIVE, most, true)
+      : ownText(el, most, true);
     return t.length > most ? "" : t;
   };
   const fieldWords = (el) => {
@@ -736,7 +895,9 @@ _CAPTURE_JS = r"""
   const ambiguous = (text) =>
     PIN.test(text) || OTP.test(text) || /(^|[^a-z])secrets?(?![a-z])/i.test(text);
   const SIGN_IN = /(^|[^a-z])(?:(?:log|sign)[\s_-]*in|authentication|verify your identity)(?![a-z])/i;
-  const CREDENTIAL = /\b(?:pin(?![ _-]*codes?\b)|pass[ _-]*(?:word|code)|memorable[ _-]+word)\b/i;
+  const CREDENTIAL = /\b(?:pin(?![ _-]*codes?\b)|pass[ _-]*(?:word|code)|memorable[ _-]+word|secret(?:[ _-]+(?:word|answer|code))?)\b/i;
+  const PIN_CODE = /\bpin[ _-]*codes?\b/i;
+  const PLACE_ONLY = /^(?:[\s\d.:#()-]|\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|st|nd|rd|th|no|position|pos|of)\b)*$/i;
   const ENTRY = /\b(?:enter|type|key in|tap|provide)\b/i;
   const CHOICE = /\b(?:choose|select|pick)\b/i;
   // A choice can ask for a preference. With no other evidence, the object
@@ -781,9 +942,13 @@ _CAPTURE_JS = r"""
     if (/^[tm]pin$/i.test(el.name)) return true;
     if (PIN.test(own) || OTP.test(own) || secretField(own) || says(CODE, own)) return true;
     // One called a code in any words, unless it is a code of another kind.
-    if (/(^|[^a-z])codes?([^a-z]|$)/i.test(own) &&
-        !OTHER.test((own + " " + textOutside(el.parentElement, FIELDS, 400).slice(0, 400)).toLowerCase()))
-      return true;
+    if (/(^|[^a-z])codes?([^a-z]|$)/i.test(own)) {
+      // What else is beside it is read only when it may name another kind.
+      const parent = el.parentElement;
+      const other = parent && !parent.closest(LIVE) && domTest(parent, shows(OTHER_WORDS))
+        ? textOutside(parent, FIELDS + ", " + LIVE, 400).slice(0, 400) : "";
+      if (!OTHER.test((own + " " + other).toLowerCase())) return true;
+    }
     if (el.closest("[role='search']") || /search|such|recherche|filter|buscar/i.test(own))
       return false;
     // Words beside it that no label ties to it, while they are few and no
@@ -811,7 +976,7 @@ _CAPTURE_JS = r"""
   };
   // A keypad may have only an instruction and buttons. Read the prompt
   // outside controls, including when part of it is in an inline element.
-  const PROMPT_SKIP = LABEL_SKIP + ', a, [role~="button" i], script, style';
+  const PROMPT_SKIP = LABEL_SKIP + ', a, [role~="button" i], script, style, ' + LIVE;
   const NUMBERED_LETTERS = /\b(?:provide|tap) (?:the )?letters? \d+\b/i;
   const KEYS = 'button, [role~="button" i], input[type="button" i], input[type="submit" i]';
   // A key is one letter or digit in any script, on its face, in its
@@ -821,10 +986,11 @@ _CAPTURE_JS = r"""
   // character on the key is never read here. Everything in the basic
   // plane that is neither a letter nor a digit is listed once, the first
   // time a key is asked about.
-  const KEY_WORDS = "|digit|key|number|num|button|taste|ziffer|zahl|chiffre|touche|tecla|" +
+  const KEY_WORDS = "|digit|key|number|num|button|btn|taste|ziffer|zahl|chiffre|touche|tecla|" +
     "numero|n\u00famero|cijfer|toets|letter|character|char|";
   // A screen reader's caption can spell the digit out.
   const SPELLED = "|zero|one|two|three|four|five|six|seven|eight|nine|";
+  const PHONE_LETTERS = "|ABC|DEF|GHI|JKL|MNO|PQRS|TUV|WXYZ|+|";
   let keyTests = null;
   const keyTest = () => {
     if (keyTests) return keyTests;
@@ -840,16 +1006,26 @@ _CAPTURE_JS = r"""
     const spelled = (s) => "(" + s + " != '' and contains('" + SPELLED + "', concat('|', " +
       lower(s) + ", '|')))";
     const digit = (s) => "(" + one(s) + " or " + spelled(s) + ")";
-    const caption = (s) => "(string-length(" + s + ") > 0 and string-length(" + s + ") <= 4 and " +
-      "translate(" + s + ", 'ABCDEFGHIJKLMNOPQRSTUVWXYZ+', '') = '')";
-    const head = "substring-before(" + trimmed + ", ' ')", tail = "substring-after(" + trimmed + ", ' ')";
-    const key = "(" + digit(trimmed) + " or (" + word(head) + " and " + digit(tail) + ") or (" +
-      one(head) + " and (" + caption(tail) + " or " + spelled(tail) + " or " + word(tail) + ")))";
+    // Only the letters a phone key carries. "3 PDF" is a count of files.
+    const caption = (s) => "(" + s + " != '' and contains('" + PHONE_LETTERS + "', concat('|', " +
+      s + ", '|')))";
+    const keyOf = (s) => {
+      const head = "substring-before(" + s + ", ' ')", tail = "substring-after(" + s + ", ' ')";
+      return "(" + digit(s) + " or (" + word(head) + " and " + digit(tail) + ") or (" +
+        one(head) + " and (" + caption(tail) + " or " + spelled(tail) + " or " + word(tail) + ")))";
+    };
+    const key = keyOf(trimmed);
+    // A marker joins its words with - _ . or : and may run them together.
+    const joined = tidy("translate(., '-_.:', '    ')");
+    const last = "substring(" + joined + ", string-length(" + joined + "))";
+    const rest = "substring(" + joined + ", 1, string-length(" + joined + ") - 1)";
     keyTests = {
       key: key, one: digit(trimmed), word: word(trimmed),
       caption: "(" + caption(trimmed) + " or " + spelled(trimmed) + " or " + word(trimmed) + ")",
       attrs: "@aria-label[" + key + "] | @title[" + key + "] | id(@aria-labelledby)[" + key + "]",
       button: "@value[" + key + "]",
+      marker: "(" + keyOf(joined) + " or (string-length(" + joined + ") > 1 and " + one(last) +
+        " and " + word(tidy(rest)) + "))",
       picture: "@alt[" + key + "] | .//img/@alt[" + key + "] | " +
         ".//*[local-name() = 'svg' or @role = 'img']/@aria-label[" + key + "]",
     };
@@ -884,6 +1060,10 @@ _CAPTURE_JS = r"""
     const test = keyTest();
     if (el.matches('button, input[type="button" i], input[type="submit" i], input[type="reset" i]') &&
         domTest(el, test.button)) return true;
+    // A radio or a checkbox is named by its own attributes or its label.
+    if (el.matches('input[type="radio" i], input[type="checkbox" i]'))
+      return domTest(el, test.attrs) || Array.from(el.labels || []).some((l) =>
+        showsText(l) ? keyFace(l) : domTest(l, test.picture));
     if (el.closest(FIELDS)) return false;
     if (domTest(el, test.attrs)) return true;
     return showsText(el) ? keyFace(el) : domTest(el, test.picture);
@@ -891,9 +1071,25 @@ _CAPTURE_JS = r"""
   // A key that is only a picture nobody named, as on a pad that draws its
   // digits in a new order each time.
   const pictureKey = (el) => !el.closest(FIELDS) && !showsText(el) &&
-    !domTest(el, "@aria-label[" + trimmed + " != ''] | @title[" + trimmed + " != '']") &&
+    !domTest(el, "@aria-label[" + trimmed + " != ''] | @title[" + trimmed + " != ''] | " +
+                 "id(@aria-labelledby)[" + trimmed + " != '']") &&
     (!!el.querySelector("img, svg, canvas, picture") ||
      getComputedStyle(el).backgroundImage !== "none");
+  // An unnamed picture among at least three other keys, a letter picker or
+  // a pad drawn in pictures. A lone icon keeps its id.
+  const padPicture = (el) => {
+    if (!pictureKey(el)) return false;
+    for (let group = el.parentElement, i = 0; group && i < 3; group = group.parentElement, i++) {
+      const walk = document.createTreeWalker(group, NodeFilter.SHOW_ELEMENT);
+      let keys = 0;
+      for (let walked = 0; walk.nextNode(); walked++) {
+        if (walked > PAD_MOST) return false;
+        const k = walk.currentNode;
+        if (k.matches(KEYS) && (k === el || singleKey(k) || pictureKey(k)) && ++keys >= 4) return true;
+      }
+    }
+    return false;
+  };
   // A name the click handler already read, which is a key's.
   const keyLabel = (label) => {
     const said = label.replace(/[\u200b-\u200d\u2060\ufeff\u00ad]/g, "").replace(/\s+/g, " ").trim();
@@ -903,28 +1099,35 @@ _CAPTURE_JS = r"""
     const [first, second, more] = said.split(" ");
     if (more !== undefined || second === undefined) return false;
     return (listed(KEY_WORDS, first) && one(second)) || (/^[\p{L}\p{N}]$/u.test(first) &&
-      (/^(?:[A-Z]{1,4}|\+)$/.test(second) || listed(SPELLED, second) || listed(KEY_WORDS, second)));
-  };
-  const PAGE_LABEL = /^(?:(?:next|prev(?:ious)?)(?: page)?$|pages?\b)/i;
-  const PAGE_NAV = 'nav, [role~="navigation" i], .pagination, [aria-label*="pagination" i], ' +
-    '[aria-label^="page " i], [aria-label="pages" i]';
-  const pageLabel = (el) => {
-    if (!el || !shown(el)) return false;
-    if (PAGE_LABEL.test(el.getAttribute("aria-label") || "")) return true;
-    return PAGE_LABEL.test(textOutside(el, el.matches(KEYS + ", a") ? FIELDS : PROMPT_SKIP,
-                                      40, true).trim());
+      (PHONE_LETTERS.includes("|" + second + "|") || listed(SPELLED, second) || listed(KEY_WORDS, second)));
   };
   const PAD_MOST = 400;
-  const keypad = (beside) => {
+  const PAGE_LABEL = /^(?:(?:next|prev(?:ious)?)(?: page)?$|pages?\b)/i;
+  // Beside a prompt that asks for the credential, a pad's own Next is no page.
+  const ASKED_PAGE_LABEL = /^(?:(?:next|prev(?:ious)?) page$|prev(?:ious)?$|pages?\b)/i;
+  const PAGE_NAV = 'nav, [role~="navigation" i], .pagination, [aria-label*="pagination" i], ' +
+    '[aria-label^="page " i], [aria-label="pages" i]';
+  const pageLabel = (el, asked = false) => {
+    if (!el || !shown(el)) return false;
+    const rule = asked ? ASKED_PAGE_LABEL : PAGE_LABEL;
+    if (rule.test(el.getAttribute("aria-label") || "")) return true;
+    // Read only when it may say so.
+    if (!domTest(el, shows(["next", "prev", "page"]))) return false;
+    return rule.test(textOutside(el, el.matches(KEYS + ", a") ? FIELDS : PROMPT_SKIP,
+                                 40, true).trim());
+  };
+  const keypad = (beside, asked = false) => {
     let before = beside.previousElementSibling, after = beside.nextElementSibling;
     const keys = [];
     if (beside.matches(KEYS)) {
       keys.push(beside);
       while (before && before.matches(KEYS)) {
+        if (keys.length > PAD_MOST) return false;
         keys.push(before);
         before = before.previousElementSibling;
       }
       while (after && after.matches(KEYS)) {
+        if (keys.length > PAD_MOST) return false;
         keys.push(after);
         after = after.nextElementSibling;
       }
@@ -939,23 +1142,31 @@ _CAPTURE_JS = r"""
     }
     const visible = keys.filter(k =>
       !k.parentElement?.closest(FIELDS) && !k.matches(EDITABLE) && shown(k));
-    const pageText = n => n && n.nodeType === 3 && PAGE_LABEL.test(n.data.trim());
+    const rule = asked ? ASKED_PAGE_LABEL : PAGE_LABEL;
+    const pageText = n => n && n.nodeType === 3 && domTest(n, mentions(["next", "prev", "page"])) &&
+      rule.test(n.data.trim());
     if (visible.length < 4 || visible.some(k => k.closest(PAGE_NAV) ||
-        PAGE_LABEL.test(k.getAttribute("aria-label") || "") ||
+        rule.test(k.getAttribute("aria-label") || "") ||
         pageText(k.previousSibling) || pageText(k.nextSibling))) return false;
     const others = visible.filter(k => !singleKey(k) && !pictureKey(k));
     const singles = visible.length - others.length;
-    if (singles < 4 || singles <= others.length || others.concat(before, after).some(pageLabel))
+    const paged = (k) => pageLabel(k, asked);
+    if (singles < 4 || singles <= others.length || others.concat(before, after).some(paged))
       return false;
-    return beside.matches(KEYS) || (!pageLabel(beside) &&
-      !Array.from(beside.getElementsByTagName("a")).some(pageLabel));
+    return beside.matches(KEYS) || (!paged(beside) &&
+      !Array.from(beside.getElementsByTagName("a")).some(paged));
   };
   const inlinePrompt = (node) => node.nodeType !== 1 ||
     (node.matches("b, em, i, span, strong") && !node.matches(PROMPT_SKIP) &&
      !node.querySelector(KEYS + ", select"));
   const HELP_QUESTION = /[^.?!]*\b(?:forgot(?:ten)?|lost|trouble|problems?|help|reset)\b[^.?!]*\?/gi;
+  // Whether text names a credential, asked of the page as a yes or no, so
+  // words that name none, a result line or a heading, are never read.
+  const PROMPT_WORDS = ["pin", "pass", "memorable", "letter", "secret"];
   const keypadPrompt = (el) => {
     if (!el.firstChild || el.closest(PROMPT_SKIP)) return false;
+    if (!Array.prototype.some.call(el.childNodes, n => n.nodeType === 3) ||
+        !domTest(el, "text()[" + mentions(PROMPT_WORDS) + "]")) return false;
     const clue = Array.from(el.childNodes).find(n => n.nodeType === 3 &&
       (CREDENTIAL.test(n.data) || ENTRY.test(n.data) || CHOICE.test(n.data)));
     if (!clue || !shown(el)) return false;
@@ -974,10 +1185,13 @@ _CAPTURE_JS = r"""
     // "Forgot your PIN?" offers help. It does not ask for the PIN.
     text = text.replace(/\s+/g, " ").replace(HELP_QUESTION, " ");
     const named = CREDENTIAL.test(text);
+    // "PIN code" is also a postal code, so it asks for a PIN only when a
+    // pad is beside it and the words ask for it to be entered.
+    const pinCode = !named && PIN_CODE.test(text);
     const parts = (named && PART.test(text)) || NUMBERED_LETTERS.test(text);
-    if (!named && !parts) return false;
-    const entry = named && (ENTRY.test(text) || DIRECT_CHOICE.test(text));
-    if (!parts && !entry && CHOICE.test(text)) return false;
+    if (!named && !parts && !pinCode) return false;
+    const entry = (named || pinCode) && (ENTRY.test(text) || DIRECT_CHOICE.test(text));
+    if (!parts && !entry && (pinCode || CHOICE.test(text))) return false;
     let control = beside;
     if (control?.childElementCount === 1 && !control.matches("label, select"))
       control = control.firstElementChild;
@@ -986,8 +1200,20 @@ _CAPTURE_JS = r"""
       if (!select || !(control.contains(select) || control.nextElementSibling === select)) return false;
       control = select;
     }
-    if (control?.localName === "select" && shown(control))
-      return PART.test(fieldWords(control)) || (parts && (ENTRY.test(text) || CHOICE.test(text)));
+    // A dropdown beside a prompt that asks for the credential is a part of
+    // it, when it is named for no more than its place, "First" or "2nd".
+    // "Statement year" after "Enter your PIN at any ATM" is not.
+    if (control?.localName === "select" && shown(control)) {
+      const own = fieldWords(control);
+      return (named || parts) && (PART.test(own) || (entry && PLACE_ONLY.test(own)) ||
+        (parts && (ENTRY.test(text) || CHOICE.test(text))));
+    }
+    // Dropdowns for the characters asked for, together in one wrapper.
+    if (parts && control?.nodeType === 1 && !control.matches("label, select")) {
+      const walk = document.createTreeWalker(control, NodeFilter.SHOW_ELEMENT);
+      for (let walked = 0; walked <= PAD_MOST && walk.nextNode(); walked++)
+        if (walk.currentNode.localName === "select" && shown(walk.currentNode)) return true;
+    }
     // The pad and prompt can have separate wrappers inside the same form
     // or dialog. Keep a footer's or sidebar's advice inside its landmark.
     for (let at = first, depth = 0; at && depth <= 4; at = at.parentElement, depth++) {
@@ -996,7 +1222,7 @@ _CAPTURE_JS = r"""
       for (const side of ["nextElementSibling", "previousElementSibling"]) {
         let neighbor = at[side];
         for (let i = 0; neighbor && i < 4; i++, neighbor = neighbor[side])
-          if (keypad(neighbor)) return true;
+          if (keypad(neighbor, entry)) return true;
       }
     }
     return false;
@@ -1204,6 +1430,7 @@ DRAWN_PASSWORD_FIELD = "input[type='password']:visible"
 
 NOT_READ = "not read, a sign-in"
 NOT_NOTED = "not read, not seen being sent"
+NOT_CHECKED = "not read, its names could not be told"
 # A field for a one-time code, as a page that says so marks it.
 _CODE_FIELD = "input[autocomplete~='one-time-code' i]:visible"
 # How many requests may be waiting for their answer at once.
@@ -1593,6 +1820,12 @@ class Recorder:
             tag = str(tag).strip().lower()
             out["tag"] = tag if tag in STRUCTURE_TAGS else (
                 "custom" if "-" in tag else "other")
+        # A marker of one character is a key's own, the letter it types, and
+        # the shaping keeps a lone letter. The control is found by its role.
+        if out["how"] in ("testid", "id", "name") and \
+                len(str(loc.get("value") or "").strip()) <= 1:
+            out.pop("value", None)
+            out["how"] = "role" if "role" in out else "unresolved"
         return out
 
     def _is_repeat(self, step: dict) -> bool:
@@ -1949,27 +2182,42 @@ class Recorder:
             if off_host:
                 entry["on_the_providers_own_site"] = False
             batched = False
+            unchecked = False
             try:
                 method = str(response.request.method or "").upper()
                 entry["method"] = method if method in _METHODS else "other"
-                if not html and not unread:
-                    request = response.request
-                    content_type = getattr(request, "headers", {}).get("content-type") or ""
-                    media_type = content_type.partition(";")[0].strip().lower()
-                    if media_type in _FORM_TYPES:
-                        body = request.post_data_buffer or b""
-                        if len(body) <= _MAX_BODY_BYTES and _has_sign_in_keys(
-                                _form_keys(body, media_type, content_type)):
-                            self._sign_in_seen = unread = True
-                    else:
-                        body = request.post_data or ""
-                        if len(body) <= _MAX_BODY_BYTES:
-                            batched = self._describe_body(body, entry)
-                            if batched is None:
-                                self._sign_in_seen = unread = True
             except Exception:
                 if html:
                     raise
+                entry["method"] = "other"
+            if not html and not unread:
+                # The body is told by its names alone. One whose names cannot
+                # be told, too large, of no kind read here, or anything that
+                # fails, is not read, nor is what came back for it.
+                try:
+                    request = response.request
+                    content_type = getattr(request, "headers", {}).get("content-type") or ""
+                    media_type = content_type.partition(";")[0].strip().lower()
+                    body = request.post_data_buffer or b""
+                    if not body:
+                        pass
+                    elif len(body) > _MAX_BODY_BYTES:
+                        unchecked = True
+                    elif media_type in _FORM_TYPES:
+                        if _has_sign_in_keys(_form_keys(body, media_type, content_type)):
+                            self._sign_in_seen = unread = True
+                    else:
+                        batched = self._describe_body(body, entry)
+                        if batched is None:
+                            self._sign_in_seen = unread = True
+                        elif batched is UNCHECKED:
+                            batched, unchecked = False, True
+                except Exception:
+                    unchecked = True
+                if unchecked:
+                    unread = True
+                    for name in ("post_keys", "post_items", "batch", "operation"):
+                        entry.pop(name, None)
             # A form that brings a PDF has nothing here to leave out but its
             # own body, so it is no sign-in to count.
             form = unread and response_type == "pdf" \
@@ -1977,7 +2225,8 @@ class Recorder:
             if unread and not form:
                 # One already on its way when this began is no sign-in known.
                 unnoted = held is None and not self._sign_in_seen and not sign_in_address(url)
-                key = Fixed("unnoted_request" if unnoted else "sign_in_request")
+                key = Fixed("unchecked_request" if unchecked else
+                            "unnoted_request" if unnoted else "sign_in_request")
                 self.dropped[key] = self.dropped.get(key, 0) + 1
             if (unread and not form) or not self._may_keep_query(url):
                 pass                  # its address may carry a code or a token
@@ -1992,7 +2241,7 @@ class Recorder:
                 if query:
                     entry["query"] = query[:240]
             if unread and not form:
-                entry["shape"] = Fixed(NOT_NOTED if unnoted else NOT_READ)
+                entry["shape"] = Fixed(NOT_CHECKED if unchecked else NOT_NOTED if unnoted else NOT_READ)
             elif "json" in kind:
                 size = 0
                 try:
@@ -2020,75 +2269,55 @@ class Recorder:
             key = Fixed("unreadable_response")
             self.dropped[key] = self.dropped.get(key, 0) + 1
 
-    def _describe_body(self, body: str, entry: dict) -> Optional[bool]:
+    def _describe_body(self, body: bytes, entry: dict):
         """The names in a JSON request body, never a value, written into
         `entry`. Says whether the body was a batch, an array of calls.
 
         An object keeps its keys, and a GraphQL call its operation's name.
         An array keeps how many calls it held and, for the first few, each
         call's keys and operation's name, or what kind of thing it was when
-        it is not an object. Every name goes through the word list, and the
-        query's text and its variables are not described. None means a
-        sign-in, which keeps no description. Anything that will not parse
-        costs these fields and nothing else."""
-        start = body.lstrip()[:1]
-        if start not in ("{", "["):
-            return False
-        import json as _json
+        it is not an object. Every name goes through the word list. The
+        body is scanned for names (_json_names) and no value is decoded,
+        so what a person typed into a search or a password never becomes
+        text here. None means a sign-in, which keeps no description, and
+        UNCHECKED a body whose names could not be told, which is not read."""
         try:
-            parsed = whole_json(self._ordinary_body(_json.loads(body)))
-            if parsed is None:
-                return None
+            names = _json_names(body)
         except (ValueError, RecursionError):
-            return False
+            names = None
+        if names is None:
+            return UNCHECKED
+        top, keys, operations = names
+        if _has_sign_in_keys(keys) or any(
+                _SIGN_IN_OPERATION.search(_CAMEL_WORD.sub(" ", op)) for op in operations):
+            return None
         found: dict = {}
-        if isinstance(parsed, dict):
-            found["post_keys"] = self._keys_of(parsed)
-            operation = self._operation_of(parsed)
+        if top["kind"] == "dict":
+            found["post_keys"] = self._keys_of(top["keys"])
+            operation = self._operation_of(top.get("operation"))
             if operation:
                 found["operation"] = operation
-        elif isinstance(parsed, list):
+        else:
             items = []
-            for item in parsed[:_BATCH_MOST]:
-                if isinstance(item, dict):
-                    one = {"keys": self._keys_of(item)}
-                    operation = self._operation_of(item)
+            for item in top["items"]:
+                if item["kind"] == "dict":
+                    one = {"keys": self._keys_of(item["keys"])}
+                    operation = self._operation_of(item.get("operation"))
                     if operation:
                         one["operation"] = operation
                 else:
-                    one = {"kind": Fixed(_KINDS.get(type(item), "other"))}
+                    one = {"kind": Fixed(item["kind"])}
                 items.append(one)
-            found["batch"] = len(parsed)
+            found["batch"] = top["count"]
             found["post_items"] = items
-        else:
-            return False
         entry.update(found)
         return "batch" in found
 
-    @staticmethod
-    def _ordinary_body(body):
-        """Keep sign-in bodies out of text normalization and the request description."""
-        pending = [body]
-        keys = []
-        while pending:
-            part = pending.pop()
-            if isinstance(part, dict):
-                operation = part.get("operationName")
-                if isinstance(operation, str) and _SIGN_IN_OPERATION.search(
-                        _CAMEL_WORD.sub(" ", operation)):
-                    return None
-                keys.extend(part)
-                pending.extend(part.values())
-            elif isinstance(part, list):
-                pending.extend(part)
-        return None if _has_sign_in_keys(keys) else body
+    def _keys_of(self, keys) -> list:
+        return sorted(shape(str(k), self.words)[:40] for k in dict.fromkeys(keys))[:30]
 
-    def _keys_of(self, obj: dict) -> list:
-        return sorted(shape(str(k), self.words)[:40] for k in obj)[:30]
-
-    def _operation_of(self, obj: dict) -> str:
+    def _operation_of(self, name) -> str:
         """A GraphQL call's operation name, shaped, when it is a string."""
-        name = obj.get("operationName")
         return shape(name[:200], self.words)[:60] if isinstance(name, str) else ""
 
     def _asked_by_the_provider(self, response) -> bool:

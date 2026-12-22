@@ -20,11 +20,16 @@ All notable changes to PaperPull are recorded here. Versioning follows
 ### Fixed
 
 - Record steps leaves a key unnamed on every page: one letter or digit in any
-  script, on its face, in its name or in its picture. A PIN pad hides request
-  details and later control names, including pads drawn as pictures. Icon
-  buttons named in words, links such as "3 Documents", Chase dashboards,
-  statement filters and page navigation stay readable. Typed text and
-  unrelated tabs stay private (#399).
+  script, on its face, in its name or in its picture. It never records a
+  key's place among other keys, a letter chosen with a radio button, or the
+  choice in a dropdown beside a password prompt. A PIN pad hides request
+  details and later control names, including pads drawn as pictures. A
+  request is checked by its field names without decoding any value, and one
+  whose names cannot be checked is not read. Text that repeats a search is
+  not read. Icon buttons named in words, buttons such as Download, links
+  such as "3 Documents", Chase dashboards, statement filters and page
+  navigation stay readable. Typed text and unrelated tabs stay private
+  (#399).
 - **PayPal no longer skips the later of two reports with the same dates
   (#384).** A report made before its period ended can hold less than one made
   after, and both carry the same dates. When two ready reports share their

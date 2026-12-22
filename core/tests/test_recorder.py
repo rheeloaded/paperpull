@@ -117,6 +117,7 @@ class FakeResponse:
         self.status = status
         self._body = body
         self.request = type("R", (), {"method": method, "post_data": post, "resource_type": "xhr", "url": url,
+                                       "post_data_buffer": post.encode() if isinstance(post, str) else post,
                                        "frame": FakeFrame("https://bank.example/accounts")})()
 
     def json(self):
@@ -257,9 +258,13 @@ def test_the_capture_script_listens_for_nothing_that_could_see_a_keystroke():
 
 
 def test_the_capture_script_never_reads_an_input_value():
-    """The value attribute can hold the contents of a prefilled field."""
+    """The value attribute can hold the contents of a prefilled field. It is
+    read once, as the caption of a button that is an input (#399, round 10)."""
     assert ".value" not in _CAPTURE_JS.replace("el.options[el.selectedIndex]", "")
-    assert 'getAttribute("value")' not in _CAPTURE_JS
+    assert _CAPTURE_JS.count('getAttribute("value")') == 1
+    at = _CAPTURE_JS.index('getAttribute("value")')
+    assert 'tag === "input" && (kind === "submit" || kind === "button" || kind === "reset")' in \
+        _CAPTURE_JS[at - 200:at]
 
 
 def test_a_field_is_never_named_by_what_is_already_in_it():

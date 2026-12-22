@@ -66,18 +66,20 @@ class FakeRequest:
     def __init__(self, method="POST", post=None, kind="xhr", frame=None):
         self.method = method
         self.post_data = post
+        self.post_data_buffer = post.encode() if isinstance(post, str) else post
         self.resource_type = kind
         self.frame = frame
         self.url = PROVIDER
 
 
 class RaisingPost(FakeRequest):
-    post_data = _Raises()
+    post_data = post_data_buffer = _Raises()
 
     def __init__(self, **kw):
         kw.pop("post", None)
         FakeRequest.__init__(self, **kw)
         del self.__dict__["post_data"]
+        del self.__dict__["post_data_buffer"]
 
 
 class RaisingFrame(FakeRequest):
@@ -276,13 +278,15 @@ def test_an_operation_name_and_keys_are_shaped_and_cut():
 @pytest.mark.parametrize("body", ['[{"operationName": "%s",' % MERCHANT, "[" + SURNAME, "[1,]",
                                   "[" * 100000 + "]" * 100000],
                          ids=["cut", "word", "comma", "deep"])
-def test_a_body_that_will_not_parse_costs_only_its_names(body):
+def test_a_body_that_will_not_parse_is_not_read(body):
+    """Its names cannot be told, so neither it nor its answer is read (#399)."""
     rec, page = recording()
     page.emit("response", graphql(None, {"a": 1},
                                   FakeRequest(post=body, frame=FakeFrame(PROVIDER))))
     entry = rec.requests[0]
-    assert entry["method"] == "POST" and entry["shape"] == {"a": "int"}
+    assert entry["method"] == "POST" and entry["shape"] == recorder.NOT_CHECKED
     assert not {"batch", "post_items", "post_keys"} & set(entry)
+    assert rec.dropped["unchecked_request"] == 1 and not rec._sign_in_seen
     assert "unreadable_response" not in rec.dropped
     assert rec.steps[0]["effect"]["requests"] == 1
     assert_none_came_out(rec.stop())
@@ -293,16 +297,17 @@ def test_a_body_over_the_limit_is_not_read(monkeypatch):
     rec, page = recording()
     page.emit("response", graphql([{"operationName": "op", "pad": "x" * 100}] * 50))
     entry = rec.requests[0]
-    assert "batch" not in entry and "post_items" not in entry and entry["shape"] == {"data": {}}
+    assert "batch" not in entry and "post_items" not in entry
+    assert entry["shape"] == recorder.NOT_CHECKED
 
 
-def test_a_body_that_cannot_be_read_keeps_the_answer_as_a_list():
+def test_a_body_that_cannot_be_read_leaves_the_answer_unread():
     rec, page = recording()
     page.emit("response", graphql(None, [{"a": 1}, {"a": 2}],
                                   RaisingPost(frame=FakeFrame(PROVIDER))))
     entry = rec.requests[0]
     assert "batch" not in entry and entry["method"] == "POST"
-    assert entry["shape"] == ["list of 2", {"a": "int"}]
+    assert entry["shape"] == recorder.NOT_CHECKED
     assert "unreadable_response" not in rec.dropped
 
 

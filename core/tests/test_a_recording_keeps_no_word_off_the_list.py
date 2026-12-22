@@ -89,6 +89,7 @@ class FakeResponse:
         self.status = 200
         self._body = body
         self.request = type("R", (), {"method": method, "post_data": post, "resource_type": "xhr", "url": url,
+                                       "post_data_buffer": post.encode() if isinstance(post, str) else post,
                                        "frame": FakeFrame("https://bank.example/accounts")})()
 
     def json(self):

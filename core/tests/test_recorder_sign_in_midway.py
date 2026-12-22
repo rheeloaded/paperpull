@@ -179,6 +179,28 @@ def _unread(report, method="POST"):
 
 
 @pytest.fixture()
+def decoded(monkeypatch):
+    """Each time the recorder took a request body as text, or parsed text
+    holding the canary. A body is scanned for its names as bytes."""
+    pw = pytest.importorskip("playwright.sync_api")
+    seen = []
+    text = pw.Request.post_data
+    monkeypatch.setattr(pw.Request, "post_data", property(
+        lambda request: (seen.append("post_data"), text.fget(request))[1]))
+    loads = json.loads
+
+    def parse(raw, *args, **kw):
+        # Only the recorder's own. Playwright parses its messages and what
+        # came back, which carry the canary too.
+        if sys._getframe(1).f_globals.get("__name__") == recorder.__name__ and CANARY.encode() in (
+                raw if isinstance(raw, (bytes, bytearray)) else str(raw).encode()):
+            seen.append("parsed")
+        return loads(raw, *args, **kw)
+    monkeypatch.setattr(json, "loads", parse)
+    return seen
+
+
+@pytest.fixture()
 def bodies_read(monkeypatch):
     seen = []
     real = recorder.Recorder._describe_body
@@ -409,7 +431,9 @@ def test_password_advice_and_page_numbers_keep_document_steps_readable(context, 
     "<footer>We will never ask you to enter your password or PIN by email.</footer>",
     "<p>Enter your PIN at any ATM.</p>",
 ])
-def test_numbered_page_buttons_keep_their_places_and_navigation_names(context, advice):
+def test_numbered_page_buttons_keep_navigation_names_but_not_their_places(context, advice):
+    """A page number is a single key, and a key's place among the others
+    would tell which one it is on a pad of a fixed order (#399, round 10)."""
     page, rec = _start(context)
     page.evaluate("""markup => {
       document.body.innerHTML = markup;
@@ -418,10 +442,12 @@ def test_numbered_page_buttons_keep_their_places_and_navigation_names(context, a
     report = rec.stop()
     assert "sign_in_seen" not in report["dropped"]
     assert [step["label"] for step in report["steps"]] == ["Previous", "", "", "", "Next"]
-    for position, step in enumerate(report["steps"][1:4], 1):
+    shapes = [step["structure"] for step in report["steps"][1:4]]
+    assert shapes[0] == shapes[1] == shapes[2]
+    for step in report["steps"][1:4]:
         assert step["locator"] == {"how": "role", "role": "button"}
-        buttons = step["structure"]["root"]["children"][-1]["children"]
-        assert buttons[position]["target"]
+        (button,) = step["structure"]["root"]["children"][-1]["children"]
+        assert button["target"]
 
 
 @pytest.mark.parametrize("control", [
@@ -458,7 +484,7 @@ def test_an_unnamed_key_with_only_a_site_marker_still_records_a_step(context, ma
     assert step["locator"] == {"how": "unresolved", "tag": "div"}
 
 
-def test_the_page_shape_keeps_a_keys_position_without_reading_its_character(context):
+def test_the_page_shape_keeps_no_keys_position_and_never_reads_its_character(context):
     page, rec = _start(context)
     page.evaluate("""() => {
       document.body.innerHTML = '<button aria-label="Account">&nbsp;7&nbsp;<small>PQRS</small></button>';
@@ -469,7 +495,8 @@ def test_the_page_shape_keeps_a_keys_position_without_reading_its_character(cont
     page.click("button")
     (step,) = rec.stop()["steps"]
     assert step["label"] == "" and step["locator"] == {"how": "role", "role": "button"}
-    assert step["structure"]["root"]["children"][0]["target"]
+    (key,) = step["structure"]["root"]["children"]
+    assert key["target"]
     assert page.evaluate("window.reads") == 0
 
 
@@ -1003,8 +1030,11 @@ PROMPT = "<h3>Enter your PIN</h3>"
     + "</div>",
     PROMPT + "<div>" + "".join("<input type=button value=%s>" % digit for digit in "1234567890")
     + "</div>",
+    "<h3>Enter your PIN code</h3>" + PAD,
+    PROMPT + "<div>" + "".join(KEY_CELLS) + "<button>0</button><button>Next</button></div>",
 ], ids=["grid-spacer", "row-spacer", "table", "wrapped-prompt", "nested-pad", "pin-dots",
-        "empty-alert", "hint", "dialog", "pad-first", "phone-letters", "input-buttons"])
+        "empty-alert", "hint", "dialog", "pad-first", "phone-letters", "input-buttons",
+        "pin-code", "pad-with-next"])
 def test_keypad_layout_hides_the_keys_and_leaves_the_request_unread(context, bodies_read, layout):
     page, rec = _start(context)
     page.evaluate("html => { document.body.innerHTML = html; }", layout)
@@ -1189,7 +1219,7 @@ def test_a_pin_or_otp_field_hides_its_request_and_click(context, bodies_read, ma
     assert step["locator"] == {"how": "unresolved"}
 
 
-def test_a_post_from_a_closed_shadow_root_is_checked_by_its_keys(context, monkeypatch):
+def test_a_post_from_a_closed_shadow_root_is_checked_by_its_keys(context, monkeypatch, decoded):
     pw = pytest.importorskip("playwright.sync_api")
     reads = []
     real = pw.Response.json
@@ -1211,7 +1241,7 @@ def test_a_post_from_a_closed_shadow_root_is_checked_by_its_keys(context, monkey
         page.evaluate("press()")
     page.wait_for_timeout(300)
     _unread(rec.stop())
-    assert reads == []
+    assert reads == [] and decoded == []
 
 
 @pytest.mark.parametrize("url, is_one", [
@@ -1383,9 +1413,11 @@ def test_a_pad_of_any_kind_beside_its_prompt_leaves_the_request_unread(context, 
     ("<button id=t aria-label='Account'>?</button>", "Account"),
     ("<a id=t href='#s'>Statement 3</a>", "Statement 3"),
     ("<button id=t>Page 2 of 4</button>", "Page 2 of 4"),
+    ("<input id=t type=submit value=Download>", "Download"),
+    ("<a id=t href='#d' title='Download statement'>3 PDF</a>", "Download statement"),
 ], ids=["next-arrow", "next-raquo", "download-glyph", "download-title", "download-icon-font",
         "icon-and-words", "badge", "access-key", "close", "show-more", "more-actions", "help",
-        "symbol-with-word-label", "word-and-number", "page-of"])
+        "symbol-with-word-label", "word-and-number", "page-of", "submit-input", "count-of-files"])
 def test_an_ordinary_control_keeps_its_name(context, bodies_read, control, label):
     page, rec = _start(context)
     page.evaluate("""html => {
@@ -1416,7 +1448,12 @@ INDEX = "<div>" + "".join("<button>%s</button>" % c for c in "ABCDEFGHIJKLMNOPQR
     "<div><p>Enter your PIN at any ATM.</p></div><div><h3>Statement date</h3>" + CALENDAR + "</div>",
     "<h2>Card PIN</h2><div>" + "".join("<button aria-label='%s'>\u203a</button>" % name for name in (
         "Next page", "Show more", "Download statement", "More actions", "Close")) + "</div>",
-], ids=["forgot-pin-index", "trouble-index", "calendar-card", "calendar-beside", "symbol-buttons"])
+    "<h2>Card PIN</h2><div>" + "".join(
+        "<span id=n%d hidden>%s</span><button aria-labelledby=n%d><svg width=12 height=12></svg>"
+        "</button>" % (i, name, i) for i, name in enumerate((
+            "Next page", "Show more", "Download statement", "More actions", "Close"))) + "</div>",
+], ids=["forgot-pin-index", "trouble-index", "calendar-card", "calendar-beside", "symbol-buttons",
+        "pictures-named-elsewhere"])
 def test_help_text_beside_letters_or_dates_is_no_keypad(context, bodies_read, markup):
     page, rec = _start(context)
     page.evaluate("""html => {
@@ -1429,3 +1466,195 @@ def test_help_text_beside_letters_or_dates_is_no_keypad(context, bodies_read, ma
     assert [step["label"] for step in report["steps"]] == ["Download"]
     assert report["requests"][0]["post_keys"] == ["year"] and len(bodies_read) == 1
 
+
+
+# -- Round 10 (#399) --------------------------------------------------------------
+# A body is told by its names and no value in it is decoded. The look for a
+# sign-in reads no live region and no words that name no credential. A key is
+# never found by its own letter, its place or a choice made with it.
+
+@pytest.mark.parametrize("body, kind", [
+    ({"query": CANARY, "page": 2}, "application/json"),
+    ([{"operationName": "Search", "variables": {"term": CANARY}}], "application/json"),
+    ({"query": CANARY, "page": 2}, "text/plain;charset=UTF-8"),
+], ids=["object", "batch", "json-as-text"])
+def test_a_typed_search_in_a_request_body_is_never_decoded(context, decoded, body, kind):
+    page, rec = _start(context)
+    with page.expect_response("**/api/search"):
+        page.evaluate("""([body, kind]) => fetch('/api/search', {method: 'POST',
+          headers: {'content-type': kind}, body: JSON.stringify(body)})""", [body, kind])
+    page.wait_for_timeout(300)
+    report = rec.stop()
+    (entry,) = report["requests"]
+    if isinstance(body, dict):
+        assert entry["post_keys"] == ["page", "query"]
+    else:
+        assert entry["post_items"] == [{"keys": ["operationName", "variables"], "operation": "Search"}]
+    assert entry["shape"] != recorder.NOT_READ and decoded == []
+    assert CANARY.lower() not in json.dumps(report).lower()
+
+
+@pytest.mark.parametrize("body", ["password=" + CANARY, CANARY, '{"query": "%s"' % CANARY])
+def test_a_body_whose_names_cannot_be_told_is_not_read(context, decoded, body):
+    page, rec = _start(context)
+    with page.expect_response("**/api/search"):
+        page.evaluate("""body => fetch('/api/search', {method: 'POST',
+          headers: {'content-type': 'text/plain'}, body})""", body)
+    page.wait_for_timeout(300)
+    report = rec.stop()
+    (entry,) = report["requests"]
+    assert entry["shape"] == recorder.NOT_CHECKED and report["dropped"]["unchecked_request"] == 1
+    assert not {"post_keys", "post_items", "operation"} & set(entry)
+    assert "sign_in_seen" not in report["dropped"] and decoded == []
+
+
+@pytest.mark.parametrize("echo", [
+    "<div role=status id=st></div>", "<output id=st></output>",
+    "<div aria-live=polite id=st></div>", "<p id=st></p>",
+], ids=["status", "output", "live", "plain"])
+def test_the_look_for_a_sign_in_never_reads_what_a_search_echoes(context, echo):
+    """A page that repeats a search, "Results for ...", repeats what was
+    typed. A live region is never read, nor are words naming no credential."""
+    page, rec = _start(context)
+    page.evaluate("""echo => {
+      document.body.innerHTML = '<div><input id=q>' + echo + '</div><button id=b>Go</button>';
+      window.reads = 0;
+      const q = document.getElementById('q'), st = document.getElementById('st');
+      const live = st.localName !== 'p';
+      q.addEventListener('input', () => {
+        st.textContent = (live ? 'Enter your PIN, results for ' : 'Results for ') + q.value;
+        const node = st.firstChild, text = node.data;
+        for (const name of ['data', 'nodeValue', 'textContent'])
+          Object.defineProperty(node, name, {get() { window.reads++; return text; }});
+        for (const name of ['innerText', 'textContent', 'outerHTML', 'innerHTML'])
+          Object.defineProperty(st, name, {get() { window.reads++; return text; }});
+      });
+    }""", echo)
+    page.fill("#q", CANARY)
+    page.wait_for_timeout(200)
+    page.click("#b")
+    page.wait_for_timeout(200)
+    rec.stop()
+    assert page.evaluate("window.reads") == 0
+
+
+def _alone_on_its_way(structure):
+    """Every level holds only the way down to the key, and a count of the rest."""
+    node = structure["root"]
+    while not node.get("target"):
+        (node,) = node["children"]
+    return node
+
+
+PICTURE_KEY = "<button %s='%s'><img alt='' src='data:,' width=12 height=12></button>"
+
+
+@pytest.mark.parametrize("marker", ["id", "name", "data-testid"])
+@pytest.mark.parametrize("letters", [list("ABCDEFGHQZ"), ["key-" + c for c in "ABCDEFGHQZ"],
+                                     ["btn" + c for c in "ABCDEFGHQZ"]], ids=["letter", "key-dash", "btn"])
+def test_a_picture_key_is_never_found_by_its_own_letter(context, marker, letters):
+    page, rec = _start(context)
+    page.evaluate("html => { document.body.innerHTML = html; }",
+                  "<div>" + "".join(PICTURE_KEY % (marker, c) for c in letters) + "</div>")
+    page.locator("[%s='%s']" % (marker, letters[8])).click()
+    (step,) = rec.stop()["steps"]
+    assert step["label"] == "" and step["locator"] == {"how": "role", "role": "button"}
+    _alone_on_its_way(step["structure"])
+
+
+def test_a_lone_picture_button_keeps_its_id(context):
+    page, rec = _start(context)
+    page.evaluate("html => { document.body.innerHTML = html; }",
+                  "<button id=menu-toggle><img alt='' src='data:,' width=12 height=12></button>")
+    page.click("#menu-toggle")
+    (step,) = rec.stop()["steps"]
+    assert step["locator"]["how"] == "id"
+
+
+def test_a_marker_of_one_character_never_leaves_the_recorder():
+    """Whatever the page sends, since any script on it can call the binding."""
+    page = type("P", (), {})()
+    rec = recorder.Recorder.__new__(recorder.Recorder)
+    rec.words = frozenset()
+    for how in ("id", "name", "testid"):
+        assert rec._clean_locator({"how": how, "value": " Q ", "role": "button"}) == {
+            "how": "role", "role": "button"}
+        assert rec._clean_locator({"how": how, "value": "Q"}) == {"how": "unresolved"}
+
+
+@pytest.mark.parametrize("radio", [
+    "<input type=radio name=letter aria-label='%s'>",
+    "<label><input type=radio name=letter>%s</label>",
+    "<input type=radio name=letter title='Letter %s'>",
+], ids=["aria-label", "wrapping-label", "title"])
+def test_a_letter_picker_of_radios_keeps_no_letter(context, radio):
+    page, rec = _start(context)
+    page.evaluate("html => { document.body.innerHTML = html; }",
+                  "<div>" + "".join(radio % c for c in "ABCDEFGHQZ") + "</div>")
+    page.locator("input").nth(8).click()
+    report = rec.stop()
+    (step,) = report["steps"]
+    assert step["action"] == "check" and step["label"] == "" and step["checked"] is True
+    assert step["locator"] == {"how": "role", "role": "radio"}
+    _alone_on_its_way(step["structure"])
+
+
+LETTERS = "".join("<option>%s</option>" % c for c in "-abq")
+
+
+@pytest.mark.parametrize("markup", [
+    *[prompt + "<select aria-label=First>%s</select>" % LETTERS
+      for prompt in ("<h2>Enter your password</h2>", "<p>Choose your passcode</p>",
+                     "<h2>Enter your secret word</h2>", "<h2>Please enter your PIN</h2>")],
+    "<h2>Enter characters 2 and 5 of your password</h2><div><span><select>%s</select></span>"
+    "<span><select>%s</select></span></div>" % (LETTERS, LETTERS),
+], ids=["password", "passcode", "secret-word", "pin", "characters-in-a-wrapper"])
+def test_a_dropdown_beside_a_credential_prompt_keeps_no_option(context, bodies_read, markup):
+    page, rec = _start(context)
+    page.evaluate("html => { document.body.innerHTML = html; }", markup)
+    page.select_option("select >> nth=0", "q")
+    with page.expect_response("**/api/documents"):
+        page.evaluate("send('/api/documents')")
+    page.wait_for_timeout(300)
+    report = rec.stop()
+    (step,) = report["steps"]
+    assert step["action"] == "select" and step["option"] == "" and step["label"] == ""
+    assert report["dropped"]["sign_in_seen"] == 1 and bodies_read == []
+    _unread(report)
+
+
+@pytest.mark.parametrize("markup", [
+    "<p>Enter your PIN at any ATM to activate.</p><label>Statement year <select>%s</select></label>",
+    "<h2>Enter your password</h2><select aria-label='Statement year'>%s</select>",
+], ids=["advice-then-label", "named-for-what-it-picks"])
+def test_a_dropdown_named_for_what_it_picks_keeps_its_option_after_pin_words(
+        context, bodies_read, markup):
+    page, rec = _start(context)
+    page.evaluate("html => { document.body.insertAdjacentHTML('beforeend', html); }",
+                  markup % "<option>All</option><option>Other</option>")
+    page.select_option("select", "Other")
+    _press(page, page, "#list")
+    report = rec.stop()
+    assert "sign_in_seen" not in report["dropped"]
+    selected, clicked = report["steps"]
+    assert selected["option"] == "Other" and selected["label"] == "Statement year"
+    assert "post_keys" in report["requests"][0] and len(bodies_read) == 1
+
+
+def test_a_long_row_of_buttons_beside_a_prompt_is_not_walked(context):
+    page, rec = _start(context)
+    page.evaluate("""() => {
+      document.body.innerHTML = '<h2>Enter your PIN</h2>' + '<button>Show more</button>'.repeat(20000);
+    }""")
+    page.wait_for_timeout(300)
+    asked = page.evaluate("""() => {
+      let asked = 0;
+      const real = Element.prototype.getBoundingClientRect;
+      Element.prototype.getBoundingClientRect = function () { asked++; return real.call(this); };
+      window.__ppRecorderLook();
+      Element.prototype.getBoundingClientRect = real;
+      return asked;
+    }""")
+    report = rec.stop()
+    assert "sign_in_seen" not in report["dropped"]
+    assert asked < 2000
