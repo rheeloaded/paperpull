@@ -589,7 +589,7 @@ class App:
                 print("\nInterrupted. Progress is saved; run --resume to continue.")
                 raise
             except Exception as e:
-                log.exception("Unhandled failure on %s", purchase.key)
+                log.error("Purchase download failed: %s", type(e).__name__)
                 self._record_state(purchase, State.FAILED, notes=f"Unhandled error: {e}")
                 self.stats["failed"] += 1
             self._delay()
@@ -623,7 +623,7 @@ class App:
                     site.goto_receipt(page, purchase)
                 break
             except Exception as e:
-                log.warning("Receipt page failed (attempt %d): %s", attempt, e)
+                log.warning("Receipt page failed (attempt %d): %s", attempt, type(e).__name__)
                 if attempt == 2:
                     self._record_state(purchase, State.NEEDS_MANUAL_REVIEW,
                                        notes="Receipt page failed to load twice")
@@ -799,7 +799,7 @@ class App:
                                 if out_path.exists() else 0)
             return ok
         except Exception as e:
-            log.exception("PDF generation failed for %s", purchase.key)
+            log.error("PDF generation failed: %s", type(e).__name__)
             self._record_state(purchase, State.FAILED,
                                notes=f"PDF generation failed: {e}")
             self.stats["failed"] += 1
@@ -929,7 +929,7 @@ class App:
             receipt_pdf.print_page_to_pdf(target_page, out_path)
             return
         except Exception as e:
-            log.warning("Live printToPDF failed (%s); trying fallbacks", e)
+            log.warning("Live printToPDF failed (%s); trying fallbacks", type(e).__name__)
         # Fallback: a print iframe still in the DOM.
         frame = site.find_printing_frame(target_page, wait_ms=2000)
         if frame is not None:
@@ -938,7 +938,7 @@ class App:
                 receipt_pdf.print_frame_to_pdf(target_page, frame, out_path)
                 return
             except Exception as e:
-                log.warning("Print-iframe capture failed (%s); falling back", e)
+                log.warning("Print-iframe capture failed (%s); falling back", type(e).__name__)
         # Last resort: the HTML snapshot captured at print() time.
         snapshot = receipt_pdf.get_print_snapshot(target_page)
         if snapshot:
@@ -974,7 +974,7 @@ class App:
                 receipt_pdf.print_page_to_pdf(retry_page, out_path)
                 result = receipt_pdf.validate_pdf(out_path, self.config["min_pdf_bytes"], tokens)
             except Exception as e:
-                log.warning("Retry failed: %s", e)
+                log.warning("Retry failed: %s", type(e).__name__)
         if not result.ok:
             # Quarantine the questionable file; never mark Completed.
             quarantine = unique_path(self.paths.manual_review, out_path.name,
@@ -1143,13 +1143,13 @@ class App:
         print("e.g.:  python costco_receipts.py --all")
 
     def cmd_run(self, types: List[str], mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             print("This will download your FULL available Costco purchase history")
             print(f"({', '.join(types)}). Type YES to continue:")
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
+        self.stats["mode"] = mode_name
         self.cmd_discover(types=types, quiet=False, finish=False)
         selected: List[Purchase] = []
         for t in types:

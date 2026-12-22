@@ -71,8 +71,10 @@ from typing import Callable, Iterable, List, Optional
 from . import shared_folder
 from .characters import whole_json
 from .models import State
-from .storage import (FileName, FlatRoot, account_name, build_pdf_filename, filing_folder,
-                      fitted_name, flat_root, free_to_write, name_length, path_length,
+from .storage import (DOCUMENT_KEY_COLUMN, FileName, FlatRoot, JsonStore, _collision_name,
+                      _free_name, _names_on_disk, account_name,
+                      build_pdf_filename, document_digest, filing_folder, fitted_name,
+                      flat_root, free_to_write, name_length, named_document_id, path_length,
                       remove_empty, sanitize_component, title_case, unique_path)
 
 
@@ -91,6 +93,8 @@ class Change:
     # The folder the file is filed in, Statements or the like, inside which
     # a pattern's folders are (_Homes), for saying where a file moves.
     home: Optional[Path] = None
+    # Recorded names in the destination folder, for a second choice at apply.
+    held: Optional[Callable[[str], bool]] = None
 
     @property
     def renaming(self) -> bool:
@@ -353,7 +357,9 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
          name_key: str = "PDF Filename",
          max_path_length: int = 240,
          flat: Iterable[Path] = (),
-         moved_to: Optional[Callable[[Path, dict], Optional[Path]]] = None) -> List[Change]:
+         moved_to: Optional[Callable[[Path, dict], Optional[Path]]] = None,
+         recorded: Optional[_RecordedNames] = None,
+         destination_ok: Optional[Callable[[Path, str, Path, dict], bool]] = None) -> List[Change]:
     """What every file would be called, without touching anything.
 
     `build_name` is handed a ledger row and returns the name that row
@@ -389,12 +395,21 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
     folder it is to be filed in instead, or None to keep it there. Moving
     the documents saved before into an account's documents folder plans
     so (#102).
+
+    `recorded` gives the names held by the account's records in each
+    folder (recorded_names). Without it, the rows supply those names.
+    `destination_ok` can refuse a fallback location for an app that requires
+    a particular folder, even when the generic filename rules would allow it.
     """
     homes = _Homes(folders, flat)
     inside = homes.real
     changes: List[Change] = []
     wanted = []        # (slot, row, old_path, name cut to fit, whole name, home, folder)
 
+    if recorded is None:
+        rows = list(rows)
+        recorded = recorded_names(rows, {}, path_key=path_key)
+    on_disk_names = {}                # a folder -> the names already on disk
     for row in rows:
         raw = (row.get(path_key) or "").strip()
         old_name = (row.get(name_key) or "").strip()
@@ -448,7 +463,19 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
         # limit the download kept to.
         try:
             where = filing_folder(home, whole, max_path_length)
+            if destination_ok is not None and not destination_ok(home, whole, where, row):
+                changes.append(Change(row, old_path, old_name,
+                                      reason="its account folder could not be used"))
+                continue
+            # Test access before any name is promised in this folder.
+            folder_key = recorded.folder_key(where)
+            if folder_key not in on_disk_names:
+                on_disk_names[folder_key] = _names_on_disk(where)
             new_name = fitted_name(home, whole, max_path_length)
+        except OSError as e:
+            changes.append(Change(row, old_path, old_name,
+                                  reason="its destination could not be read (%s)" % type(e).__name__))
+            continue
         except ValueError:
             changes.append(Change(row, old_path, old_name,
                                   reason="its folder is too deep for any name to fit "
@@ -471,7 +498,12 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
     # that want each other's names is the case that proves it, and without
     # this pass each would be pushed to a " (2)" by a collision that was
     # about to stop existing. Freeing them is apply's job.
-    leaving = {str(w[2]).lower() for w in wanted}
+    leaving = {}
+    for _, row, source, *_ in wanted:
+        key = recorded.folder_key(source.parent), _collision_name(source.name)
+        sources, owners = leaving.setdefault(key, (set(), {}))
+        sources.add(str(source))
+        owners.setdefault(_name_key(source.name), recorded.moving_owners(row, source))
     claimed = {}                      # a folder -> the names given out in it
     planned = {}                      # a file (_file_key) -> the change planned for it
 
@@ -493,9 +525,17 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
                                    reason=first.reason or "renamed for another row of the index")
             continue
         target = where / new_name
-        given = claimed.setdefault(str(where).lower(), set())
-        free = ((not target.exists() or str(target).lower() in leaving)
-                and new_name.lower() not in given)
+        folder = recorded.folder_key(where)
+        given = claimed.setdefault(_collision_name(folder), set())
+        same_folder = _same_folder(where, old_path.parent)
+        own = {_name_key(old_path.name)} if same_folder else set()
+        held = recorded.in_folder(where, _row_owner(row), own)
+        name = _collision_name(new_name)
+        sources, vacated = leaving.get((folder, name), ((), {}))
+        occupied = target.exists()
+        free = (name not in given
+                and (not occupied or any(_one_file(str(target), source) for source in sources))
+                and not held(name, vacated))
         if not free:
             token = ""
             if distinguisher is not None:
@@ -509,22 +549,29 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
             # first, as a download tells it. They used to be held only after
             # unique_path had answered, and a " (2)" put on its answer was
             # cut off again whenever the name had to be cut to fit, so
-            # plan() never returned. The file stands in its own way only in
-            # the folder it is in, and a preview makes no folder.
-            target = unique_path(home, whole, max_path_length, distinguisher=token,
-                                 ignoring=old_path, held=given, make=False)
+            # plan() never returned. A file can keep its own name in its
+            # current folder, and a preview makes no folder.
+            if folder not in on_disk_names:
+                on_disk_names[folder] = _names_on_disk(where)
+            existing = on_disk_names[folder]
+            old_name = _collision_name(old_path.name) if same_folder else ""
+
+            def taken(name):
+                return name in given or (name != old_name and name in existing) or held(name)
+
+            target = where / _free_name(where, whole, max_path_length, taken, token)
             # Told apart already, by the same order number it would be told
             # apart by now. It used to be pushed on to " (2)" because its own
             # name counted as taken, and five real files were asked to move.
-            if (target.name.lower() == old_path.name.lower()
-                    and _same_folder(target.parent, old_path.parent)):
-                given.add(target.name.lower())
+            if _collision_name(target.name) == old_name:
+                given.add(_collision_name(target.name))
                 changes[slot] = planned[key] = Change(row, old_path, target.name, home=home,
                                                       reason="already named that")
                 continue
-        given.add(target.name.lower())
+        given.add(_collision_name(target.name))
         changes[slot] = planned[key] = Change(row, old_path, target.name, new_path=target,
-                                              max_path_length=max_path_length, home=home)
+                                              max_path_length=max_path_length, home=home,
+                                              held=held)
     return changes
 
 
@@ -536,9 +583,14 @@ def describe(changes: Iterable[Change], say=print, limit: int = 0,
     documents folder (#102), each with where it is and where it goes."""
     changes = list(changes)
     moving = [c for c in changes if c.renaming]
+    blocked = sum(1 for c in changes if c.reason == "its account folder could not be used"
+                  or (c.reason or "").startswith("its destination could not be read"))
     if not moving:
-        say("Every document is in the documents folder already." if documents
-            else "Every file is already named the way this app names them.")
+        if blocked:
+            say("No files would be moved." if documents else "No files would be renamed.")
+        else:
+            say("Every document is in the documents folder already." if documents
+                else "Every file is already named the way this app names them.")
     else:
         say("%d file(s) would be %s." % (len(moving), "moved" if documents else "renamed"))
         elsewhere = sum(1 for c in moving if c.moves)
@@ -562,6 +614,8 @@ def describe(changes: Iterable[Change], say=print, limit: int = 0,
     if left:
         say("%d row(s) of the index name something other than a PDF in this app's "
             "folders, so they are left alone." % left)
+    if blocked:
+        say("%d file(s) were left alone because their destination folder could not be used." % blocked)
 
 
 # A rename refused because another program has the file open, as a virus
@@ -602,8 +656,18 @@ def apply(changes: Iterable[Change], say=print) -> Result:
     # The file each new name is held by, asked of the disk before anything
     # moves, so a name spelled in another case is the file's own wherever
     # the folder ignores case, a share or a USB drive on Linux included.
-    holds = {id(c): by_old.get(_file_key(c.new_path)) if c.new_path.exists() else None
-             for c in todo}
+    by_name = {}
+    for c in todo:
+        by_name[(_same_file(str(c.old_path.parent)), _collision_name(c.old_name))] = c
+    holds = {}
+    for c in todo:
+        occupant = by_old.get(_file_key(c.new_path))
+        # A reserved name released by the plan still depends on its file
+        # moving. The file might have disappeared since the plan was made.
+        name = _collision_name(c.new_path.name)
+        if occupant is None and c.held and c.held(name):
+            occupant = by_name.get((_same_file(str(c.new_path.parent)), name))
+        holds[id(c)] = occupant
 
     def holder(c: Change) -> Optional[Change]:
         """The change whose file has c's new name now."""
@@ -731,7 +795,7 @@ def _land(c: Change, source: Path, result: Result) -> Optional[Exception]:
         _make_folders(c.new_path.parent, result)
         if c.new_path.exists():
             c.new_path = unique_path(c.new_path.parent, c.new_path.name,
-                                     c.max_path_length)
+                                     c.max_path_length, held=c.held)
         _retried_rename(source, c.new_path)
     except (OSError, ValueError) as e:
         # ValueError when no name beside it fits the folder's limit.
@@ -1299,6 +1363,145 @@ def _also_saved(rec) -> List[str]:
     return [str(folder / name) for name in _also_saved_names(rec.get("notes"))]
 
 
+def _row_owner(row: dict) -> str:
+    number = _text(row.get("Order or Receipt Number"))
+    kind = _text(row.get("Purchase Type"))
+    if number and kind:
+        return document_digest(f"{kind}:{number}")
+    return _text(row.get(DOCUMENT_KEY_COLUMN))
+
+
+class _RecordedNames:
+    """Names claimed in each folder, even after their files are gone.
+
+    A row without a key can belong to the document whose progress record
+    names that exact path. Any claim by another owner keeps the name taken.
+    """
+
+    def __init__(self):
+        self._folders = {}
+        self._rows = {}
+        self._progress = {}
+        self._records = {}
+        self._ids = {}
+
+    def folder_key(self, folder: Path) -> str:
+        raw = str(folder)
+        if raw not in self._folders:
+            self._folders[raw] = _same_file(raw)
+        return self._folders[raw]
+
+    def _location(self, raw):
+        if not _text(raw):
+            return
+        path = Path(raw.strip())
+        folder = self.folder_key(path.parent)
+        if folder:
+            return folder, _collision_name(path.name), _name_key(path.name)
+
+    @staticmethod
+    def _owners(claims, location) -> set:
+        # Keep each spelling in the bucket so moving one file only frees
+        # its own spelling on a disk that tells case apart.
+        folder, name, spelling = location
+        return claims.setdefault(folder, {}).setdefault(name, {}).setdefault(spelling, set())
+
+    def add_row(self, row: dict, path_key: str = "PDF Full Path") -> None:
+        raw = _text(row.get(path_key))
+        if not raw:
+            return
+        owner = _row_owner(row)
+        paths = [raw] + [str(Path(raw).parent / name)
+                         for name in _also_saved_names(row.get("Notes"))]
+        for path in paths:
+            location = self._location(path)
+            if location:
+                self._owners(self._rows, location).add(owner)
+
+    def set_record(self, key: str, record: dict) -> None:
+        owner = document_digest(key)
+        alias = named_document_id(record.get("document_id"))
+        old_alias, old_paths = self._records.get(owner, ("", set()))
+        if old_alias and old_alias != alias:
+            self._ids[old_alias].discard(owner)
+            if not self._ids[old_alias]:
+                del self._ids[old_alias]
+        if alias:
+            self._ids.setdefault(alias, set()).add(owner)
+
+        paths = [record.get("pdf_path"), *_also_saved(record)]
+        for field in ("invoices", "set_aside"):
+            entries = record.get(field)
+            if isinstance(entries, list):
+                paths.extend(e.get("file") for e in entries if isinstance(e, dict))
+        locations = {loc for path in paths if (loc := self._location(path))}
+        for loc in old_paths - locations:
+            self._owners(self._progress, loc).discard(owner)
+        for loc in locations - old_paths:
+            self._owners(self._progress, loc).add(owner)
+        self._records[owner] = alias, locations
+
+    def _owner_keys(self, owner: str) -> set:
+        # Join a provider ID to the progress key when it identifies one record.
+        if owner in self._ids:
+            owners = self._ids[owner]
+            owner = next(iter(owners)) if len(owners) == 1 else ""
+        allowed = {owner} if owner else set()
+        alias, _ = self._records.get(owner, ("", ()))
+        if alias and self._ids[alias] == {owner}:
+            allowed.add(alias)
+        return allowed
+
+    def moving_owners(self, row: dict, source: Path) -> set:
+        owner = _row_owner(row)
+        if owner:
+            return self._owner_keys(owner)
+        # Tie an older row to progress only for a single owner of this exact path.
+        records = self._progress.get(self.folder_key(source.parent), {})
+        owners = records.get(_collision_name(source.name), {}).get(_name_key(source.name), ())
+        if len(owners) == 1:
+            return {""} | self._owner_keys(next(iter(owners)))
+        return {""}
+
+    def in_folder(self, folder: Path, owner: str, own=(), *, also_owned_by=()) -> Callable[..., bool]:
+        where = self.folder_key(folder)
+        rows = self._rows.get(where, {})
+        progress = self._progress.get(where, {})
+        allowed = self._owner_keys(owner)
+        for key in also_owned_by:
+            allowed.update(self._owner_keys(document_digest(key)))
+        empty = frozenset()
+
+        def held(name: str, leaving=None) -> bool:
+            records = progress.get(name, {})
+            indexed = rows.get(name, {})
+            for spelling in records.keys() | indexed.keys():
+                if spelling in own:
+                    continue
+                free = allowed.union(leaving.get(spelling, ())) if leaving else allowed
+                owners = records.get(spelling, empty)
+                if not owners <= free:
+                    return True
+                if owners:
+                    free = free | {""}
+                if not indexed.get(spelling, empty) <= free:
+                    return True
+            return False
+
+        return held
+
+
+def recorded_names(rows: Iterable[dict], records: dict, *,
+                   path_key: str = "PDF Full Path") -> _RecordedNames:
+    names = _RecordedNames()
+    for row in rows:
+        names.add_row(row, path_key)
+    for key, record in records.items():
+        if isinstance(record, dict):
+            names.set_record(key, record)
+    return names
+
+
 def _follow_also_saved(notes, new_name: Callable[[str], Optional[str]]) -> Optional[str]:
     """Notes with each name an "Also saved" list in them gives replaced by
     the name `new_name` gives for it, or None when no name changed. The
@@ -1418,7 +1621,10 @@ _AS_SAVED = ("order_number", "document_id")
 def run_for(app, apply_changes: bool = False, say=print,
             told_apart: Optional[Callable[[dict], str]] = None,
             told_apart_before: Iterable[Callable[[dict], str]] = (),
-            as_saved: Iterable[str] = ()) -> Result:
+            as_saved: Iterable[str] = (),
+            naming_record: Optional[Callable[[dict, Optional[dict]], Optional[dict]]] = None,
+            rename_home: Optional[Callable[[Path, dict], Optional[Path]]] = None,
+            destination_ok: Optional[Callable[[Path, str, Path, dict], bool]] = None) -> Result:
     """Rename this app's files to the names it would give them today.
 
     One function rather than forty-eight, because the ledger is the same
@@ -1450,7 +1656,10 @@ def run_for(app, apply_changes: bool = False, say=print,
     wrote them, as Ally names a statement from what its PDF says. Rename
     reads those from the record as it was written down when the file was
     saved, since the listing's record over it still holds what the list
-    said.
+    said. A provider with mandatory account folders can supply a transient
+    `naming_record` view, a `rename_home` filing root and a `destination_ok`
+    guard. The naming view and filing root apply only to Rename; the guard
+    also applies to the documents-folder Move.
     """
     as_saved = tuple(as_saved)
     # Every app holds its index as self.index_csv, and a receipt app holds
@@ -1486,6 +1695,9 @@ def run_for(app, apply_changes: bool = False, say=print,
     # discovers from. Reading the row alone gave back the name the file
     # already had, so a rename reported that everything was already named
     # correctly while the filenames plainly lacked the new part (#26).
+    progress = getattr(app, "progress", None)
+    if isinstance(progress, JsonStore):
+        progress.refresh_for_rename()
     current = _Known(app, primary_rows)
 
     def build_name(row):
@@ -1494,6 +1706,8 @@ def run_for(app, apply_changes: bool = False, say=print,
         # rename that left them out would name a file differently from a
         # download under the very same pattern.
         record = current.record_for(row)
+        if naming_record is not None and not documents:
+            record = naming_record(row, record)
         if record is None:
             return ""          # whose file it is cannot be told, so it keeps its name
         # Which document the file holds, as it was when the file was saved.
@@ -1537,6 +1751,8 @@ def run_for(app, apply_changes: bool = False, say=print,
         """The folder a row's file is filed in under `name`, as plan and a
         download file it (storage.filing_folder)."""
         home, name = homes.placed(Path((row.get("PDF Full Path") or "").strip()), name)
+        if rename_home is not None and not documents:
+            home = rename_home(home, row) or home
         return filing_folder(home, name, limit)
 
     # Moving documents into the documents folder (#102). Each file keeps its
@@ -1701,8 +1917,14 @@ def run_for(app, apply_changes: bool = False, say=print,
 
     changes = plan(planned_rows, name_for, folders=folders, flat=flat,
                    distinguisher=distinguisher, max_path_length=limit,
-                   moved_to=moved_to if documents else None)
+                   moved_to=moved_to if documents else rename_home,
+                   destination_ok=destination_ok,
+                   recorded=recorded_names(
+                       (row for _csv, rows in ledgers for row in rows),
+                       getattr(app.progress, "data", None) or {}))
     describe(changes, say=say, limit=0 if apply_changes else 20, documents=documents)
+    blocked = sum(1 for c in changes if c.reason == "its account folder could not be used"
+                  or (c.reason or "").startswith("its destination could not be read"))
 
     if not apply_changes:
         if any(c.renaming for c in changes):
@@ -1710,7 +1932,7 @@ def run_for(app, apply_changes: bool = False, say=print,
             say("Nothing has been changed. Run this again with --apply to do it.")
         return Result()
     if not any(c.renaming and c.new_path for c in changes):
-        return Result()
+        return Result(failed=blocked)
 
     # The ledgers are written after the files move, so each has to be one
     # that can be written before any file moves. Excel holds a CSV it has
@@ -1752,6 +1974,7 @@ def run_for(app, apply_changes: bool = False, say=print,
                        Path(app.paths.root).name))
                 raise SystemExit(1)
     result = apply(changes, say=say)
+    result.failed += blocked
     result.spellings = spellings
     # A file left under a temporary name while its own name holds another
     # file is in the mapping too, with nothing renamed perhaps.
@@ -1896,6 +2119,7 @@ def _invoices_alone(app, rows, documents: bool = True) -> List[dict]:
             row = dict(own or {}, **{
                 "PDF Full Path": raw, "PDF Filename": Path(raw).name,
                 "Order or Receipt Number": number,
+                "Purchase Type": (own or {}).get("Purchase Type") or rec.get("purchase_type"),
                 "Purchase Date": str((own or {}).get("Purchase Date")
                                      or rec.get("purchase_date") or ""),
                 "Processing Status": "Completed", "Notes": "", _LISTED: not number})
@@ -2278,10 +2502,8 @@ def _one_file(a: str, b: str) -> bool:
 
 
 def _name_key(name: str) -> str:
-    """A file's name as _same_file reads a path, in one case on Windows and
-    macOS, so a note or a row spelling a name in another case than the file
-    names that file there."""
-    return name.lower() if os.name == "nt" or sys.platform == "darwin" else name
+    """A recorded spelling, in one case on Windows and macOS and in NFC on macOS."""
+    return _collision_name(name) if os.name == "nt" or sys.platform == "darwin" else name
 
 
 def _same_file(raw: str) -> str:
@@ -2297,9 +2519,7 @@ def _same_file(raw: str) -> str:
             path = os.path.abspath(raw)
         except (OSError, ValueError):
             return ""
-    if os.name == "nt" or sys.platform == "darwin":
-        path = path.lower()
-    return path
+    return _name_key(path) if os.name == "nt" or sys.platform == "darwin" else path
 
 
 # ---------------------------------------------------------------------------

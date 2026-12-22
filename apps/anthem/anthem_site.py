@@ -559,7 +559,7 @@ def prime_session(page, force: bool = False) -> bool:
         page.goto(target, wait_until="domcontentloaded", timeout=45000)
     except Exception as e:
         log.info("EOB center did not fully settle: %s",
-                 str(e).splitlines()[0][:80])
+                 type(e).__name__)
     # Give the SPA a moment to fire its authenticated eob call.
     for _ in range(15):
         if _has_headers(page):
@@ -965,7 +965,7 @@ def collect_documents(page) -> List[dict]:
             # words the page gave.
             rows.unlisted.append(claim_type)
             log.warning("Anthem's %s EOB list did not come (%s)", claim_type,
-                        str(e) if isinstance(e, ListingIncomplete) else type(e).__name__)
+                        type(e).__name__)
             continue
         kept = 0
         found = []
@@ -1056,7 +1056,7 @@ def resolve_eob_id(page, claim_type: str, claim_id: str, doc_kind: str,
         listed = _summary_rows(page, claim_type, start, end)
     except ListingIncomplete as e:
         log.warning("Anthem's %s EOB list did not come (%s), so the %s is not fetched",
-                    claim_type, e, doc_kind)
+                    claim_type, type(e).__name__, doc_kind)
         return None
     for r in listed:
         row = _extract_row(r, claim_type)
@@ -1141,14 +1141,14 @@ def _fetch_eob(page, arg: dict, out_path) -> bool:
     try:
         res = intake.evaluate(page, _DOWNLOAD_JS, arg) or {}
     except Exception as e:
-        log.warning("download fetch failed: %s", str(e).splitlines()[0][:100])
+        log.warning("download fetch failed: %s", type(e).__name__)
         return False
     if res.get("noauth") or res.get("status") in (401, 403):
         if prime_session(page, force=True):
             try:
                 res = intake.evaluate(page, _DOWNLOAD_JS, arg) or {}
             except Exception as e:
-                log.warning("download retry failed: %s", str(e).splitlines()[0][:100])
+                log.warning("download retry failed: %s", type(e).__name__)
                 return False
     status = res.get("status")
     if res.get("noauth") or status in (401, 403):
@@ -1500,7 +1500,7 @@ def _prime_bucket(page, target: str, bucket: str, needs_member: bool = False) ->
     try:
         page.goto(target, wait_until="domcontentloaded", timeout=45000)
     except Exception as e:
-        log.info("prime navigation did not settle: %s", str(e).splitlines()[0][:80])
+        log.info("prime navigation did not settle: %s", type(e).__name__)
     for _ in range(15):
         if ready():
             return True
@@ -1558,10 +1558,10 @@ def render_html_to_pdf(page, html: str) -> Optional[bytes]:
     try:
         return inert_pdf_bytes(page, html)
     except UnsafeHtml as e:
-        log.warning("refused to render a PDF of markup that stays active after stripping (%s)", e)
+        log.warning("refused to render a PDF of markup that stays active after stripping (%s)", type(e).__name__)
         return None
     except Exception as e:
-        log.warning("could not render a PDF: %s", str(e).splitlines()[0][:80])
+        log.warning("could not render a PDF: %s", type(e).__name__)
         return None
 
 
@@ -1885,7 +1885,7 @@ def _ask_export(page, arg: dict, period: str) -> dict:
     except Exception as e:
         # Named by how it failed alone, never by any words the page gave.
         raise ListingIncomplete(f"the claims summary for {period} could not be fetched "
-                                f"({type(e).__name__})")
+                                f"({type(e).__name__})") from e
     if not isinstance(res, dict):
         raise ListingIncomplete(f"the claims summary for {period} came back as nothing "
                                 "this reads")
@@ -1995,7 +1995,8 @@ def list_claims_summaries(page, today=None, skip=(), pause=None) -> List[dict]:
             row = _period_summary(page, p)
         except ListingIncomplete as e:
             rows.refused.append(p["label"])
-            log.warning("%s did not come as the claims list (%s)", p["label"], e)
+            cause = e.__cause__ or e
+            log.warning("%s did not come as the claims list (%s)", p["label"], type(cause).__name__)
             continue
         if row is not None:
             rows.append(row)

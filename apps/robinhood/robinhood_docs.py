@@ -785,7 +785,7 @@ class App:
                 page.goto(url, wait_until="domcontentloaded", timeout=60000)
                 page.wait_for_timeout(4000)
             except Exception as e:
-                log.info("could not open %s: %s", url, e)
+                log.info("could not open the page: %s", type(e).__name__)
                 self._note(f"The {label} page would not open, so its list was not read. "
                            "Run again to read it.")
                 short = True
@@ -1078,7 +1078,7 @@ class App:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
+                log.error("Document download failed: %s", type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
@@ -1137,7 +1137,7 @@ class App:
                     site.scroll_full_page(page, rounds=6)
                     site.expand_all(page)
             except Exception as e:
-                log.info("could not open source page %s: %s", source, e)
+                log.info("could not open the source page: %s", type(e).__name__)
         # An account page is pressed on only at its own address, and the
         # retirement page only while it names a retirement account of its
         # own. Anywhere else the statement of this title is another
@@ -1302,7 +1302,7 @@ class App:
                               self.config["max_path_length"])
             except OSError as e:
                 # The row still carries the date, so Rename can finish this.
-                log.info("could not put %s in place: %s", target.name, e)
+                log.info("could not put the document in place: %s", type(e).__name__)
                 return path
         else:
             log.info("no tax year could be read from %s", target.name)
@@ -1312,7 +1312,7 @@ class App:
             path.replace(final)
         except OSError as e:
             # The row still carries the date, so Rename can finish this.
-            log.info("could not put %s in place: %s", final.name, e)
+            log.info("could not put the document in place: %s", type(e).__name__)
             return path
         return final
 
@@ -1345,7 +1345,7 @@ class App:
             quarantine = receipt_pdf.move_to_review(
                 path, quarantine, self.config["max_path_length"], filename=target.name)
         except OSError as e:
-            log.info("could not move %s to manual review: %s", target.name, e)
+            log.info("could not move the document to manual review: %s", type(e).__name__)
             _clear(path)
             quarantine = None
         said = (f"Listed for tax year {listed}, and the form prints {printed}. Moved "
@@ -1445,7 +1445,7 @@ class App:
             quarantine = receipt_pdf.move_to_review(
                 path, quarantine, self.config["max_path_length"], filename=target.name)
         except OSError as e:
-            log.info("could not move %s to manual review: %s", target.name, e)
+            log.info("could not move the document to manual review: %s", type(e).__name__)
             _clear(path)
             quarantine = None
         doc.notes = (doc.notes + "; " if doc.notes else "") + said
@@ -1538,7 +1538,6 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             scope = ", ".join(self.config.get("document_types", []))
             print(f"This downloads ALL available Robinhood documents ({scope}).")
@@ -1546,6 +1545,7 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
+        self.stats["mode"] = mode_name
         self.cmd_discover()
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")

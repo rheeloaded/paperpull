@@ -824,7 +824,6 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             scope = ", ".join(self.config.get("document_types", []))
             print(f"This downloads ALL available Vanguard documents ({scope}).")
@@ -832,6 +831,7 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
+        self.stats["mode"] = mode_name
         self.cmd_discover()
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
@@ -1044,7 +1044,7 @@ class App:
             info["stopped"] = {"step": stop.step, "reason": stop.reason, "facts": stop.facts}
             stopped = stop
         except Exception as e:
-            info["error"] = str(e)
+            info["error"] = type(e).__name__
         out = self.paths.diagnostics / "diagnose-documents.json"
         write_shaped(out, info, words)
         if stopped is not None:

@@ -697,7 +697,7 @@ class App:
                 # against this one.
                 self.list_changed()
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
+                log.error("Document download failed: %s", type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
@@ -904,7 +904,6 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             scope = ", ".join(self.config.get("document_types", []))
             print(f"This downloads ALL available Anthem documents ({scope}).")
@@ -912,6 +911,7 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
+        self.stats["mode"] = mode_name
         # An EOB list that would not open stops a run that reads the other
         # lists at its end, after those, and any other run at once.
         others = mode_name == "all" and not self.args.dry_run
@@ -1052,7 +1052,7 @@ class App:
                 log.info("a document of the %s was refused while its list still reads", kind)
                 pdf, refused_alone = None, True
             except Exception as e:
-                log.warning("could not fetch %s: %s", label, e)
+                log.warning("could not fetch the attachment: %s", type(e).__name__)
                 self.stats["failed"] += 1
                 continue
             if not pdf:
@@ -1083,12 +1083,12 @@ class App:
                 shared_folder.write_bytes(out_path, pdf)
                 for ending, data in (beside(r) if beside is not None else ()):
                     path = unique_path(out_path.parent, out_path.stem + ending,
-                                       self.config["max_path_length"])
+                                       self.config["max_path_length"], owner=key)
                     written.append(path)
                     shared_folder.write_bytes(path, data)
                     companions.append(path)
             except Exception as e:
-                log.warning("could not write %s: %s", label, e)
+                log.warning("could not write the attachment: %s", type(e).__name__)
                 self.stats["failed"] += 1
                 # Each name unique_path gave was free, so what is there now
                 # is this attempt's own, and no record names it. It goes, so

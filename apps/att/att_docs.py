@@ -290,7 +290,7 @@ class App:
                         p, dest, self.config["max_path_length"])
                     note = f", the copy was moved to {dest.name} in Manual Review"
             except OSError as e:
-                log.info("could not move the copy for %s: %s", key, e)
+                log.info("could not move the copy: %s", type(e).__name__)
             print(f"  {date} held the {later} bill{note}")
             log.info("cleared wrong-year copy %s (the %s bill)", key, later)
 
@@ -695,7 +695,7 @@ class App:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
+                log.error("Document download failed: %s", type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
@@ -881,7 +881,6 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             scope = ", ".join(self.config.get("document_types", []))
             print(f"This downloads ALL available AT&T documents ({scope}).")
@@ -889,6 +888,7 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
+        self.stats["mode"] = mode_name
         self.cmd_discover()
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")

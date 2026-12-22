@@ -975,7 +975,7 @@ class App:
         try:
             write_shaped(self.paths.diagnostics / "discovery-trace.json", {"discovery": site.DISCOVERY_TRACE[:60]}, words_for('ETRADE', site))
         except Exception as e:
-            log.info("could not write the discovery trace: %s", e)
+            log.info("could not write the discovery trace: %s", type(e).__name__)
         # How many accounts the lists name, which decides whether a file
         # name says the account. An account whose key the page's account
         # list gave no label is one too, never named, so a sign-in of two
@@ -1447,7 +1447,6 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             scope = ", ".join(self.config.get("document_types", []))
             print(f"This downloads ALL available E*TRADE documents ({scope}).")
@@ -1455,6 +1454,7 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
+        self.stats["mode"] = mode_name
         self.cmd_discover()
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")

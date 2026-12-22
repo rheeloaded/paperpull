@@ -812,7 +812,6 @@ class App:
             print("Previewing documents from the saved list.")
             self.process(self._select(), dry_run=True)
             return
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             scope = ", ".join(self.config.get("document_types", []))
             print(f"This downloads ALL available items from the open Kaiser Permanente document list ({scope}).")
@@ -820,6 +819,7 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
+        self.stats["mode"] = mode_name
         self.cmd_discover()
         self._sign_in_resume.unlink(missing_ok=True)
         docs = self._select()

@@ -296,7 +296,7 @@ def goto_documents(page) -> bool:
         page.goto(URLS["home"], wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(4000)
     except Exception as e:
-        log.info("goto dashboard failed: %s", e)
+        log.info("goto dashboard failed: %s", type(e).__name__)
     return on_dashboard(page)
 
 
@@ -570,7 +570,7 @@ def _fetch_file(page, link: str) -> dict:
     except (SessionExpired, ValueError):
         raise
     except Exception as e:
-        log.info("in-page fetch refused (%s), asking through the session", str(e)[:80])
+        log.info("in-page fetch refused (%s), asking through the session", type(e).__name__)
     # Followed by Playwright alone, a redirect would carry the browser's
     # cookies wherever it led, so each hop is checked before it is asked.
     resp = redirects.get(page.context.request, link, is_safe_url, hops=5)
