@@ -735,65 +735,16 @@ def set_kind_filename_patterns(cfg: dict, path) -> Dict[str, str]:
     if not why and allow_fixed and patterns:
         need = fields_telling_kinds_apart() or []
         if need:
-            import unicodedata
-            fallback_folders = {}
-            if _FILENAME_PATTERN:
-                sp = spec()
-                fallback_kinds = list(sp.routes)
-                if sp.default_route and "Other Document" not in fallback_kinds:
-                    fallback_kinds.append("Other Document")
-                for route_kind in fallback_kinds:
-                    if naming._kind_key(route_kind) in patterns:
-                        continue
-                    rendered = naming.render_path(
-                        _FILENAME_PATTERN, {"kind": naming.kind_alias_of(route_kind)})
-                    if len(rendered) >= 2:
-                        first_clean = next(
-                            (f for f in (_folder_name(p) for p in rendered[:-1]) if f), ""
-                        )
-                        if first_clean:
-                            first = unicodedata.normalize("NFC", first_clean).casefold()
-                            fallback_folders.setdefault(first, route_kind)
-            all_fixed = {}
-            for idx, (raw_key, _) in enumerate(raw.items(), 1):
-                kind_key = naming._kind_key(raw_key)
-                fixed = naming.fixed_folder_prefix(patterns[kind_key])
-                if fixed:
-                    all_fixed.setdefault(fixed, []).append((kind_key, idx))
             for idx, (raw_key, _) in enumerate(raw.items(), 1):
                 kind_key = naming._kind_key(raw_key)
                 pat = patterns[kind_key]
                 missing = [f for f in need if not pattern_shows(pat, f)]
-                if not missing:
-                    continue
-                fixed = naming.fixed_folder_prefix(pat)
-                if not fixed:
+                if missing:
                     entry = idx
                     why = (
-                        "with kind_folders false it does not carry %s (or a fixed folder "
-                        "of its own), so two kinds could want the same file name"
-                        % _listed_kinds(["{%s}" % f for f in need])
-                    )
-                    break
-                rivals = [other_idx for other_kind, other_idx in all_fixed.get(fixed, ())
-                          if other_kind != kind_key]
-                if rivals:
-                    entry = idx
-                    why = (
-                        'it shares the fixed folder "%s" with entry %d without carrying '
-                        "%s, so two kinds could want the same file name"
-                        % (fixed, rivals[0],
-                           _listed_kinds(["{%s}" % f for f in need]))
-                    )
-                    break
-                if fixed in fallback_folders:
-                    entry = idx
-                    why = (
-                        'it uses the folder "%s" without carrying %s, which unmapped "%s" '
-                        "documents already use under the main pattern, so two kinds could "
-                        "want the same file name"
-                        % (fixed, _listed_kinds(["{%s}" % f for f in need]),
-                           fallback_folders[fixed])
+                        "with kind_folders false it does not carry %s, which %s needs "
+                        "so two kinds cannot want the same file name"
+                        % (_listed_kinds(["{%s}" % f for f in need]), spec().provider)
                     )
                     break
     if why:
@@ -2286,12 +2237,11 @@ def _one_folder(a, b) -> bool:
         return False
 
 
-def _document_kind(record, document_type: str = "", *, receipts: bool = False) -> str:
+def _document_kind(record, document_type: str = "") -> str:
     """The raw, un-aliased kind/category of a document being named."""
     kind = (document_type or "").strip()
     if not kind and record is not None:
-        attrs = ("document_type", "category") if receipts else ("category", "document_type")
-        for attr in attrs:
+        for attr in ("category", "document_type"):
             raw = record.get(attr) if isinstance(record, dict) else getattr(record, attr, None)
             if raw not in (None, ""):
                 kind = str(raw).strip()
@@ -2321,8 +2271,8 @@ def build_pdf_filename(purchase_date: str, summary: str,
     who_name = _FILENAME_OWNER if owner is None else owner
     receipts = spec().kind == RECEIPT
     kind_override = ""
-    if not pattern:
-        raw_kind = _document_kind(record, document_type, receipts=receipts)
+    if not pattern and not receipts:
+        raw_kind = _document_kind(record, document_type)
         if raw_kind:
             kind_override = naming.kind_filename_pattern_of(raw_kind)
     chosen = pattern or kind_override or _FILENAME_PATTERN or (

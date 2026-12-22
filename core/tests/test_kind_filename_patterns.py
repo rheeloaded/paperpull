@@ -115,6 +115,10 @@ def test_existing_plain_pattern_keeps_main_validation(tmp_path):
     ("CON/{date}", "cannot be used"),
     ("CON.{year}/{date} {summary}", "cannot be used"),
     ("CON {year}/{date} {summary}", "cannot be used"),
+    ("[LPT¹.{year}]/{date}", "cannot be used"),
+    ("[CON.{year}]/{date}", "cannot be used"),
+    ("[" * 50 + "{date}" + "]" * 50, "nested too deeply"),
+    ("[" * 2000 + "{date}" + "]" * 2000, "nested too deeply"),
     ("COM1/{date}", "cannot be used"),
     ("LPT¹/{date}", "cannot be used"),
     ("LPT¹[ {part}]/{date}", "cannot be used"),
@@ -237,19 +241,39 @@ def test_two_overrides_with_same_fixed_folder_and_no_kind_are_refused(tmp_path):
 
 
 def test_override_colliding_with_fallback_pattern_is_refused_when_kind_folders_is_false(tmp_path):
-    """With kind_folders=false and fallback '{kind}/{date}' (or
-    '{account}/{kind}/{date}' when {account} can be empty), an override of
-    'Statement/{date}' for Tax Document collides with unmapped Statements."""
-    for fallback in ("{kind}/{date:yyyy-mm-dd}", "{account}/{kind}/{date:yyyy-mm-dd}"):
+    """With kind_folders=false, any override that drops {kind} (including
+    'Statement/{date}' or '2025/{date} Statement' against '{year}/{date} {kind}')
+    could collide with another kind and must be refused."""
+    for fallback, pat in (
+        ("{kind}/{date:yyyy-mm-dd}", "Statement/{date:yyyy-mm-dd}"),
+        ("{account}/{kind}/{date:yyyy-mm-dd}", "Statement/{date:yyyy-mm-dd}"),
+        ("{year}/{date:yyyy-mm-dd} {kind}", "2025/{date:yyyy-mm-dd} Statement"),
+    ):
         with pytest.raises(SystemExit) as stopped:
             _load_cfg(
                 tmp_path,
-                {"Tax Document": "Statement/{date:yyyy-mm-dd}"},
+                {"Tax Document": pat},
                 kind_folders=False,
                 filename_pattern=fallback,
             )
         assert "kind_filename_patterns" in str(stopped.value)
         assert naming.kind_filename_patterns() == {}
+
+
+def test_refusal_message_never_echoes_private_folder_text(tmp_path):
+    """An invalid override's folder text may contain private words (such as a
+    trust name or account number), so the refusal message must not echo it."""
+    secret = "Bramblewick Trust 998877"
+    with pytest.raises(SystemExit) as stopped:
+        _load_cfg(
+            tmp_path,
+            {"Tax Document": f"{secret}:/{{date}} {{kind}}"},
+            kind_folders=False,
+        )
+    msg = str(stopped.value)
+    assert "Entry 1 of kind_filename_patterns" in msg
+    assert secret not in msg
+    assert "998877" not in msg
 
 
 def test_override_colliding_with_other_document_fallback_is_refused(tmp_path, monkeypatch):
@@ -333,7 +357,7 @@ def test_refused_map_still_lets_login_and_diagnose_run(tmp_path, monkeypatch, ca
 
 
 def test_unused_kind_in_map_does_not_stop_a_run(tmp_path):
-    _load_cfg(tmp_path, {"Future Category": "Future/{date:yyyy-mm-dd} {summary}"})
+    _load_cfg(tmp_path, {"Future Category": "Future/{date:yyyy-mm-dd} {kind} {summary}"})
     stmt = storage.build_pdf_filename(
         "2025-01-31", "Monthly Statement", "", record={"category": "Statement"},
     )
@@ -389,7 +413,7 @@ def test_kind_filename_patterns_matches_any_kind_case_insensitively(tmp_path):
     _load_cfg(tmp_path, {
         "  tax   document ": FLAT_TAX,
         "Letter": FLAT_LETTER,
-        "Trade Confirmation": "Confirmations/{date:yyyy-mm-dd} {summary}",
+        "Trade Confirmation": "Confirmations/{date:yyyy-mm-dd} {kind} {summary}",
     })
     tax = storage.build_pdf_filename(
         "2025-01-31", "1099-INT", "", record={"category": "Tax Document"},
@@ -406,7 +430,7 @@ def test_kind_filename_patterns_matches_any_kind_case_insensitively(tmp_path):
     assert isinstance(tax, FileName)
     assert tax == "2025-01-31 Tax Document.pdf" and folder_of(tax) == "Tax Documents"
     assert letter == "2025-04-02 Letter.pdf" and folder_of(letter) == "Letters"
-    assert confirm == "2025-05-12 Buy Order.pdf" and folder_of(confirm) == "Confirmations"
+    assert confirm == "2025-05-12 Trade Confirmation Buy Order.pdf" and folder_of(confirm) == "Confirmations"
     assert stmt == "2025-01-31 Statement.pdf" and folder_of(stmt) == "2025"
 
 
@@ -678,7 +702,7 @@ def test_rename_keeps_preexisting_empty_year_and_finder_icon_folders(tmp_path):
     # Include an unused kind in the map to verify it does not block rename.
     app.set_kind_patterns({
         "Tax Document": FLAT_TAX,
-        "Unused Future Kind": "Future/{date:yyyy-mm-dd} {summary}",
+        "Unused Future Kind": "Future/{date:yyyy-mm-dd} {kind} {summary}",
     })
 
     code, said = app.rename(apply_changes=True)
@@ -976,3 +1000,111 @@ def test_rename_applies_override_to_older_copy_using_index_category_column(tmp_p
     # Both the newer copy AND the older copy must move into Tax Documents/.
     assert pdfs[new_body].startswith("Tax Documents/2025-02-15 Tax Document"), pdfs
     assert pdfs[old_body].startswith("Tax Documents/2025-02-15 Tax Document"), pdfs
+
+
+def test_same_folder_move_leaves_pattern_folder_alone_after_first_folder_changes(
+    tmp_path, monkeypatch
+):
+    """With kind_folders=false, a tax form saved under Tax Documents/2025/ must
+    not have Tax Documents/ stripped by a same-folder Move after the override's
+    first folder changes to Tax Forms/."""
+    tax_yearly = "Tax Documents/{year}/{date:yyyy-mm-dd}[ {kind}][ ({part})]"
+    app = _FlatBrokerage(tmp_path)
+    app.set_kind_patterns({"Tax Document": tax_yearly})
+    app.saved("tax-2025", "2025-02-15", "Tax Document", "1099-DIV")
+    app.paths.remember_documents()
+    before = app.pdfs()
+    assert before == {
+        app.docs_by_key["tax-2025"]: "Tax Documents/2025/2025-02-15 Tax Document.pdf",
+    }
+
+    # Change override's first folder from Tax Documents/ to Tax Forms/, then run Move.
+    app.set_kind_patterns({
+        "Tax Document": "Tax Forms/{date:yyyy-mm-dd}[ {kind}][ ({part})]",
+    })
+    monkeypatch.setenv(renaming.MOVE_DOCUMENTS_ENV, "1")
+    code, said = app.rename(apply_changes=True)
+    assert code == 0, said
+    # Move must leave the existing Tax Documents/2025/ path alone (not drop Tax Documents/).
+    assert app.pdfs() == before
+    app.assert_ledgers_match()
+
+
+def test_removing_last_override_moves_file_back_to_fallback_layout(tmp_path):
+    """Removing kind_filename_patterns completely must let Rename move a tax
+    form from Tax Documents/ back to the fallback {year}/ layout."""
+    app = _FlatBrokerage(tmp_path)
+    app.set_kind_patterns({"Tax Document": FLAT_TAX})
+    app.saved("tax-2025", "2025-02-15", "Tax Document", "1099-DIV")
+    assert app.pdfs() == {
+        app.docs_by_key["tax-2025"]: "Tax Documents/2025-02-15 Tax Document.pdf",
+    }
+
+    # Remove kind_filename_patterns completely.
+    app.set_kind_patterns({})
+    code, said = app.rename(apply_changes=True)
+    assert code == 0 and "Renamed 1 file(s)." in said, said
+    assert app.pdfs() == {
+        app.docs_by_key["tax-2025"]: "2025/2025-02-15 Tax Document.pdf",
+    }
+    app.assert_ledgers_match()
+
+
+def test_rename_keeps_account_folder_for_older_copy_when_override_is_active(tmp_path):
+    """After a redownload on an app using {account} in its pattern (e.g. Schwab),
+    an older copy whose progress.json points to the newer copy must keep its
+    <account>/ folder instead of dropping straight under Statements/."""
+    app = _FlatBrokerage(tmp_path)
+    cols = ["Category"] + INDEX_COLUMNS
+    app.index_csv = storage.CsvFile(app.out / INDEX, cols, app.out / "Backups")
+
+    acct = "Brokerage 0001"
+    acct_dir = app.docs / acct
+    acct_dir.mkdir(parents=True, exist_ok=True)
+    old_path = acct_dir / "2025-01-31 Statement (1).pdf"
+    new_path = acct_dir / "2025-01-31 Statement.pdf"
+    old_body = b"%PDF-1.4\n%% older-stmt-copy\n"
+    new_body = b"%PDF-1.4\n%% newer-stmt-copy\n"
+    old_path.write_bytes(old_body)
+    new_path.write_bytes(new_body)
+    app.paths.remember_filed([old_path, new_path])
+
+    app.index_csv.append_rows([
+        {
+            "Category": "Statement",
+            "Document Date": "2025-01-31", "Document Title": "Monthly Statement",
+            "Document Summary": "Monthly Statement", "Account": acct,
+            "PDF Filename": old_path.name, "PDF Full Path": str(old_path),
+            "Processing Status": "Completed", "Notes": "",
+        },
+        {
+            "Category": "Statement",
+            "Document Date": "2025-01-31", "Document Title": "Monthly Statement",
+            "Document Summary": "Monthly Statement", "Account": acct,
+            "PDF Filename": new_path.name, "PDF Full Path": str(new_path),
+            "Processing Status": "Completed", "Notes": "",
+        },
+    ])
+    app.progress.update("stmt-2025", {
+        "date": "2025-01-31", "category": "Statement", "summary": "Monthly Statement",
+        "title": "Monthly Statement", "account": acct,
+        "pdf_path": str(new_path), "pdf_filename": new_path.name,
+        "downloaded_ok": True, "state": "Completed",
+    })
+
+    cfg = {
+        "output_dir": str(app.out),
+        "documents_dir": str(app.docs),
+        "kind_folders": False,
+        "filename_pattern": "{account}/{date:yyyy-mm-dd}[ {kind}][ ({part})]",
+        "kind_filename_patterns": {"Tax Document": FLAT_TAX},
+    }
+    app.cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    app.config = storage.load_config(app.cfg_path)
+    app.config["max_path_length"] = max(240, len(str(app.docs)) + 120)
+
+    code, said = app.rename(apply_changes=True)
+    assert code == 0, said
+    pdfs = app.pdfs()
+    assert pdfs[new_body].startswith(f"{acct}/2025-01-31 Statement"), pdfs
+    assert pdfs[old_body].startswith(f"{acct}/2025-01-31 Statement"), pdfs

@@ -68,6 +68,9 @@ _ISO = re.compile(r"^(\d{4})-(\d{2})-(\d{2})")
 
 # The most folders a pattern may make, one inside another.
 MOST_FOLDERS = 3
+# The deepest optional section nesting [...] a pattern may use, so deeply
+# nested brackets never hit Python's recursion limit.
+MOST_NESTING = 16
 
 # What a / of the pattern's own text is written as while a pattern renders
 # into folders (render_path), so it is told from a / in a field's value. A
@@ -172,6 +175,8 @@ def parse(pattern: str) -> List[_Node]:
         if ch == "}":
             raise PatternError("a } with no { before it", i)
         if ch == "[":
+            if len(opened) >= MOST_NESTING:
+                raise PatternError("optional sections are nested too deeply", i)
             flush()
             node = _Optional()
             stack[-1].append(node)
@@ -385,50 +390,56 @@ def _folders_problem(nodes, *, allow_fixed_folders: bool = False,
                     "of their kind" % words)
         # Strict folder checks (used only for kind_filename_patterns):
         # 1. Refuse any optional section with no field inside it (which would
-        #    render unconditionally) and any invisible/control char in folder text.
+        #    render unconditionally), any optional section whose literal text
+        #    alone collapses to a Windows device name (e.g. "[LPT¹.{year}]"),
+        #    and any invisible/control char in folder text. Never echo the
+        #    folder's text in messages, as it may contain private words.
         import unicodedata
         from .run_reporting import on_one_line
-        opt_stack: List[bool] = []
+        opt_stack: List[list] = []  # each entry: [has_field, [chars...]]
         all_chars = []
         depth = 0
         required_text = []
         has_required_field = False
         for item in piece:
             if item is _OPENS:
-                opt_stack.append(False)
+                opt_stack.append([False, []])
                 depth += 1
             elif item is _CLOSES:
                 if opt_stack:
-                    had_field = opt_stack.pop()
+                    had_field, opt_chars = opt_stack.pop()
                     if not had_field:
-                        words = "".join(c for c in piece if isinstance(c, str)).strip()
-                        return ('the folder "%s" has an optional section with no field in it'
-                                % words)
+                        return "a folder has an optional section with no field in it"
+                    opt_words = "".join(opt_chars).strip()
+                    if (opt_words
+                            and opt_words.strip(" .").split(".")[0].strip().upper()
+                            in _DEVICE_NAMES):
+                        return "a folder cannot be used: its name is a Windows device name"
                 depth = max(0, depth - 1)
             elif item is _A_FIELD:
-                for idx in range(len(opt_stack)):
-                    opt_stack[idx] = True
+                for entry in opt_stack:
+                    entry[0] = True
                 if depth == 0:
                     has_required_field = True
             elif isinstance(item, str):
                 all_chars.append(item)
+                for entry in opt_stack:
+                    entry[1].append(item)
                 if depth == 0:
                     required_text.append(item)
         all_text = "".join(all_chars)
         if not on_one_line(all_text):
-            return ('the folder "%s" holds a line break or another control character'
-                    % all_text.strip())
+            return "a folder holds a line break or another control character"
         if any(unicodedata.category(c) == "Cf" for c in all_text):
-            return ('the folder "%s" holds an invisible character that changes how text '
-                    "is shown" % all_text.strip())
+            return "a folder holds an invisible character that changes how text is shown"
         required_words = "".join(required_text).strip()
         if _A_FIELD in piece:
             if required_words:
                 if not has_required_field:
                     if not allow_fixed_folders:
-                        return ('the folder "%s" names no required field. Every folder has '
+                        return ("a folder names no required field. Every folder has "
                                 "to name one, as {provider} or {year} does, since files are "
-                                "already filed in a folder of their kind" % required_words)
+                                "already filed in a folder of their kind")
                     problem = _fixed_folder_problem(required_words)
                     if problem:
                         return problem
@@ -438,17 +449,13 @@ def _folders_problem(nodes, *, allow_fixed_folders: bool = False,
                     # device name (before or after _folder_name strips dots)
                     # or hold invisible formatting marks.
                     if required_words.strip(" .").split(".")[0].strip().upper() in _DEVICE_NAMES:
-                        return (
-                            'the folder "%s" cannot be used: its name is a Windows device name'
-                            % required_words
-                        )
+                        return "a folder cannot be used: its name is a Windows device name"
                     from .storage import _folder_name
                     cleaned = _folder_name(required_words)
                     if cleaned:
                         problem = _alias_problem(cleaned)
                         if problem:
-                            return ('the folder "%s" cannot be used: %s'
-                                    % (required_words, problem))
+                            return "a folder cannot be used: %s" % problem
             continue
         words = "".join(c for c in piece if isinstance(c, str)).strip()
         if not words:
@@ -458,54 +465,35 @@ def _folders_problem(nodes, *, allow_fixed_folders: bool = False,
             return "two / with nothing between them would make a folder with no name"
         if allow_fixed_folders:
             if _OPENS in piece or _CLOSES in piece:
-                return ('the folder "%s" has an optional section with no field in it' % words)
+                return "a folder has an optional section with no field in it"
             problem = _fixed_folder_problem(words)
             if problem:
                 return problem
             continue
-        return ('the folder "%s" names no field. Every folder has to name one, as '
+        return ("a folder names no field. Every folder has to name one, as "
                 "{provider} or {year} does, since files are already filed in a folder "
-                "of their kind" % words)
+                "of their kind")
     return None
 
 
 def _fixed_folder_problem(words: str) -> Optional[str]:
-    """Why `words`, a folder name with no required field, cannot be used, or None."""
+    """Why `words`, a folder name with no required field, cannot be used, or None.
+    Never echoes `words`, since a user-chosen folder name may hold private text."""
     import unicodedata
     from .run_reporting import on_one_line
     from .storage import _folder_name
     if not on_one_line(words):
-        return ('the folder "%s" holds a line break or another control character' % words)
+        return "a folder holds a line break or another control character"
     normalized = unicodedata.normalize("NFC", words)
     problem = _alias_problem(normalized)
     if problem:
-        return ('the folder "%s" cannot be used: %s' % (words, problem))
+        return "a folder cannot be used: %s" % problem
     cleaned = _folder_name(normalized)
     if cleaned and cleaned != normalized:
         problem = _alias_problem(cleaned)
         if problem:
-            return ('the folder "%s" cannot be used: %s' % (words, problem))
+            return "a folder cannot be used: %s" % problem
     return None
-
-
-def fixed_folder_prefix(pattern: str) -> str:
-    """The normalized, casefolded leading fixed-text folder of `pattern`,
-    or '' when the pattern has no folder or its first folder names a field."""
-    try:
-        nodes = parse(pattern)
-    except PatternError:
-        return ""
-    pieces = [[]]
-    for item in _flat(nodes):
-        if item == "/":
-            pieces.append([])
-        else:
-            pieces[-1].append(item)
-    if len(pieces) < 2 or _A_FIELD in pieces[0]:
-        return ""
-    import unicodedata
-    words = "".join(c for c in pieces[0] if isinstance(c, str)).strip()
-    return unicodedata.normalize("NFC", words).casefold() if words else ""
 
 
 def set_account_aliases(aliases) -> None:

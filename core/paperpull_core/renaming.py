@@ -1718,8 +1718,11 @@ def run_for(app, apply_changes: bool = False, say=print,
         # Ally names a statement from what its PDF says.
         saved = current.record_for(row, saved=True) or {}
         record = dict(record, **{k: saved.get(k, "") for k in (*_AS_SAVED, *as_saved)})
-        if has_kind_overrides and not record.get("category") and _text(row.get("Category")):
-            record["category"] = _text(row.get("Category"))
+        if has_kind_overrides:
+            if not record.get("category") and _text(row.get("Category")):
+                record["category"] = _text(row.get("Category"))
+            if not record.get("account") and _text(row.get("Account")):
+                record["account"] = _text(row.get("Account"))
         summary = _text(record.get("summary")) or _first(row, _SUMMARY_KEYS)
         raw = (row.get("PDF Full Path") or "").strip()
         orig_ext = Path(raw).suffix if raw else ""
@@ -1743,13 +1746,18 @@ def run_for(app, apply_changes: bool = False, say=print,
             "writes it again from this account's records."
             % (storage_filed_name(app.paths), Path(app.paths.root).name))
     # Manual Review keeps a file put aside with no folders of a pattern's.
+    from . import storage as _storage
+    from .spec import RECEIPT as _RECEIPT
     flat = [f for f in (getattr(app.paths, "manual_review", None),) if f is not None]
     mode = os.environ.get(MOVE_DOCUMENTS_ENV, "").strip()
     documents = mode in ("1", "new")
+    docs_roots = getattr(app.paths, "documents_roots", list)()
+    flat_roots = getattr(app.paths, "flat_documents_roots", list)()
+    is_receipt_app = _storage._SPEC is not None and _storage._SPEC.kind == _RECEIPT
     prefer_flat = (
         not documents
+        and not is_receipt_app
         and getattr(app.paths, "kind_folders", True) is False
-        and has_kind_overrides
     )
     homes = _Homes(folders, flat, prefer_flat=prefer_flat)
 
@@ -1867,13 +1875,19 @@ def run_for(app, apply_changes: bool = False, say=print,
             # (such as "Tax Documents/2025/...") may be one an override made.
             # On a cross-folder Move, keep each file's path relative to the old
             # flat documents folder without depending on the current pattern.
-            # On a same-folder Move, leave files in place when their leading
-            # folder matches the current pattern's leading folder (so changing
-            # subfolders under "Tax Documents/" does not strip "Tax Documents/"),
-            # while still lifting legacy kind_folders=true files out.
+            # On a same-folder Move, if `outer` was already filed flat (not a
+            # legacy kind_folders=true root transitioning for the first time),
+            # leave the file's existing path alone even if the override's first
+            # folder changed.
             if not _one_folder_of(outer, row_doc_dir):
                 home = outer
             else:
+                legacy_kind_root = (
+                    any(_one_folder_of(outer, r) for r in docs_roots)
+                    and not any(_one_folder_of(outer, r) for r in flat_roots)
+                )
+                if not legacy_kind_root:
+                    return ""
                 planned = build_name(row)
                 planned_folder = getattr(planned, "folder", "") if planned else ""
                 try:
