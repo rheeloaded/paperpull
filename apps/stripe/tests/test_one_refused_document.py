@@ -355,14 +355,15 @@ def test_one_document_refused_and_the_lists_unread_after_it_stop_with_the_lists_
     assert page.asked == ["https://files.stripe.com/f3", "https://files.stripe.com/f2"]
 
 
-def test_run_all_saves_invoices_when_the_tax_page_itself_is_forbidden(tmp_path):
-    class ForbiddenTax(Page):
-        def goto(self, url, **kwargs):
-            if url.endswith(site.TAX_PATH):
-                self.url = url
-                return Resp(url, status=403)
-            return super().goto(url, **kwargs)
+class ForbiddenTax(Page):
+    def goto(self, url, **kwargs):
+        if url.endswith(site.TAX_PATH):
+            self.url = url
+            return Resp(url, status=403)
+        return super().goto(url, **kwargs)
 
+
+def test_run_all_saves_invoices_when_the_tax_page_itself_is_forbidden(tmp_path):
     page = ForbiddenTax()
     app = make_app(tmp_path)
     app.args.yes = True
@@ -376,3 +377,15 @@ def test_run_all_saves_invoices_when_the_tax_page_itself_is_forbidden(tmp_path):
     assert {r["document_id"] for r in app.discovery.data.values()} == {r["id"] for r in ROWS}
     assert len(app.progress.data) == len(ROWS)
     assert all(Path(r["pdf_path"]).read_bytes() == PDF for r in app.progress.data.values())
+
+
+def test_a_refused_tax_page_does_not_stop_later_invoices_after_one_is_refused(tmp_path):
+    page = ForbiddenTax(refused={"https://files.stripe.com/f2"}, how=403)
+    app, ended, said = run_with(tmp_path, page)
+    assert ended is None, said
+    states = {r["document_id"]: r["state"] for r in app.progress.data.values()}
+    assert states == {"inv_3": "Completed", "inv_2": "Failed", "inv_1": "Completed"}
+    assert all(Path(r["pdf_path"]).read_bytes() == PDF for r in app.progress.data.values()
+               if r["state"] == "Completed")
+    assert page.asked == ["https://files.stripe.com/f3", "https://files.stripe.com/f2",
+                          "https://files.stripe.com/f1"]

@@ -688,14 +688,15 @@ def next_page(page) -> bool:
 
 def collect_download_docs(page, *, unread=None) -> List[dict]:
     """Every bill across every page of the history, each with the page and
-    row it was seen on. A failed jump leaves the list partial. The other
-    numbered pages can still be reached through the picker."""
+    row it was seen on. A failed jump to an unread page leaves the list
+    partial. The other numbered pages can still be reached through the picker."""
     by_date: dict = {}
     try:
         wait_for_rows(page)
         pages = get_pagination_pages(page)
+        page_count = len(pages)
         first = pages[0]
-        shown = _current_page(page) if len(pages) > 1 else first
+        shown = _current_page(page) if page_count > 1 else first
         # Keep the visible rows before moving the picker. A picker left on
         # another number can disagree with its table, so establish those
         # rows' page numbers when a jump actually reaches them.
@@ -705,10 +706,13 @@ def collect_download_docs(page, *, unread=None) -> List[dict]:
                 remaining = remaining[1:] + [shown]
             pages = [None, *remaining]
         last_sig = None
+        seen_pages = set()
         for index, p_num in enumerate(pages):
             if index and not goto_page_number(page, p_num) and (p_num == first or not next_page(page)):
                 log.info("could not reach page %d of the history", p_num)
-                if unread is not None:
+                # The starting rows can be page one even if the picker
+                # says otherwise. Count distinct pages before marking it missing.
+                if unread is not None and not (p_num == first and len(seen_pages) == page_count):
                     unread.append("a page of the bill history could not be reached")
                 continue
             sig = _rows_signature(page)
@@ -718,6 +722,8 @@ def collect_download_docs(page, *, unread=None) -> List[dict]:
                     unread.append("a page of the bill history repeated its rows")
                 continue
             last_sig = sig
+            if sig:
+                seen_pages.add(sig)
             rows = page.query_selector_all(FALLBACK["doc_row"])
             for idx, row in enumerate(rows):
                 text = row.inner_text() or ""
@@ -732,7 +738,7 @@ def collect_download_docs(page, *, unread=None) -> List[dict]:
                             "row_index": idx,
                             "summary": "Energy Statement",
                         }
-        if len(pages) > 1 and p_num != first:
+        if page_count > 1 and p_num != first:
             goto_page_number(page, first)
     except Exception as e:
         log.debug(f"Error collecting docs: {type(e).__name__}")

@@ -19,6 +19,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- Stripe keeps saving later invoices when an invoice download and the tax
+  settings page are refused. T-Mobile reaches older bills past batches without
+  detailed bills. PG&E keeps a fully read history complete if it cannot return
+  to page one, and AT&T accepts an empty history response.
 - AT&T keeps pending bills after a failed history read. PG&E and State Farm
   keep reachable older documents, and Stripe saves invoices when its tax page
   refuses to open.

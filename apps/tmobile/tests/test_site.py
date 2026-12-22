@@ -139,29 +139,47 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode, stalle
 
     testkit.check_partial_listing(app, mode)
     if stalled:
-        pager.click.assert_called_once()
+        assert pager.click.call_count == 30
     assert len(app.discovery.data) == 1
     assert listing.last(app) == listing.STOPPED
 
 
 @pytest.mark.parametrize("last_page", [True, False])
-def test_the_last_allowed_press_finishes_only_if_the_control_is_gone(monkeypatch, last_page):
+def test_the_last_allowed_press_finishes_only_if_the_control_is_gone(last_page):
     pager = _Btn("Show more")
     pager.is_visible = lambda: len(pager.clicks) < 30 or not last_page
     page = _Page(btn=pager)
     page.wait_for_timeout = lambda ms: None
-    monkeypatch.setattr(site, "_detailed_buttons", lambda page: _Btn(n=1 + len(pager.clicks)))
     assert site.expand_all(page) is last_page
     assert len(pager.clicks) == 30
 
 
-def test_a_slow_expansion_can_finish_after_the_first_wait(monkeypatch):
+def test_expansion_waits_for_the_page_to_draw_after_a_press():
     from unittest.mock import Mock
 
     pager = _Btn("Show more")
     page = _Page(btn=pager)
     page.wait_for_timeout = Mock()
-    pager.is_visible = lambda: page.wait_for_timeout.call_count < 2
-    monkeypatch.setattr(site, "_detailed_buttons", lambda page: _Btn(n=1 + int(not pager.is_visible())))
+    pager.is_visible = lambda: not page.wait_for_timeout.called
     assert site.expand_all(page)
     assert len(pager.clicks) == 1
+    page.wait_for_timeout.assert_called_once_with(1500)
+
+
+def test_show_more_reaches_older_bills_after_a_batch_without_detailed_bills(monkeypatch):
+    pager = _Btn("Show more")
+    pager.is_visible = lambda: len(pager.clicks) < 2
+    page = _Page(btn=pager)
+    page.wait_for_timeout = lambda ms: None
+    bills = [_Btn("Aug 12, 2026 Download detailed bill PDF"),
+             _Btn("Jun 12, 2026 Download detailed bill PDF")]
+    details = _Btn()
+    details.count = lambda: 1 if pager.is_visible() else 2
+    details.nth = bills.__getitem__
+    monkeypatch.setattr(site, "_detailed_buttons", lambda page: details)
+
+    unread = []
+    docs = site.collect_download_docs(page, unread=unread)
+    assert len(pager.clicks) == 2
+    assert [doc.date_text for doc in docs] == ["2026-08-12", "2026-06-12"]
+    assert not unread

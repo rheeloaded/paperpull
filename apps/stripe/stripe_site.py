@@ -534,6 +534,7 @@ def tax_doc(row: dict) -> Optional[dict]:
 
 _READERS = {"invoice": invoice_doc, "tax": tax_doc}
 _cache = {"at": 0.0, "docs": []}
+_TAX_PAGE_REFUSED = "the tax forms page was refused"
 
 
 def list_documents(page, *, unread=None) -> List[dict]:
@@ -564,7 +565,10 @@ def list_documents(page, *, unread=None) -> List[dict]:
         if not 200 <= cap.status < 300:
             log.info("the %s page did not receive a readable list", kind)
             if unread is not None:
-                unread.append("a list response could not be read")
+                if kind == "tax" and cap.status == 403 and not cap.url:
+                    unread.append(_TAX_PAGE_REFUSED)
+                else:
+                    unread.append("a list response could not be read")
             continue
         for row in all_rows(page, cap, unread=unread):
             d = _READERS[kind](row)
@@ -688,10 +692,14 @@ def download_bill(page, dl_dir, iso_date: str, out_path, href: str = "",
         # this document's own, so it fails alone and never stops every
         # later run at the same document. It is not asked for a second time.
         unread = []
-        refused.list_again(lambda: list_documents(page, unread=unread), SessionExpired, ListStopped)
+        listed = refused.list_again(lambda: list_documents(page, unread=unread), SessionExpired, ListStopped)
+        if unread == [_TAX_PAGE_REFUSED] and any(
+                d["kind"] == "invoice" and (d["id"] == document_id or d["link"] == link)
+                for d in listed):
+            unread.clear()
         if unread:
             raise ListStopped(unread[0])
-        log.info("the document dated %s was refused while the lists still read", iso_date)
+        log.info("one document was refused while its list still read")
         return False
     if not r.get("b64"):
         log.info("no PDF for %s: status %s, %s", iso_date, r.get("status"), r.get("ct"))

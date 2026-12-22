@@ -785,6 +785,8 @@ def goto_history(page, capture: Optional[list] = None, *, unread=None) -> bool:
     def on_response(res):
         if capture is None or not is_history_answer(res.url):
             return
+        if res.status == 204:
+            return
         if res.status >= 400 and unread is not None:
             unread.append("the bill history request failed")
         try:

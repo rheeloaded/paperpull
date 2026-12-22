@@ -505,3 +505,21 @@ def test_a_page_number_in_the_picker_does_not_replace_a_visit_to_its_bills():
     page.picker.value = 3
     docs = site.collect_download_docs(page)
     assert {r["date_text"] for r in docs} == {site.parse_date(day) for days in PAGES for day in days}
+
+
+def test_a_failed_return_to_page_one_leaves_a_list_already_read_whole(monkeypatch):
+    page = _History(PAGES)
+    page.picker.value = 3
+    jump = site.goto_page_number
+    attempted = []
+
+    def go_to(page, target):
+        attempted.append(target)
+        return target != 1 and jump(page, target)
+
+    monkeypatch.setattr(site, "goto_page_number", go_to)
+    unread = []
+    docs = site.collect_download_docs(page, unread=unread)
+    assert attempted == [2, 3, 1]
+    assert {r["date_text"] for r in docs} == {site.parse_date(day) for days in PAGES for day in days}
+    assert not unread

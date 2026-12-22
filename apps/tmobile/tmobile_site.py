@@ -295,7 +295,6 @@ def expand_all(page) -> bool:
     older bills the history page loads on demand."""
     pat = re.compile(r"^\s*(show|load|view|see)\s+more\s*$|^\s*view\s+all\s*$|"
                      r"^\s*older\s*$", re.I)
-    previous = None
     for attempt in range(31):
         offered = False
         failed = False
@@ -307,12 +306,7 @@ def expand_all(page) -> bool:
                     if not FORBIDDEN_CONTROL_RE.search(label):
                         if attempt == 30:
                             return False
-                        state = (label, _detailed_buttons(page).count())
-                        # Give a slow expansion its usual time to draw. A
-                        # list still showing the same bills needs no second press.
-                        if state != previous:
-                            loc.first.click()
-                            previous = state
+                        loc.first.click()
                         page.wait_for_timeout(1500)
                         offered = True
                         break

@@ -231,3 +231,34 @@ def test_a_billing_center_bill_cannot_complete_an_unopened_history(monkeypatch):
     docs = site.collect_download_docs(object(), unread=unread)
     assert [d.date_text for d in docs] == ["2026-06-22"]
     assert unread
+
+
+def test_an_empty_history_response_finishes_the_list(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    import att_docs
+    from paperpull_core import listing, testkit
+
+    page = _HistoryPage([])
+    page.url = site.HISTORY_URL
+    listeners = {}
+    page.on = listeners.__setitem__
+    page.remove_listener = lambda event, callback: listeners.pop(event)
+    page.wait_for_timeout = lambda ms: None
+    response = Mock(url="https://www.att.com/msapi/webbillexpms/v1/billandpaymenthistory",
+                    status=204)
+    response.json.side_effect = ValueError
+    page.goto = lambda *args, **kwargs: listeners["response"](response)
+    app = testkit.receipt_app(att_docs, tmp_path, default_start_date="")
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "dismiss_overlay", lambda page: None)
+    monkeypatch.setattr(site, "looks_signed_out", lambda page: False)
+    monkeypatch.setattr(site, "current_account_label", lambda page: "Wireless")
+    monkeypatch.setattr(site, "_next_beside_list", lambda page: (None, "no bill list", []))
+    monkeypatch.setattr(site, "_bill_controls", lambda page: _Loc([]))
+
+    assert app.cmd_discover(quiet=True) == 0
+    assert listing.last(app) == listing.COMPLETE
+    response.json.assert_not_called()
