@@ -1389,8 +1389,7 @@ class App:
                 # (test_every_diagnose_lists_as_its_discover_does).
                 docs = site.collect_documents(
                     page, keep=scope.period_filter(self.args, self.config),
-                    config=self.config, navigate=False,
-                    reserved_home_folders=self._reserved_home_names)
+                    config=self.config, navigate=False)
             except site.NotShownEmpty:
                 # The list on screen shows only ING's notice that nothing
                 # matches, as it stands, where a search or filter of the
