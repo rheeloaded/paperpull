@@ -22,7 +22,8 @@ import ubuntu_host as host
 
 async def opened(url, stopping):
     from urllib.parse import urlsplit
-    assert host.page_ready(urlsplit(url).port)
+    # page_ready blocks, and this loop also serves the page it asks for.
+    assert await asyncio.to_thread(host.page_ready, urlsplit(url).port)
     (host.runtime_dir() / "ready").touch()
 
 host.open_panel = opened

@@ -136,7 +136,10 @@ def listener_pid(profile: Path, port: int, proc: Path = Path("/proc"), *,
             try:
                 if process.stat().st_uid != os.getuid():
                     continue
-                if (process / "exe").readlink() != CHROME_BINARY:
+                # An apt upgrade of Chrome leaves a running window's binary
+                # marked deleted. It is still the Chrome this profile opened.
+                exe = str((process / "exe").readlink())
+                if exe.removesuffix(" (deleted)") != str(CHROME_BINARY):
                     continue
                 pid = int(process.name)
                 if launch_pid is not None:

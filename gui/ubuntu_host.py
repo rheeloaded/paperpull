@@ -24,7 +24,7 @@ INSTALL_NOTICE_SECONDS = 2
 START_FAILED = "PaperPull could not start. Reinstall the Ubuntu package and try again."
 SESSION_FAILED = "PaperPull needs a private Ubuntu desktop session. Sign out of Ubuntu, sign back in, and try again."
 BUSY = "PaperPull is still starting or closing. Wait a moment and try again."
-MARKS = (b"<title>PaperPull</title>", b"const UBUNTU = true;")
+MARKS = (b"<title>PaperPull</title>", b"const UBUNTU = 'true' === 'true';")
 
 
 def watch_install(root: Path):

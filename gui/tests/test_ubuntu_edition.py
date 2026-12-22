@@ -84,6 +84,8 @@ def test_ubuntu_panel_requires_chrome_and_can_recheck_without_downloading(packag
     for label in ("Google Chrome is needed", "Open Google's Chrome download page", "Check again", "Cancel"):
         assert f">{label}<" in dialog
     assert "const UBUNTU = 'true' === 'true';" in markup
+    # The host waits for exactly these marks before it opens the panel.
+    assert all(mark.decode() in markup for mark in host.MARKS)
     monkeypatch.setattr(ubuntu, "chrome", lambda: "/usr/bin/google-chrome-stable")
     assert panel.api_ubuntu_chrome()["installed"] is True
 
@@ -181,6 +183,13 @@ def test_cdp_listener_requires_the_correct_socket_and_exact_profile_and_port(
     exe = owner / "exe"
     exe.unlink()
     exe.symlink_to(tmp_path / "not-chrome")
+    assert ubuntu.listener_pid(profile, 9430, proc) is None
+    # A window left open over an apt upgrade of Chrome still counts.
+    exe.unlink()
+    exe.symlink_to(f"{ubuntu.CHROME_BINARY} (deleted)")
+    assert ubuntu.listener_pid(profile, 9430, proc) == 123
+    exe.unlink()
+    exe.symlink_to(f"{ubuntu.CHROME_BINARY}x (deleted)")
     assert ubuntu.listener_pid(profile, 9430, proc) is None
     exe.unlink()
     exe.symlink_to(ubuntu.CHROME_BINARY)
