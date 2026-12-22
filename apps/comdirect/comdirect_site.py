@@ -502,7 +502,7 @@ _DIALOG_JS = "(sel) => {" + _DIALOG_SHAPE_JS + r"""
     if (/\bphoto[\s-]*tan\b/i.test(text)
         && /\b(?:scannen\s+sie|scan\s+(?:the|this))\b/i.test(text))
       return true;
-    return /\bphoto[\s-]*tan[\s-]*app\b/i.test(text)
+    return /\bphoto[\s-]*tan[\s-]*(?:app|reader|lesegerät)\b/i.test(text)
       && /\b(?:freigeb|freigabe|best(?:ä|ae)tig|approv|confirm)|\bgeben\s+sie\b.*\bfrei\b/i.test(text);
   });
 }"""

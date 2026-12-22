@@ -19,9 +19,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
-- comdirect reads past ordinary PostBox panels, stops for photoTAN approval
-  or scan prompts and active sidebar filters, and leaves documents with split
-  or adjacent unread badges untouched (#259, thanks @OberstK).
+- comdirect reads past ordinary PostBox panels, stops for active sidebar
+  filters and prompts to approve or scan with a photoTAN app or reader, and
+  leaves documents with split or adjacent unread badges untouched (#259,
+  thanks @OberstK).
 - **PayPal no longer skips the later of two reports with the same dates
   (#384).** A report made before its period ended can hold less than one made
   after, and both carry the same dates. When two ready reports share their
