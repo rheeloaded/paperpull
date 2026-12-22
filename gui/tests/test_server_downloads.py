@@ -4,7 +4,7 @@ Two places in the panel showed a folder on the desktop and nothing on the
 server, whose folders are on the server and not on the computer the panel
 is used from.
 
-  A support report or a recording says to attach its file to an issue.
+  A support report or a private recording can be downloaded.
   /api/diagnostics/download gives the browser the survey Diagnose wrote,
   or the recording, from the last hour, the way the failure file is given.
   A screenshot is never among them, since it is a picture of the page.

@@ -167,7 +167,6 @@ setup-all stays the way everyone else does it.
 ```bash
 cd gui
 uv sync                               # the environment setup-all builds
-uv run uvicorn app:app --port 8765    # the control panel, as run_gui does
 uv run pytest ../core/tests           # the core's tests
 ```
 
@@ -183,6 +182,10 @@ Check the setup without signing in. From the checkout use
 `gui/.venv/bin/python paperpull.py --root apps list` on Mac or Linux.
 Expect the list of apps in this checkout. Keep `--root apps` for local
 runs so a setting from an installed copy cannot select another folder.
+
+To open the panel, use [the checkout launch commands](docs/contribute/assistant.md#run-the-checkout-panel)
+from the repository root. They keep settings and apps separate from your
+usual installation so the checkout cannot refresh its providers.
 
 For a real account, see [the local pilot](docs/contribute/assistant.md#a-supervised-pilot).
 Keep the config, profile, documents and progress outside the checkout.

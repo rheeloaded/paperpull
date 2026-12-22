@@ -49,6 +49,16 @@ def test_the_checkpoint_stays_out_of_history():
         subprocess.run(["git", "check-ignore", "-q", path], cwd=REPO, check=True)
 
 
+def test_the_checkout_panel_starts_with_separate_settings_and_apps():
+    guide = read(GUIDE / "assistant.md")
+    assert '$env:APPS_ROOT = $null' in guide
+    assert '$env:PAPERPULL_CONTRIB_DIR = "$HOME/PaperPull-contrib"' in guide
+    assert 'APPS_ROOT= PAPERPULL_CONTRIB_DIR="$HOME/PaperPull-contrib"' in guide
+    assert "--app-dir gui --port 8766" in guide
+    for page in (guide, read(GUIDE / "alternatives.md")):
+        assert "run_gui." not in page
+
+
 def test_a_request_can_precede_testing_and_reports_ask_for_no_raw_files():
     for name in ("ISSUE_TEMPLATE/provider-request.yml", "ISSUE_TEMPLATE/build-a-provider.yml",
                  "PULL_REQUEST_TEMPLATE.md"):

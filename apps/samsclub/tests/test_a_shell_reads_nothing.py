@@ -157,7 +157,11 @@ def test_a_run_says_it_is_not_built_and_stops(command, tmp_path, capsys, no_brow
         assert not no_browser
     else:
         assert "Sam's Club is not built yet" in said
-        assert "then run record," in said and "issue #371" in said
+        assert "then run record," in said
+        for message in (said, site.NOT_MAPPED):
+            assert "Keep the recording private" in message
+            assert "Describe the steps on issue #371" in message
+            assert "attach" not in message.lower()
         assert len(no_browser) == 1
     result = [line for line in out.splitlines() if line.startswith(PREFIX)]
     assert result, out

@@ -73,8 +73,8 @@ test dependencies. Never confuse a skipped test with a pass.
   changes. Use [the architecture guide](../adding-a-provider.md) by
   section. Avoid loading the full inventory, unrelated apps or histories.
 - The generated app **cannot download**. Check the example port against
-  other templates and stop for any local conflict warning. Run this
-  checkout's panel with `.\gui\run_gui.bat` or `./gui/run_gui.command`.
+  other templates and stop for any local conflict warning. Use the
+  [separate checkout panel](#run-the-checkout-panel) every time.
   Have the person [add the provider](../testing-a-provider.md#add-the-provider)
   there and keep the account's documents folder and browser profile
   outside the checkout. Check the provider and folder with them before
@@ -84,6 +84,34 @@ test dependencies. Never confuse a skipped test with a pass.
   [Rocket Mortgage's preflight check](../app-patterns.md#when-record-must-wait).
   For a similar site, test that Record refuses verification prompts and
   recognizes another site's check frame without reading its contents.
+
+## Run the checkout panel
+
+The usual launcher can open and refresh an existing installation before
+you see the page. These commands give this checkout separate settings
+and an apps folder under `PaperPull-contrib` in your home folder. Start
+with a new private folder outside the checkout. If that name is taken,
+pick another unused name and use it every time for this checkout.
+
+Open a new terminal at the checkout root. In Windows PowerShell run
+
+```powershell
+$env:APPS_ROOT = $null
+$env:PAPERPULL_CONTRIB_DIR = "$HOME/PaperPull-contrib"
+.\gui\.venv\Scripts\python.exe -m uvicorn app:app --app-dir gui --port 8766
+```
+
+On Mac or Linux run
+
+```bash
+APPS_ROOT= PAPERPULL_CONTRIB_DIR="$HOME/PaperPull-contrib" ./gui/.venv/bin/python -m uvicorn app:app --app-dir gui --port 8766
+```
+
+Wait for the terminal to say the panel is running before opening
+<http://127.0.0.1:8766>. If startup fails, stop. On first use expect
+the welcome screen and keep the suggested `PaperPull-contrib/apps`
+folder. Never choose your usual PaperPull folder. Press Ctrl+C and
+close the terminal when finished.
 
 ## Privacy boundary
 

@@ -89,9 +89,9 @@ already exists. Keep your existing copy.
 2. `cd paperpull` puts you in that folder. Use `ls` to check for `apps`.
 3. `./setup-all.command` should end with **All set**. If it doesn't,
    report the setup step and your Linux version.
-4. `./gui/run_gui.command` should print a local address. Open
-   <http://127.0.0.1:8765> in your browser if needed. Leave the terminal
-   open. Continue at [Add the provider](../testing-a-provider.md#add-the-provider).
+4. Follow the [Mac or Linux checkout launch step](assistant.md#run-the-checkout-panel)
+   to keep settings and apps separate from your usual installation.
+   Leave the terminal open. Continue at [Add the provider](../testing-a-provider.md#add-the-provider).
    If the panel doesn't open, stop and report the step. Press Ctrl+C
    in the terminal when finished.
 

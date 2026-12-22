@@ -7,8 +7,8 @@ seven rounds of guessing. This records the answer instead.
 
 The tester signs in themselves, presses Record, clicks their way to a
 statement once, and presses Stop. What comes out is a list of steps and
-the requests each step caused. The maintainer reads it and writes the
-site layer. One round.
+the requests each step caused. The tester keeps it private and describes
+the steps on the provider's issue.
 
     from paperpull_core.recorder import Recorder
 
@@ -1702,8 +1702,7 @@ class Recorder:
     # -- the file ----------------------------------------------------------
 
     def report(self) -> dict:
-        """Everything worth keeping, and nothing else. Safe to attach to a
-        public issue, which is what it is for.
+        """The account holder's private record of the steps.
 
         Every field above is already built from the lists, and the whole of
         it goes through the same rule once more on the way out, so a field
@@ -1737,7 +1736,7 @@ class Recorder:
                 "names, addresses and keys alike. A step's structure is the "
                 "page's shape around the control, element kinds, attribute "
                 "names and counts, and never any text or attribute value. "
-                "Read this through before attaching it anywhere."),
+                "Keep the recording private. It can still include a name."),
         }, self.words, full_list=True)
 
     def summary(self) -> str:
@@ -1969,7 +1968,7 @@ RECORDING - what this does and does not capture
   It does not  read cookies, headers or anything that holds your session.
 
 Nothing is downloaded. Click your way to a statement the way you normally
-would, once, then stop. Read the file it writes before sending it.
+would, once, then stop. Keep the recording private. It can include a name.
 """
 
 
@@ -2187,10 +2186,7 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
         say("  replaced between starting and clicking. Try again.")
         return None
 
-    # The file has already been built from the word list. This is the
-    # second pair of eyes over the result, and it runs here rather than
-    # only in the maintainer's tool because the person deciding whether to
-    # attach the file is standing in front of this console, not that one.
+    # Even a name can be made of words on the list.
     try:
         worry = concerns(report)
     except Exception:
@@ -2200,13 +2196,13 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
                  " through with particular care"]
     say("")
     if worry:
-        say("Before this file goes anywhere, look at %d thing%s in it."
+        say("Check the recording for %d possible personal detail%s."
             % (len(worry), "" if len(worry) == 1 else "s"))
         for line in worry[:20]:
             say("  - %s" % line)
         if len(worry) > 20:
             say("  - and %d more of the same kind." % (len(worry) - 20))
         say("")
-    say("Read that file through for anything you would not want public,")
-    say("then attach it to the provider's issue on GitHub.")
+    say("Keep the recording private. It can include a name.")
+    say("Describe the steps on the provider's issue on GitHub without personal details.")
     return str(out)

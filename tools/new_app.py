@@ -23,13 +23,13 @@ import paperpull
 from paperpull_core import countries, ports
 from tools import make_unix_launchers
 
-# Only these public files, as reviewed at e5423dc5. In particular a repair
+# Only these reviewed public files. In particular a repair
 # that turns Progressive into a downloader must never turn new shells into
 # downloaders. Review the substitutions and the refusal tests before updating.
 FILES = ("progressive_docs.py", "progressive_site.py", "storage.py", "config.example.json",
          "requirements.txt", "login.bat", "setup.bat", "tests/test_spec.py",
          "tests/test_a_shell_reads_nothing.py")
-REVIEWED = "bb341daa274b39a797ee9cd88188d60cdc04f8f047be59465be6512acf0c163b"
+REVIEWED = "50f02763343b2de216cac0fc3383995d44eebd690063dfcea78fbd6d53b1405b"
 
 QUESTIONS = {
     "pdf": "Is there a Download PDF button?",
@@ -106,6 +106,8 @@ def key(name):
 
 def check_inputs(args, apps, providers):
     slug = key(args.name)
+    if slug == "list" or slug in {key(command) for command in paperpull.COMMANDS}:
+        raise SystemExit("That name is a PaperPull command. Use a more specific provider name.")
     # The dispatcher ignores entry scripts with 'test' in their names.
     if (not re.fullmatch(r"[^\W_][\w .&'’-]{0,58}[^\W_]", args.name)
             or not re.fullmatch("[a-z][a-z0-9]{1,49}", slug) or "test" in slug
@@ -151,8 +153,6 @@ and document identity before implementing either of the two refusals.
 ''')
     site = replace_section(site, "# Every host", "BASE =", "ALLOWED_HOSTS = @HOSTS@\n\n")
     site = site.replace("_host_allows(url, ALLOWED_HOSTS)", "_host_allows(url, ALLOWED_HOSTS, subdomains=False)")
-    site = replace_section(site, '"the recording. The', "# The words as",
-                           '"the recording. Keep it private and describe the steps.")\n\n\n')
     site = replace_section(site, "# HARD SAFETY", "FORBIDDEN_CONTROL_RE =",
                            "# TODO Survey labels only. This shell never presses even a matching control.\n"
                            "# Tune the blocklist to the provider before removing this app from CLICK_NOTHING.\n"
@@ -209,7 +209,7 @@ def test_only_the_named_hosts_and_the_exact_survey_label():
         "'Insurance Documents', 'Logs', 'Manual Review'": "'Logs', 'Manual Review', 'Statements'",
         "Insurance Documents": "Statements", "Insurance Document": "Statement",
         "insurance_documents": "statements", "INSURANCE": "STATEMENT", "Policy 1111": "Account 1111",
-        "issue #369": "Keep it private", "files or changes a claim, or changes": "or changes",
+        "issue #369": "the provider's issue", "files or changes a claim, or changes": "or changes",
         "'Progressive'": f'"{args.name}"', "Progressive": args.name,
     }
     # Substitute once. A name or host that contains a token is still literal.
@@ -287,13 +287,16 @@ def main(argv=None, root=ROOT):
     if any(path.resolve() != path.absolute() for path in [apps, notes.parent, *updates]):
         raise SystemExit("Use a checkout without links in the app or registration paths.")
     files = dict(shell(apps, slug, port, args))
+    try:
+        notes.parent.mkdir(exist_ok=True)
+    except OSError:
+        raise SystemExit("Could not create the .paperpull-contrib folder. Check the notes path.") from None
     app.mkdir()
     (app / "tests").mkdir()
     for name, text in files.items():
         newline = "\r\n" if name.endswith(".bat") else "\n"
         (app / name).write_text(text, encoding="utf-8", newline=newline)
     make_unix_launchers.build(app)
-    notes.parent.mkdir(exist_ok=True)
     with notes.open("x", encoding="utf-8") as output:
         output.write(package)
     for path, text in updates.items():

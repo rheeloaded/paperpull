@@ -138,6 +138,27 @@ def snapshot(root):
     return {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
 
+@pytest.mark.parametrize("name", ["List", "Login", "Dry Run"])
+def test_a_command_cannot_be_an_app_name(checkout, name):
+    before = snapshot(checkout)
+    with pytest.raises(SystemExit, match="command"):
+        new_app.main([name, *ARGS[1:]], checkout)
+    assert snapshot(checkout) == before
+
+
+def test_a_file_in_place_of_the_notes_folder_leaves_no_app(checkout):
+    notes = checkout / ".paperpull-contrib"
+    notes.write_text("keep this", encoding="utf-8")
+    before = snapshot(checkout)
+    with pytest.raises(SystemExit, match="notes"):
+        new_app.main(ARGS, checkout)
+    assert not (checkout / "apps" / SLUG).exists()
+    assert snapshot(checkout) == before
+    notes.rename(checkout / "old-notes")
+    new_app.main(ARGS, checkout)
+    assert (notes / "cedarharbor-starter.md").is_file()
+
+
 @pytest.mark.parametrize("collision", ["folder", "entry", "card", "provider", "notes", "changed source", "port", "table"])
 def test_a_conflict_changes_nothing(checkout, collision):
     if collision == "folder":

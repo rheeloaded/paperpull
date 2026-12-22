@@ -16,6 +16,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   steps (More, then Get help) and make one trip to a document. The shell
   opens Rocket Mortgage's site, presses nothing and lists or downloads
   nothing yet.
+- The new guide to adding a provider shows how to run the panel without
+  refreshing your installed apps. Record steps asks you to keep the
+  recording private and describe the steps on the provider's issue.
 
 ### Fixed
 
@@ -56,11 +59,6 @@ All notable changes to PaperPull are recorded here. Versioning follows
 - Rocket Mortgage Record steps requires a sign-out control and accepts
   document pages with a sign-in address in a query parameter. Diagnose
   leaves response bodies unread.
-
-### Added
-
-- A guide to helping with a missing provider, from recording one trip to
-  a document to starting an app that downloads nothing until it is built.
 
 ## [0.81.0] - 2026-12-20
 
