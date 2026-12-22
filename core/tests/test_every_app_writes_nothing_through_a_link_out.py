@@ -133,6 +133,10 @@ def build(app: Path, install: Path):
     mod = load(app)
     example = app / "config.example.json"
     config = json.loads(example.read_text(encoding="utf-8")) if example.exists() else {}
+    if app.name == "atruvia":
+        # The server also requires a code-reviewed domain. Use the existing
+        # allowlist without weakening it; this test never opens a browser.
+        config["base_url"] = "https://www." + core_storage._SPEC.url_settings["base_url"][0]
     config.update({"owner": "Dana Example", "output_dir": ".",
                    "delay_min_seconds": 0, "delay_max_seconds": 0})
     for key in ("filename_pattern", "filename_pattern_receipts", "filename_pattern_statements"):

@@ -84,9 +84,20 @@ def filed_in(app, path: Path) -> list:
     """The folders between the folder a file is filed in and the file."""
     for folder in app.paths.filing_folders():
         try:
-            return list(path.relative_to(folder).parts[:-1])
+            parts = list(path.relative_to(folder).parts[:-1])
         except ValueError:
             continue
+        # Atruvia always files inside the exact holder folder, before any
+        # user-defined pattern folders. Assert that invariant rather than
+        # making a pattern change move a PDF outside its mailbox.
+        if core_storage.spec().provider == "Atruvia":
+            records = [r for r in app.progress.data.values()
+                       if isinstance(r, dict) and Path(r.get("pdf_path", "")) == path]
+            assert len(records) == 1, (path, records)
+            holder = records[0].get("account_folder")
+            assert isinstance(holder, str) and holder and parts[:1] == [holder], (path, holder)
+            return parts[1:]
+        return parts
     raise AssertionError("%s is in none of the app's folders" % path)
 
 

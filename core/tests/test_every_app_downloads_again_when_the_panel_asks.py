@@ -280,6 +280,8 @@ def built(folder: Path, mod, parser_fn: str, cls: str, argv: list, tmp_path: Pat
     a config whose every folder is under tmp_path."""
     example = folder / "config.example.json"
     config = json.loads(example.read_text(encoding="utf-8")) if example.exists() else {}
+    if folder.name == "atruvia":
+        config["base_url"] = "https://bank.example"
     config.update({
         "owner": "Dana Example", "output_dir": str(tmp_path / "out"),
         "profile_dir": str(tmp_path / "profile"), "cdp_url": "http://127.0.0.1:9",

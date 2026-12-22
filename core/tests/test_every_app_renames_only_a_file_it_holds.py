@@ -105,6 +105,22 @@ def everything_under(folder: Path) -> dict:
             for p in folder.rglob("*")}
 
 
+def confirmed_atruvia_records(records: dict) -> dict:
+    """Synthetic records belonging to the configured bank, with unique native ids.
+
+    Other fields, including deliberately damaged paths, are left as they were.
+    The original key is retained as the opaque provider id for test lookup.
+    """
+    confirmed = {}
+    for key, rec in records.items():
+        bank = "bank.example"
+        native = json.dumps([bank, json.dumps(["document", "fixture", key],
+                                             separators=(",", ":"))], separators=(",", ":"))
+        confirmed["atruvia:" + native] = dict(rec, bank=bank, api_identity=True,
+                                                document_id=native, mailbox="fixture")
+    return confirmed
+
+
 class Home:
     """One app with a made-up config and output folder, built through its
     own code and run through its own main. The config sits in the output
@@ -121,6 +137,8 @@ class Home:
         self.out = tmp_path / "out"
         example = app / "config.example.json"
         config = json.loads(example.read_text(encoding="utf-8")) if example.exists() else {}
+        if app.name == "atruvia":
+            config["base_url"] = "https://bank.example"
         config.update({
             "owner": "Dana Example", "output_dir": str(self.out),
             "profile_dir": str(tmp_path / "profile"), "cdp_url": "http://127.0.0.1:9",

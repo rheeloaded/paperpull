@@ -197,6 +197,19 @@ def test_rename_finishes_past_a_record_value_that_is_not_text(home, monkeypatch)
         held.append(path)
         app.index_csv.append_rows([renames.a_row(app.index_csv.columns, i, path)])
         recs["Invented:held %d" % i] = dict(rec, pdf_path=str(path), pdf_filename=path.name)
+    if home.app.name == "atruvia":
+        # Rename of arbitrary malformed metadata must still be a test of
+        # files belonging to this bank. An unconfirmed bank or inconsistent
+        # native identity is deliberately refused by the app before Rename.
+        # Its own tests separately check that fail-closed behavior.
+        confirmed = {}
+        for i, rec in enumerate(recs.values()):
+            bank = "bank.example"
+            item = json.dumps(["document", "fixture", "doc-%d" % i], separators=(",", ":"))
+            native = json.dumps([bank, item], separators=(",", ":"))
+            confirmed["atruvia:" + native] = dict(
+                rec, bank=bank, api_identity=True, document_id=native, mailbox="fixture")
+        recs = confirmed
     write(app, recs)
     ran, run_for = [], renaming.run_for
     monkeypatch.setattr(renaming, "run_for", lambda *a, **kw: ran.append(1) or run_for(*a, **kw))

@@ -170,7 +170,11 @@ def records_naming(app_dir: Path, there: Path) -> dict:
                               downloaded_ok=False)
     named = {"pdf_path": str(there), "pdf_filename": there.name,
              "invoices": [{"file": str(there), "part": "1 of 1", "number": "", "kept": True}]}
-    return {"Invented:pipe %s" % base: dict(rec, **named) for base, rec in bases.items()}
+    records = {"Invented:pipe %s" % base: dict(rec, **named) for base, rec in bases.items()}
+    if app_dir.name == "atruvia":
+        # Keep the named-pipe test about paths, not a foreign bank history.
+        records = renames.confirmed_atruvia_records(records)
+    return records
 
 
 def _main(home, *command):

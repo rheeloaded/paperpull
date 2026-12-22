@@ -150,7 +150,9 @@ def test_a_provider_with_no_way_to_tell_has_no_plan():
 # front page, the only address their requests name, so they name no page to
 # tell a sign-in by until a recording shows where it is drawn (#369, #370, #371).
 # Rocket Mortgage opens rocket.com, so it waits for a recording too (#387).
-CANNOT_TELL = {"aok", "applecard", "bofa", "check24", "cibc", "cloudflare", "fairfaxwater", "mypay", "paylocity",
+# Atruvia, like UKG, has no static URLS until the account config supplies
+# its bank address; this census imports the site without configuring it.
+CANNOT_TELL = {"aok", "applecard", "atruvia", "bofa", "check24", "cibc", "cloudflare", "fairfaxwater", "mypay", "paylocity",
                "officedepot", "progressive", "raisin", "republicservices", "rocketmortgage", "samsclub", "ukg"}
 # What each provider's own documents address reads as, of the ones with one,
 # when it is not an account page.

@@ -26,7 +26,7 @@ APPS = sorted(d for d in (REPO / "apps").iterdir()
 
 
 @pytest.fixture(params=[d.name for d in APPS])
-def guard(request):
+def guard(request, monkeypatch):
     """(is_safe_url, a host the app allows) for one app."""
     slug = request.param
     sys.path.insert(0, str(REPO / "apps" / slug))
@@ -37,6 +37,12 @@ def guard(request):
     fn = getattr(mod, "is_safe_url", None)
     if fn is None:
         pytest.skip("%s has no URL guard" % slug)
+    if slug == "atruvia":
+        # The customer configures the bank origin. Exercise the real guard
+        # with a reserved synthetic domain, restoring its state afterward.
+        for attr in ("BASE", "ALLOWED_HOSTS", "URLS", "_mailbox"):
+            monkeypatch.setattr(mod, attr, getattr(mod, attr))
+        mod.configure("https://bank.example")
     hosts = sorted(getattr(mod, "ALLOWED_HOSTS", []) or [])
     if not hosts:
         # UKG's tenant is configured rather than compiled in.
