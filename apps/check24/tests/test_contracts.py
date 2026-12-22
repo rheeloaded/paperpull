@@ -438,11 +438,15 @@ def test_a_next_button_in_an_activities_footer_is_counted(served, page):
     assert site.facts()["activities"]["with_a_paging_control"] == 1
 
 
-def test_a_disabled_next_button_in_an_activities_footer_leaves_the_list_whole(served, page):
+@pytest.mark.parametrize("control", [
+    '<button disabled>Next</button>',
+    '<a role="link" aria-disabled="true">Next</a>',
+], ids=["native", "aria"])
+def test_a_disabled_next_control_in_an_activities_footer_leaves_the_list_whole(served, page, control):
     give(served, 1, document(11))
     served.pages["/user/account/activities.html"] = (
-        '<main>%s</main><footer><button disabled>Next</button></footer>'
-        '<script>fetch("/zz/api/activities")</script>' % ROW)
+        '<main>%s</main><footer>%s</footer>'
+        '<script>fetch("/zz/api/activities")</script>' % (ROW, control))
     assert len(site.collect_documents(page)) == 1
     assert site.list_is_whole()
 
@@ -1453,9 +1457,32 @@ def test_short_and_deep_travel_links_to_one_contract_keep_its_document(monkeypat
     page, visited = mock_activity_pages(monkeypatch, activities,
                                         {short: [document_row], deep: [document_row]})
     row, = site.collect_documents(page)
-    assert row["document_id"] == site._document_id(site.contract_of(short), document_row)
     assert visited == [REAL_ACTIVITIES_URL, deep, short] and site.list_is_whole()
     assert site._refused_load(short, asked=site._route_of(site.contract_of(deep))) == "another_contract"
+
+    page, _ = mock_activity_pages(monkeypatch, activities[:1], {deep: [document_row]})
+    assert site.collect_documents(page) == [row]
+
+
+def test_travel_routes_keep_distinct_pdfs_with_identical_metadata(monkeypatch, tmp_path):
+    host = "https://zzzzzzzzz.check24.de"
+    short = host + "/zz/" + contract_id(1)
+    deep = host + "/zz/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    activities = [activity(1, link=link, key="travel", label="Reise") for link in (short, deep)]
+    page, _ = mock_activity_pages(monkeypatch, activities, {
+        short: [document(11)], deep: [document(12)]})
+    rows = site.collect_documents(page)
+    assert len({row["document_id"] for row in rows}) == 2
+    assert site.list_is_whole()
+
+    fetch = Mock(side_effect=[PDF, _pdf(300)])
+    monkeypatch.setattr(site, "_fetch", fetch)
+    assert take(page, tmp_path, rows[0], name="one.pdf") is True
+    assert take(page, tmp_path, rows[1], name="two.pdf") is True
+    assert [call.args[1] for call in fetch.call_args_list] == [
+        host + address(11), host + address(12)]
+    assert (tmp_path / "one.pdf").read_bytes() == PDF
+    assert (tmp_path / "two.pdf").read_bytes() == _pdf(300)
 
 
 def test_an_empty_short_travel_route_does_not_hide_the_deep_routes_policy(monkeypatch):
@@ -1466,7 +1493,7 @@ def test_an_empty_short_travel_route_does_not_hide_the_deep_routes_policy(monkey
     policy = document(11, name="Versicherungsschein")
     page, visited = mock_activity_pages(monkeypatch, activities, {short: [], deep: [policy]})
     row, = site.collect_documents(page)
-    assert row["document_id"] == site._document_id(site.contract_of(short), policy)
+    assert row["title"] == policy["name"]
     assert visited == [REAL_ACTIVITIES_URL, short, deep] and site.list_is_whole()
 
 

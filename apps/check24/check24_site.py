@@ -52,8 +52,9 @@ What the recording does not show, and how each is handled:
     one that was not read whole.
 
 How documents are told apart. A document is known by a hash of its
-contract's key and its own row's type, name, description and datetime_changed,
-never by its address, which may be another on each visit.
+contract's key and its own row's type, name, description and datetime_changed.
+When the deep travel route is read, the hash also includes the PDF's id
+from its address, whose other parts can change between visits.
 A row is only ever taken from the answer the contract's page asked for at
 its own address, and its PDF only from that page's own host. Identical
 documents on different routes to one contract are taken once. Identical
@@ -390,7 +391,7 @@ QUERY_VALUE_RE = re.compile(r"[0-9]{0,20}")
 # A document's address, the word of 7 letters and the length of each part
 # loosened a little, the kind of character not.
 DOCUMENT_PATH_RE = re.compile(
-    r"/ajax/[A-Za-z]{2,30}/document/[0-9A-Za-z]{16,128}/[0-9A-Za-z]{8,128}/[0-9]{1,20}/?")
+    r"/ajax/[A-Za-z]{2,30}/document/(?P<pdf>[0-9A-Za-z]{16,128})/[0-9A-Za-z]{8,128}/[0-9]{1,20}/?")
 # The fields of one document's row, all in the recording by name.
 ROW_KEYS = ("type", "name", "description", "datetime_changed", "download_url")
 
@@ -1131,8 +1132,7 @@ def _account(activity: dict, contract: str) -> str:
 
 
 def _document_id(contract: str, row: dict) -> str:
-    """What a document is known by, its contract's own id and its own row,
-    never an address. Letters and digits of a hash, so nothing of CHECK24's shows."""
+    """The hash of a document's contract id and row fields other than its address."""
     told = [_key_of(contract)] + [str(row.get(k) if row.get(k) is not None else "")
                          for k in ROW_KEYS if k != "download_url"]
     return hashlib.sha256("\x1f".join(told).encode("utf-8")).hexdigest()[:32]
@@ -1310,7 +1310,7 @@ _DRAWN_JS = r"""([pattern, nextAnywhere]) => {
   }
   for (const e of all) {
     if (!e.matches('a, button, [role=button], [role=link], [onclick]') ||
-        e.matches(':disabled') || !shown(e)) continue;
+        e.matches(':disabled') || e.getAttribute('aria-disabled') === 'true' || !shown(e)) continue;
     const words = [e.innerText || '', e.getAttribute('aria-label') || '', e.title || '']
       .map((w) => w.replace(/\s+/g, ' ').trim());
     if (words.some((w) => strong.test(w) || whole.test(w))) return 'paging';
@@ -1374,30 +1374,35 @@ def _note_skipped(tab: "_Tab", activity, why: str, link: str = "", read: bool = 
         each.append(dict(note, times=1, **({"forms": forms} if forms is not None else {})))
 
 
-def _keep_told_apart(found: list) -> list:
+def _keep_told_apart(found: list, links: dict) -> list:
     """Take a document once across routes. Leave rows that repeat on one
     route or give an address another document gives, including unreadable
     rows that give an address."""
-    repeated, addresses = set(), {}
+    # Only a deep travel route has a route key different from its contract key.
+    travel = {contract for contract, routes in links.items() if any(route != contract for route in routes)}
+    read, repeated, addresses = [], set(), {}
     for rows in found:
         seen = set()
-        for ident, address, _, _ in rows:
+        for ident, address, document, row in rows:
+            if ident and row.contract in travel:
+                pdf = DOCUMENT_PATH_RE.fullmatch(_path(address))["pdf"]
+                ident = hashlib.sha256((ident + "\x1f" + pdf).encode("ascii")).hexdigest()[:32]
             if ident in seen:
                 repeated.add(ident)
             seen.add(ident)
             addresses.setdefault(address, set()).add(ident)
+            read.append((ident, address, document, row))
     kept = {}
-    for rows in found:
-        for row in rows:
-            ident, address, document, _ = row
-            if document is None:
-                continue            # counted where it was read
-            if ident in repeated:
-                _count("rows", "same_rows")
-            elif len(addresses[address]) > 1:
-                _count("rows", "address_shared")
-            else:
-                kept.setdefault(ident, row)
+    for row in read:
+        ident, address, document, _ = row
+        if document is None:
+            continue            # counted where it was read
+        if ident in repeated:
+            _count("rows", "same_rows")
+        elif len(addresses[address]) > 1:
+            _count("rows", "address_shared")
+        else:
+            kept.setdefault(ident, row)
     return list(kept.values())
 
 
@@ -1469,7 +1474,7 @@ def list_documents(page) -> List[dict]:
     for held in _ADDRESSES.values():
         if not held:
             _count("contracts", "without_documents")
-    kept = _keep_told_apart(found)
+    kept = _keep_told_apart(found, links)
     if any(_facts.get("rows", {}).get(k) for k in _ROWS_LEFT):
         _count("not_whole", "documents")
     _count("rows", "taken", len(kept))
@@ -1523,7 +1528,7 @@ def _read_contract_again(page, contract: str) -> list:
                     break
                 read_at = time.monotonic()
                 found.append([(i, a, d, _Row(a, contract, read_at)) for i, a, d in rows])
-            candidates = _keep_told_apart(found)
+            candidates = _keep_told_apart(found, {contract: known})
             whole = not _facts.get("not_whole") and not any(
                 _facts.get("rows", {}).get(k) for k in _ROWS_LEFT)
         finally:
