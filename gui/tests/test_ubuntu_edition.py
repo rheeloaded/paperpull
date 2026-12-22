@@ -1,8 +1,10 @@
 """Ubuntu package behavior with invented settings, processes and listeners."""
 import asyncio
+from contextlib import contextmanager
 from io import BytesIO, StringIO
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -70,6 +72,7 @@ def test_package_default_documents_uses_xdg_and_writable_destinations(package, t
         assert ubuntu.documents() == destination / "PaperPull Ubuntu"
     monkeypatch.setattr(panel, "_ubuntu_documents_default", lambda: str(destination / "PaperPull Ubuntu"))
     assert panel._documents_root() == str(destination / "PaperPull Ubuntu")
+    assert 'data-do="dr-clear">Restore the default Documents folder</button>' in panel.index()
     panel._write_settings({"documents_root": str(tmp_path / "Another folder")})
     assert panel._documents_root() == str(tmp_path / "Another folder")
 
@@ -256,6 +259,56 @@ def test_ubuntu_sign_in_and_runs_refuse_another_accounts_listener(package, tmp_p
     assert panel._ubuntu_run_problem({}, meta, "test", "primary", "discover") == ""
 
 
+@pytest.mark.parametrize("replaced", [False, True], ids=["same-chrome", "port-reused"])
+def test_ubuntu_sign_in_opens_the_tab_only_in_the_verified_session(tmp_path, monkeypatch, capsys, replaced):
+    from playwright import sync_api
+
+    profile = tmp_path / "profile"
+    verified = "ws://127.0.0.1:9430/devtools/browser/verified"
+    url = "https://example.invalid/sign-in#account"
+    connected, commands, port_requests = [], [], []
+    monkeypatch.setattr(ubuntu, "installed", lambda root=None: True)
+    monkeypatch.setattr(ubuntu, "chrome", lambda: "/usr/bin/google-chrome-stable")
+
+    def verify(folder, port):
+        assert folder == browser.brand_profile(profile, "chrome") and port == 9430
+        return verified
+
+    def send(method, params):
+        commands.append((method, params))
+        return {"targetId": "new-tab"}
+
+    def connect(endpoint, **kwargs):
+        connected.append(endpoint)
+        if replaced:
+            raise sync_api.Error("The verified browser is gone")
+        return SimpleNamespace(new_browser_cdp_session=lambda: SimpleNamespace(send=send))
+
+    @contextmanager
+    def playwright():
+        yield SimpleNamespace(chromium=SimpleNamespace(connect_over_cdp=connect))
+
+    @contextmanager
+    def open_local(request, timeout):
+        port_requests.append(request.full_url)
+        yield SimpleNamespace(status=200)
+
+    monkeypatch.setattr(ubuntu, "cdp_session", verify)
+    monkeypatch.setattr(sync_api, "sync_playwright", playwright)
+    monkeypatch.setattr(browser, "open_local", open_local)
+    monkeypatch.setattr(browser, "_launch", lambda *a, **k: pytest.fail("Launched another browser"))
+    result = browser.open_signin_browser(profile, "9430", url)
+    assert port_requests == []
+    assert connected == [verified]
+    if replaced:
+        assert result is None and commands == []
+        assert capsys.readouterr().out.strip() == ubuntu.OTHER_WINDOW
+    else:
+        assert result == browser.ALREADY_ON_PORT
+        assert commands == [("Target.createTarget", {"url": url}),
+                            ("Target.activateTarget", {"targetId": "new-tab"})]
+
+
 def test_ubuntu_update_requires_the_named_asset_and_cannot_self_update(package, monkeypatch):
     monkeypatch.setattr(updater, "__file__", str(package / "gui/updater.py"))
     panel._write_settings({"update_check": True})
@@ -295,6 +348,23 @@ async def ask_panel(method, path, body=None, site="same-origin"):
                          (b"content-type", b"application/json")], "query_string": b""}
     await asyncio.wait_for(panel.app(scope, receive, send), 2)
     return messages[0]["status"], b"".join(m.get("body", b"") for m in messages[1:]).decode()
+
+
+def test_ubuntu_install_notice_uses_the_same_panel_card_in_both_views(package, monkeypatch):
+    normal = panel.index()
+    message = "PaperPull was updated. Close this tab and open PaperPull again from your apps."
+    monkeypatch.setattr(panel, "_ubuntu_install_message", lambda: message)
+    status, notice = asyncio.run(ask_panel("GET", "/"))
+    assert status == 200
+    css = re.search(r"<style>(.*?)</style>", normal, re.S)[1]
+    notice_style = re.search(r"<style>(.*?)</style>", notice, re.S)
+    assert notice_style and notice_style[1].strip() == css.strip()
+    card = '<main id="ubuntu-install-ended" class="card pad"'
+    assert card in normal
+    assert f'<body class="ubuntu-install-ended">{card}>{message}</main></body>' in notice
+    layout = re.search(r"body\.ubuntu-install-ended \{([^}]+)\}", css)[1]
+    assert "place-items: center" in layout
+    assert re.search(r"#ubuntu-install-ended \{[^}]*max-width:", css)
 
 
 @pytest.mark.parametrize("change, message", [

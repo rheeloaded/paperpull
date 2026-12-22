@@ -20,10 +20,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
-- On Ubuntu, an open panel explains when PaperPull has been updated or
-  removed and quits once current work finishes. PaperPull can connect to
-  Chrome when an account's folder name contains spaces and shows which
-  sign-in button to press and when the window has closed.
+- On Ubuntu, the panel shows update and removal notices in its usual style
+  and quits once current work finishes. PaperPull opens sign-in tabs only in
+  the Chrome session it verified, even when the account's folder name contains
+  spaces, and shows which sign-in button to press and when the window has
+  closed. Accounts following the default Documents folder follow a new
+  Documents folder when you set one and return to the default when you clear it.
 - **PayPal no longer skips the later of two reports with the same dates
   (#384).** A report made before its period ended can hold less than one made
   after, and both carry the same dates. When two ready reports share their

@@ -1440,6 +1440,25 @@ def _open_tab_in(port: str, url: str) -> bool:
         return False
 
 
+def _open_tab_in_session(endpoint: str, url: str) -> bool:
+    """Open and show a tab through the verified Chrome session."""
+    from contextlib import suppress
+    from playwright.sync_api import Error, sync_playwright
+
+    try:
+        with sync_playwright() as playwright:
+            chrome = playwright.chromium.connect_over_cdp(endpoint, timeout=3000, no_defaults=True)
+            session = chrome.new_browser_cdp_session()
+            target = session.send("Target.createTarget", {"url": url}).get("targetId")
+            if not target:
+                return False
+            with suppress(Error):
+                session.send("Target.activateTarget", {"targetId": target})
+    except (Error, OSError):
+        return False
+    return True
+
+
 def bring_forward(port) -> bool:
     """Put the browser on this debugging port in front of the person, its
     first page showing, through the browser's own endpoint. No permission is
@@ -1758,10 +1777,11 @@ def _open_ubuntu_signin(profile_dir, port: str, url: str) -> Optional[str]:
         print(ubuntu.OTHER_WINDOW)
         return None
     profile = brand_profile(profile_dir, "chrome")
-    if ubuntu.cdp_session(profile, int(port)):
-        if _open_tab_in(port, url):
+    # Another Chrome can take the port after this check.
+    endpoint = ubuntu.cdp_session(profile, int(port))
+    if endpoint:
+        if _open_tab_in_session(endpoint, url):
             print("The sign-in page is open in a new tab there.")
-            bring_forward(port)
             return ALREADY_ON_PORT
         print(ubuntu.OTHER_WINDOW)
         return None

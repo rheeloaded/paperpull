@@ -3292,7 +3292,10 @@ async function drSave(how) {
   const applyAll = how === 'all';
   const folder = clear ? '' : applyAll ? DR_ROOT : $('drinput').value.trim();
   $('drmsg').textContent = '';
-  if (!clear && !folder) { $('drmsg').textContent = "Paste the folder path first, or press Keep documents in the provider's folder."; return; }
+  if (!clear && !folder) {
+    $('drmsg').textContent = 'Paste the folder path first, or press ' + $('drclear').textContent + '.';
+    return;
+  }
   let d;
   try { d = await postJSON('/api/documents/root', {folder, all: applyAll}); }
   catch (e) { $('drmsg').textContent = e.message; return; }

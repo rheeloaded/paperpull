@@ -828,9 +828,11 @@ class UbuntuInstallChanged:
         if not message or (method, path) == ("GET", _UBUNTU_INSTALL_EVENTS):
             return await self.app(scope, receive, send)
         if (method, path) == ("GET", "/"):
-            page = ('<!doctype html><html lang="en"><meta charset="utf-8">'
+            page = ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
                     '<meta name="viewport" content="width=device-width, initial-scale=1">'
-                    f'<title>PaperPull</title><main><p>{html.escape(message)}</p></main></html>')
+                    f'<title>PaperPull</title><style>{PANEL_CSS}</style></head>'
+                    '<body class="ubuntu-install-ended"><main id="ubuntu-install-ended" class="card pad">'
+                    f'{html.escape(message)}</main></body></html>')
             response = HTMLResponse(page, headers={"Content-Security-Policy": _script_policy(page)})
         else:
             await _read_what_was_sent(receive)
@@ -6839,9 +6841,9 @@ def _ubuntu_documents_default() -> str:
     return str(ubuntu.documents())
 
 
-def _documents_root() -> str:
-    """The one documents folder the page set, or "" for none."""
-    value = _read_settings().get(DOCUMENTS_ROOT_KEY)
+def _documents_root(settings: Optional[dict] = None) -> str:
+    """The effective Documents folder, including the Ubuntu default."""
+    value = (_read_settings() if settings is None else settings).get(DOCUMENTS_ROOT_KEY)
     if value is None and _ubuntu():
         return _ubuntu_documents_default()
     return value if isinstance(value, str) else ""
@@ -7553,17 +7555,19 @@ def _save_documents_root(folder: str, apply_all: bool) -> dict:
         raise HTTPException(409, "Save the Documents folder first. Apply to every account "
                                  "then gives each account a folder inside it.")
     apps = discover_apps()
-    if folder:
-        problem = _documents_root_problem(apps, folder, force=apply_all)
+    root = folder or _documents_root({})
+    if root:
+        problem = _documents_root_problem(apps, root, force=apply_all)
         if problem:
             raise HTTPException(400, problem)
-        folder = os.path.normpath(folder)
+        if folder:
+            root = os.path.normpath(folder)
     was = []
 
     def change(data):
-        was.append(data.get(DOCUMENTS_ROOT_KEY) if isinstance(data.get(DOCUMENTS_ROOT_KEY), str) else "")
+        was.append(_documents_root(data))
         if folder:
-            data[DOCUMENTS_ROOT_KEY] = folder
+            data[DOCUMENTS_ROOT_KEY] = root
         else:
             data.pop(DOCUMENTS_ROOT_KEY, None)
 
@@ -7574,8 +7578,8 @@ def _save_documents_root(folder: str, apply_all: bool) -> dict:
         raise HTTPException(500, "Could not save the folder (%s). Try again." % e)
     missed = []
     written = _sync_documents(apps, old, force=apply_all, missed=missed)
-    following, own = _documents_counts(apps, folder)
-    return {"documents_root": folder, "written": old != folder or bool(written),
+    following, own = _documents_counts(apps, root)
+    return {"documents_root": root, "written": old != root or bool(written),
             "configs": written, "following": following, "unfollowed": len(own),
             "own": own, "missed": missed}
 
@@ -8665,10 +8669,14 @@ def index() -> str:
     bar = server_mode.server_bar() if server else ""
     footer = FOOTER_SERVER if server else FOOTER_DESKTOP
     dev = _dev_info()
+    on_ubuntu = _ubuntu()
+    documents_clear = ("Restore the default Documents folder" if on_ubuntu
+                       else "Keep documents in the provider's folder")
     page = (HTML.replace("__FOOTER__", footer)
             .replace("__VERSION__", VERSION).replace("__SERVER_BAR__", bar)
             .replace("__SERVER__", "true" if server else "false")
-            .replace("__UBUNTU__", "true" if _ubuntu() else "false")
+            .replace("__UBUNTU__", "true" if on_ubuntu else "false")
+            .replace("__DOCUMENTS_CLEAR__", documents_clear)
             .replace("__TERMS_VERSION__", TERMS_VERSION)
             .replace("__TERMS_DUE__", "true" if terms_due() else "false"))
     if dev:
@@ -8728,6 +8736,7 @@ def favicon():
 
 
 STATIC = HERE / "static"
+PANEL_CSS = (STATIC / "app.css").read_text(encoding="utf-8")
 
 
 def _page() -> str:
@@ -8738,7 +8747,7 @@ def _page() -> str:
     so here rather than serving half a page."""
     def read(name):
         return (STATIC / name).read_text(encoding="utf-8")
-    return (read("index.html").replace("__CSS__", read("app.css"), 1)
+    return (read("index.html").replace("__CSS__", PANEL_CSS, 1)
             .replace("__JS__", read("app.js"), 1))
 
 
