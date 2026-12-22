@@ -533,24 +533,33 @@ def test_login_outside_a_checkout_asks_for_its_own_setup(launcher, tmp_path):
 @pytest.mark.parametrize("layout", ["checkout", "standalone", "nested-standalone", "symlinked",
                                     "python3-only",
                                     pytest.param("non-executable-python", marks=pytest.mark.skipif(
-                                        WINDOWS, reason="requires Unix execute permissions"))])
+                                        WINDOWS, reason="requires Unix execute permissions")),
+                                    pytest.param("windows-venv-only", marks=pytest.mark.skipif(
+                                        WINDOWS, reason="requires a Unix host")),
+                                    pytest.param("both-venvs", marks=pytest.mark.skipif(
+                                        WINDOWS, reason="requires a Unix host"))])
 def test_login_prints_a_followup_command_that_runs_from_another_folder(layout, tmp_path):
     bash = _bash()
     if not bash:
         pytest.skip("no bash to run a .command with")
     app, script = "santander", "santander_docs.py"
     parent = tmp_path / "PaperPull's folders"
-    shared = layout in ("python3-only", "non-executable-python")
+    shared = layout in ("python3-only", "non-executable-python", "windows-venv-only")
     folder = _checkout_with(parent, app, "login.command", script, shared=shared, own=not shared)
     root = folder.parents[1]
     venv = folder / ".venv"
     stubs = None
-    if shared:
+    if layout in ("windows-venv-only", "both-venvs"):
+        python = venv / "Scripts" / "python.exe"
+        python.parent.mkdir(parents=True)
+        python.write_bytes(b"")
+    if layout in ("python3-only", "non-executable-python"):
         # The dispatcher would choose this Python, which cannot run the app.
         python = venv / "bin" / ("python3" if layout == "python3-only" else "python")
         python.parent.mkdir(parents=True)
         python.write_text("#!/bin/sh\nexit 5\n", encoding="utf-8", newline="\n")
         python.chmod(0o755 if layout == "python3-only" else 0o644)
+    if shared:
         venv = root / "gui" / ".venv"
         stubs = _stubs(tmp_path)
     shutil.copy2(REPO / "paperpull.py", root)
@@ -593,7 +602,7 @@ def test_login_prints_a_followup_command_that_runs_from_another_folder(layout, t
     working_folder = re.search(r"^RAN IN (.+)$", r.stdout, re.M)
     assert working_folder and os.path.samefile(working_folder[1], folder), r.stdout + r.stderr
     assert os.path.samefile(_ran_in(r.stdout), venv), r.stdout + r.stderr
-    if layout in ("checkout", "symlinked"):
+    if layout in ("checkout", "symlinked", "windows-venv-only", "both-venvs"):
         assert "paperpull.py" in command, command
 
 

@@ -95,8 +95,13 @@ def test_an_empty_root_is_reported_not_searched(tmp_path):
 
 # -- how it runs ---------------------------------------------------------------
 
-def test_the_apps_own_venv_is_preferred_and_this_python_is_the_fallback(root):
-    assert paperpull.interpreter(root / "PG&E Statements").name == "python.exe"
+@pytest.mark.parametrize("platform, path", [("win32", "Scripts/python.exe"),
+                                           ("darwin", "bin/python")])
+def test_the_apps_own_venv_is_preferred_and_this_python_is_the_fallback(
+        root, monkeypatch, platform, path):
+    monkeypatch.setattr(paperpull.sys, "platform", platform)
+    assert paperpull.interpreter(root / "PG&E Statements") == \
+        root / "PG&E Statements" / ".venv" / path
     assert paperpull.interpreter(root / "chase") == Path(sys.executable)
 
 
@@ -188,8 +193,9 @@ def test_an_app_with_no_venv_of_its_own_runs_on_the_checkouts_shared_one(root, m
     monkeypatch.setattr(paperpull, "runs_apps", lambda python: True)
     assert paperpull.interpreter(root / "chase") == shared
     assert paperpull.build_argv(root / "chase", "pilot", None, [])[0] == str(shared)
+    own = "Scripts/python.exe" if os.name == "nt" else "bin/python"
     assert paperpull.interpreter(root / "PG&E Statements") == \
-        root / "PG&E Statements" / ".venv" / "Scripts" / "python.exe"
+        root / "PG&E Statements" / ".venv" / own
 
 
 def test_a_shared_environment_that_cannot_run_an_app_gives_way_to_this_python(root,
@@ -412,9 +418,11 @@ def _shipped_app_files():
 
 
 # Match the whole absolute path so a folder after a space cannot look relative.
-BANNER_DISPATCHER = re.compile(r"""(?<![\w./$-])(?:
-    "/[^"\n]*/paperpull" | '/[^'\n]*/paperpull' | /(?:\\.|[^\s"'\\])*/paperpull
-    | (?P<relative>(?:[\w.-]+/)*paperpull)["']?
+QUOTED_PATH_PART = r"""\\.|"[^"\n]*"|'[^'\n]*'"""
+BANNER_DISPATCHER = re.compile(rf"""(?<![\w./$-])(?:
+    "/[^"\n]*/paperpull" | '/[^'\n]*/paperpull'
+    | /(?:{QUOTED_PATH_PART}|[^\s"'\\])*/paperpull
+    | (?P<relative>(?:(?:{QUOTED_PATH_PART}|[\w.-])+/)*paperpull)["']?
 )\ [a-z0-9]+\ [a-z-]+""", re.VERBOSE)
 
 
@@ -428,7 +436,8 @@ def _has_relative_dispatcher(line):
     return any(match.group("relative") for match in BANNER_DISPATCHER.finditer(line))
 
 
-@pytest.mark.parametrize("path", ["../../paperpull", '"../../paperpull"', "../checkout/paperpull"])
+@pytest.mark.parametrize("path", ["../../paperpull", '"../../paperpull"', "../checkout/paperpull",
+                                  '../../"PaperPull Beta"/paperpull'])
 def test_the_banner_census_finds_a_parent_relative_dispatcher(path):
     assert _has_relative_dispatcher(f"echo 'Then run {path} santander pilot'")
     assert not _has_relative_dispatcher("echo 'Then run /opt/PaperPull/paperpull santander pilot'")
@@ -444,7 +453,8 @@ def test_the_banner_census_finds_a_parent_relative_dispatcher_inside_escaped_quo
     '''echo "Then run '/Applications/PaperPull Beta.app/Contents/Resources/paperpull' santander pilot"''',
     r"echo 'Then run /Applications/PaperPull\ Beta.app/Contents/Resources/paperpull santander pilot'",
     r'''printf '%s\n' "Then run /opt/PaperPull\\ Beta.app/bin/paperpull santander pilot"''',
-], ids=["double-quoted", "single-quoted", "escaped", "printf-escaped"])
+    """echo 'Then run /opt/"PaperPull Beta"/bin/paperpull santander pilot'""",
+], ids=["double-quoted", "single-quoted", "escaped", "printf-escaped", "quoted-directory"])
 def test_the_banner_census_allows_an_absolute_dispatcher_with_spaces(banner):
     assert not _has_relative_dispatcher(banner)
 
