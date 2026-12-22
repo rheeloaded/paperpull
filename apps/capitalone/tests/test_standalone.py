@@ -9,6 +9,42 @@ import capitalone_docs as docs
 import capitalone_site as site
 
 
+def test_the_document_search_logs_no_name_from_a_refusal(tmp_path, monkeypatch, caplog):
+    config = tmp_path / "config.json"
+    config.write_text('{"owner": "June Price"}', encoding="utf-8")
+    docs.load_config(config)
+    monkeypatch.setattr(site, "_fetch_json", lambda *_: {
+        "status": 403, "body": None, "text": "<p>June Price</p>"})
+
+    with caplog.at_level("INFO", logger=site.log.name):
+        assert site.search_documents(None, ["STATEMENT"]) == []
+    assert "document search answered 403" in caplog.text
+    assert "June" not in caplog.text and "Price" not in caplog.text
+
+
+def test_diagnose_keeps_the_headings_field_when_the_owner_is_named_headings(
+        tmp_path, monkeypatch, capsys):
+    config = tmp_path / "config.json"
+    config.write_text('{"owner": "Headings Turner"}', encoding="utf-8")
+    docs.load_config(config)
+    app = docs.App.__new__(docs.App)
+    app.stats = {}
+    app.paths = SimpleNamespace(diagnostics=tmp_path)
+    app.page = lambda: SimpleNamespace(url=site.URLS["documents"], title=lambda: "April Bill",
+                                       screenshot=lambda **_: b"")
+    monkeypatch.setattr(site, "goto_documents", lambda _: True)
+    monkeypatch.setattr(site, "looks_signed_out", lambda _: False)
+    monkeypatch.setattr(site, "detect_security_challenge", lambda _: None)
+    monkeypatch.setattr(site, "collect_documents", lambda _: [])
+    monkeypatch.setattr(site, "read_page_ui", lambda _: {"headings": ["April Bill"]})
+
+    app.cmd_diagnose()
+
+    assert "Rendered: headings=['aaaaa aaaa']" in capsys.readouterr().out
+    report = json.loads((tmp_path / "diagnose-documents.json").read_text(encoding="utf-8"))
+    assert report["rendered"]["headings"] == ["aaaaa aaaa"]
+
+
 @pytest.mark.parametrize("url", ["http://myaccounts.capitalone.com/", "https://myaccounts.capitalone.com.example.org/",
     "https://myaccounts.capitalone.com" + "@" + "evil.example/", "https://myaccounts.capitalone.com:444/", "file:///example"])
 def test_off_host_requests_are_refused(url):

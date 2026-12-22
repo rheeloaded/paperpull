@@ -39,13 +39,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   summary and list of saved files.
 - **More apps keep exception text out of their logs (#308).** They show the
   kind of error without including a path, address or page text from it.
-- Normal runs mask the configured account holder's name in diagnostic text,
-  including names with hyphens and apostrophes, and keep failure summaries
-  readable. Diagnose shapes headings and titles and masks email addresses
-  and amounts in them.
-- Diagnostics mask more name spellings, including single-character names
-  in Chinese, Japanese and Korean. Failure reports still flag locked
-  scrolling, and PG&E Diagnose prints the masked page title.
+- Logs, console output and diagnostics mask the configured account holder's
+  name, including in PG&E's printed filenames. Diagnose shapes headings and
+  titles, and failure reports keep their field names and status labels.
 
 ## [0.81.0] - 2026-12-20
 

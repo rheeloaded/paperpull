@@ -22,7 +22,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from paperpull_core import api_census, failure, storage
+from paperpull_core import api_census, failure, identity, storage
+from paperpull_core.words import Fixed
 
 
 class FakePage:
@@ -319,9 +320,62 @@ def test_an_owner_word_is_shaped_in_report_text_and_kept_in_field_names(tmp_path
     assert any("password field" in line and "session probably ended" in line
                for line in failure.summarize(report))
     shaped = "a" * len(name)
-    assert report["extra"] == {shaped: shaped, shaped + "_aaaaaa": 1}
+    assert report["extra"] == {name.lower(): shaped, name.lower() + "_aaaaaa": 1}
     assert report["requests"]["seen"][0]["status"] == 200
     assert report["requests"]["seen"][0]["shape"] == {shaped: "number"}
+
+
+def test_failure_extra_keeps_its_field_names_and_masks_the_owner_in_values(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text('{"owner": "Address Smith"}', encoding="utf-8")
+    storage.load_config(config)
+    out = failure.write_failure(
+        tmp_path, "run", "open the list", say=lambda *_: None,
+        extra={"has address": True, Fixed("address written otherwise"): True,
+               "shape": [{Fixed("id length"): 8, "label": "Address Smith"}]})
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert report["extra"] == {
+        "has_address": True, "address_written_otherwise": True,
+        "shape": [{"id_length": 8, "label": "aaaaaaa aaaaa"}],
+    }
+
+
+def test_a_json_response_keeps_its_kind_when_the_owner_is_named_json(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text('{"owner": "Json Smith"}', encoding="utf-8")
+    storage.load_config(config)
+    requests = api_census.Requests(FakePage())
+    requests._on_response(SimpleNamespace(
+        url="https://example.com/", status=200, headers={"content-type": "application/json"},
+        request=SimpleNamespace(method="get"), json=lambda: {"json": 1}))
+    out = failure.write_failure(tmp_path, "run", "open the list", requests=requests,
+                                say=lambda *_: None)
+    entry = json.loads(Path(out).read_text(encoding="utf-8"))["requests"]["seen"][0]
+    assert entry["kind"] == "json"
+    assert entry["shape"] == {"aaaa": "number"}
+
+
+def test_an_identity_verdict_stays_readable_when_the_owner_is_named_refused(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text('{"owner": "Refused Smith"}', encoding="utf-8")
+    storage.load_config(config)
+    out = failure.write_failure(tmp_path, "run", "verify the file",
+                                identity=identity.Verdict(identity.REFUSED),
+                                say=lambda *_: None)
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert report["identity"]["outcome"] == "refused"
+
+
+def test_a_selector_count_stays_readable_when_the_owner_is_named_counted(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text('{"owner": "Counted Smith"}', encoding="utf-8")
+    storage.load_config(config)
+    selector = "button:has-text('View')"
+    out = failure.write_failure(
+        tmp_path, "run", "open the list", page=FakePage(nodes={selector: [node()]}),
+        selectors={"receipt_button": selector}, say=lambda *_: None)
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert report["selectors"][0]["evaluation"] == "counted_by_playwright"
 
 
 @pytest.mark.parametrize("owner, value, shaped", [

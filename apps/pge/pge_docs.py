@@ -45,6 +45,7 @@ from paperpull_core import saved_copy
 from paperpull_core import tabs
 from paperpull_core.journal import Journal
 from paperpull_core.api_census import Requests
+from paperpull_core.redact import mask_owner
 from paperpull_core.run_reporting import (NEW_LIST_NOTE, NOTHING_OPENED, NOTHING_RECORDED,
                                           after_sign_in, lists_what_it_saved, not_signed_in, report_run_result)
 from paperpull_core.words import Fixed, shape_label, shape_tree, shape_url, words_for, write_shaped
@@ -440,7 +441,7 @@ class App:
                 continue
             filename = build_pdf_filename(doc.date, doc.summary, "", record=doc)
             if dry_run:
-                print(f"  DRY RUN - would save: {filename}")
+                print("  DRY RUN - would save:", mask_owner(f"{filename}"))
                 continue
             # Which document the run is on, so a failure file says how far
             # it got and whether it ever reached a second one.
@@ -528,7 +529,7 @@ class App:
             self.stats["statements"] += 1
         else:
             self.stats["other"] += 1
-        print(f"  Saved: {out_path.name}")
+        print(f"  Saved: {mask_owner(out_path.name)}")
 
     # -- records -----------------------------------------------------------
 
@@ -784,7 +785,7 @@ class App:
 
         info = {
             "url": page.url,
-            "title": title,
+            Fixed("title"): title,
             "timestamp": now_iso(),
             "documents_page_found": found,
             "documents_page_opened": bool(found),

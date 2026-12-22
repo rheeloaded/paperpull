@@ -14,18 +14,51 @@ history tab itself to the PDF instead of saving anything.
 Every date, byte and address here is invented, and nothing is asked of a
 real host (conftest.py answers the session's requests).
 """
+import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import storage  # noqa: F401  binds this provider's AppSpec
+import pge_docs
 import pge_site as site
+from paperpull_core import storage as core_storage
 
 HISTORY = "https://myaccount.pge.com/myaccount/s/bill-and-payment-history"
 _PDF = b"%PDF-1.4 an invented bill"
+
+
+@pytest.mark.parametrize("dry_run, prefix", [(True, "DRY RUN - would save:"), (False, "Saved:")])
+def test_the_owner_is_private_when_a_filename_is_printed(
+        tmp_path, monkeypatch, capsys, dry_run, prefix):
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"owner": "June Price", "owner_in_filename": True,
+                               "output_dir": str(tmp_path / "out")}), encoding="utf-8")
+    monkeypatch.setattr(core_storage, "_FILENAME_OWNER", "")
+    monkeypatch.setattr(pge_docs.App, "_setup_logging", lambda _: None)
+    app = pge_docs.App(pge_docs.build_parser().parse_args(["--config", str(cfg), "--all"]))
+    monkeypatch.setattr(app, "_on_its_site", lambda: object())
+    monkeypatch.setattr(app, "check_session", lambda _: None)
+    monkeypatch.setattr(app, "_delay", lambda: None)
+    monkeypatch.setattr(site, "goto_documents", lambda _: True)
+    monkeypatch.setattr(site, "download_bill", lambda _p, _d, path, _c: path.write_bytes(_PDF))
+    monkeypatch.setattr(pge_docs.receipt_pdf, "validate_pdf", lambda *_: SimpleNamespace(
+        ok=True, size_bytes=len(_PDF), page_count=1))
+    bill = pge_docs.Document(date="2031-04-17", category="Statement", summary="Energy Bill")
+
+    app.process([bill], dry_run=dry_run)
+
+    output = capsys.readouterr().out
+    assert f"{prefix} 2031-04-17 [name] [name] PG&E Energy Bill.pdf" in output
+    assert "June" not in output and "Price" not in output
+    if not dry_run:
+        assert bill.pdf_filename == "2031-04-17 June Price PG&E Energy Bill.pdf"
+        assert Path(bill.pdf_path).read_bytes() == _PDF
+
 
 # Two bill rows in his round three shape, each link with its own id.
 ROWS = """<table><tbody>

@@ -12,9 +12,9 @@ and the account holder's own name went through untouched. One had a
 version of its own. A fix to any copy left the other sixteen alone, and
 the point of this module is that there is now one copy to fix.
 
-    from paperpull_core.redact import redact, set_private_words
+    from paperpull_core.redact import redact, set_owner_words
 
-    set_private_words([config.get("owner", "")])
+    set_owner_words(config.get("owner", ""))
     safe = redact(page.url)
 
 What it removes, in order.
@@ -76,9 +76,11 @@ _MONEY_RE = re.compile(r"[$€£]\s?-?\d[\d,]*(?:\.\d{2})?")
 # untouched while "(...1234)" did not.
 _MASKED_TAIL_RE = re.compile(r"([.*•xX]{2,}[\s)\]-]{0,3})\d{2,}")
 
-# The account holder's name from the config, and private words the app
-# finds as it reads the provider's pages.
+# Private words the app finds as it reads the provider's pages.
 _PRIVATE_WORDS: list = []
+
+# Parts of the configured owner's name, kept through app registrations.
+_OWNER_WORDS: list = []
 
 # The uncommon words of names the person typed that become part of a file
 # name (set_private_alias_words). Kept apart from the owner's, which the
@@ -94,26 +96,39 @@ _EAST_ASIAN_LETTERS = ("CJK UNIFIED IDEOGRAPH", "CJK COMPATIBILITY IDEOGRAPH",
 
 
 def set_private_words(words) -> None:
-    """Words that must never reach a diagnostic file, the account holder's
-    name in every part of two letters or more. A Han, kana or Hangul
-    letter can be a name on its own.
-
-    Loading an account's config replaces the previous run's words.
-    Passing an empty list or None clears them."""
+    """Replace the private words registered by the app."""
     _PRIVATE_WORDS.clear()
     add_private_words(words)
 
 
 def add_private_words(words) -> None:
     """Register more private words for the current run."""
-    seen = set(_PRIVATE_WORDS)
     for w in words or []:
-        for part in re.split(r"[\W_]+", str(w or "")):
-            is_name = len(part) >= 2 or (
-                part.isalpha() and unicodedata.name(part, "").startswith(_EAST_ASIAN_LETTERS))
-            if is_name and part.lower() not in _NOT_A_NAME and part not in seen:
+        for part in re.split(r"[\s,]+", str(w or "")):
+            if len(part) >= 2 and part.lower() not in _NOT_A_NAME:
                 _PRIVATE_WORDS.append(part)
-                seen.add(part)
+
+
+def set_owner_words(name) -> None:
+    """Register the configured name, including its parts at punctuation.
+
+    A Han, kana or Hangul letter can be a name on its own."""
+    parts = re.split(r"[\W_]+", str(name or ""))
+    _OWNER_WORDS[:] = dict.fromkeys(
+        part for part in parts if part.lower() not in _NOT_A_NAME and
+        (len(part) >= 2 or part.isalpha() and
+         unicodedata.name(part, "").startswith(_EAST_ASIAN_LETTERS)))
+
+
+def owner_words() -> list:
+    return list(_OWNER_WORDS)
+
+
+def mask_owner(text: str) -> str:
+    """Mask the owner's name in text the app would otherwise print as is."""
+    for word in _OWNER_WORDS:
+        text = re.sub(re.escape(word), "[name]", text, flags=re.I)
+    return text
 
 
 def set_private_alias_words(names) -> None:
@@ -135,11 +150,11 @@ def set_private_alias_words(names) -> None:
     _ALIAS_WORDS[:] = new
 
 
-def private_words() -> list:
-    """What set_private_words is currently holding, the owner's. For tests
-    and for an app that merges more into it (set_private_words(private_words()
-    + new)), which must never carry an alias word into the owner's list."""
-    return list(_PRIVATE_WORDS)
+def private_words(*, include_owner: bool = True) -> list:
+    """The registered words, without the aliases the person gave to kinds."""
+    if include_owner:
+        return [w for w in _OWNER_WORDS if w not in _PRIVATE_WORDS] + _PRIVATE_WORDS
+    return [w for w in _PRIVATE_WORDS if w not in _OWNER_WORDS]
 
 
 def alias_words() -> list:
@@ -156,7 +171,10 @@ def redact(text: str) -> str:
     text = _PATH_TOKEN_RE.sub("...", text)
     text = _MONEY_RE.sub("$x.xx", text)
     text = _MASKED_TAIL_RE.sub(lambda m: m.group(1) + "####", text)
-    for word in _PRIVATE_WORDS + _ALIAS_WORDS:
+    for word in _PRIVATE_WORDS:
+        text = re.sub(re.escape(word), "[name]", text, flags=re.I)
+    text = mask_owner(text)
+    for word in _ALIAS_WORDS:
         text = re.sub(re.escape(word), "[name]", text, flags=re.I)
     return _ID_RE.sub(lambda m: "#" * len(m.group(0)), text)
 

@@ -222,7 +222,7 @@ class Requests:
         entry = {
             "path": path_shape(url)[:200],
             "status": _count(response.status),
-            "kind": kind,
+            "kind": Fixed(kind),
         }
         try:
             entry["method"] = _enum(response.request.method, _METHODS, "other")

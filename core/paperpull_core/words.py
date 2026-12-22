@@ -584,9 +584,14 @@ def _vocabulary(words: frozenset, private: tuple, base: frozenset = KNOWN,
     return (base | words) - frozenset(private) - (frozenset(alias) - words)
 
 
-def _private() -> tuple:
+def _private(include_owner=True) -> tuple:
     from .redact import private_words
-    return tuple(sorted({w.lower() for w in private_words()}))
+    return tuple(sorted({w.lower() for w in private_words(include_owner=include_owner)}))
+
+
+def _owner() -> tuple:
+    from .redact import owner_words
+    return tuple(sorted({w.lower() for w in owner_words()}))
 
 
 def _alias() -> tuple:
@@ -918,11 +923,11 @@ def _greeted(text: str) -> list:
 
 
 def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
-           base: frozenset = KNOWN, alias: tuple = ()) -> str:
+           base: frozenset = KNOWN, alias: tuple = (), owner: tuple = ()) -> str:
     # Keep a lone letter used as an element tag or step key unless it is
     # a private word. A letter inside a longer string can be an initial.
     stripped = text.strip()
-    if len(stripped) == 1 and stripped.isalpha() and stripped.lower() not in private:
+    if len(stripped) == 1 and stripped.isalpha() and stripped.lower() not in owner:
         return stripped if collapse else text
     text = _emails(text)
     text = _MONEY_RE.sub(AMOUNT, text)
@@ -943,7 +948,7 @@ def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
         if tok[0].isspace():
             out.append(" " if collapse else " " * len(tok))
         elif tok[0].isalnum():
-            if tok.lower() in private or any(whole[m.start():m.end()]):
+            if tok.lower() in owner or any(whole[m.start():m.end()]):
                 out.append(_whole(tok))
                 word_kept = False
                 before = tok
@@ -958,7 +963,7 @@ def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
                 # the name, so Smith_J stays aaaaa_a.
                 shaped = tok
             else:
-                shaped = _token(tok, vocab, private)
+                shaped = _token(tok, vocab, owner)
             out.append(shaped)
             word_kept = shaped == tok and not set(tok) <= {"9"}
         else:
@@ -970,8 +975,8 @@ def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
 
 @functools.lru_cache(maxsize=65536)
 def _shape_cached(text: str, words: frozenset, collapse: bool, private: tuple,
-                  base: frozenset = KNOWN, alias: tuple = ()) -> str:
-    return _shape(text, words, collapse, private, base, alias)
+                  base: frozenset = KNOWN, alias: tuple = (), owner: tuple = ()) -> str:
+    return _shape(text, words, collapse, private, base, alias, owner)
 
 
 def shape(text, words: Iterable = (), *, collapse: bool = True) -> str:
@@ -980,7 +985,7 @@ def shape(text, words: Iterable = (), *, collapse: bool = True) -> str:
     text = "" if text is None else str(text)
     if not text:
         return ""
-    return _shape_cached(text, frozenset(words), collapse, _private(), KNOWN, _alias())
+    return _shape_cached(text, frozenset(words), collapse, _private(), KNOWN, _alias(), _owner())
 
 
 def shape_label(text, words: Iterable = (), *, collapse: bool = True) -> str:
@@ -992,7 +997,7 @@ def shape_label(text, words: Iterable = (), *, collapse: bool = True) -> str:
     text = "" if text is None else str(text)
     if not text:
         return ""
-    return _shape_cached(text, frozenset(words), collapse, _private(), KINDS, _alias())
+    return _shape_cached(text, frozenset(words), collapse, _private(), KINDS, _alias(), _owner())
 
 
 def shape_name(name, words: Iterable = ()) -> str:
@@ -1088,7 +1093,8 @@ FULL, LABEL, _MACHINE, _HEADING = "full", "label", "machinery", "heading"
 _HEADINGS = frozenset(("heading", "headings", "page_title", "title"))
 
 
-def shape_tree(value, words: Iterable = (), depth: int = 0, *, full_list: bool = False):
+def shape_tree(value, words: Iterable = (), depth: int = 0, *, full_list: bool = False,
+               mask_owner_keys: bool = True):
     """Everything an app put in a file, rebuilt from what may leave.
 
     A string is shaped, a key too. A Fixed string stays as it is. A whole
@@ -1103,20 +1109,22 @@ def shape_tree(value, words: Iterable = (), depth: int = 0, *, full_list: bool =
     are all on the list. Headings and titles keep only their shape. Beneath
     a key of MACHINERY, an address or the fields of an answer, every word
     on the list stays. A failure file or recording uses full_list for its
-    states and field names."""
-    return _tree(value, frozenset(words), depth, FULL if full_list else LABEL)
+    states and field names. A caller that cannot tell app field names from
+    page keys can keep the usual shaping of keys without the owner mask."""
+    return _tree(value, frozenset(words), depth, FULL if full_list else LABEL, mask_owner_keys)
 
 
-def _key(k, words: frozenset, mode: str) -> str:
+def _key(k, words: frozenset, mode: str, mask_owner: bool) -> str:
     if isinstance(k, Fixed):
         return k
     k = str(k)
-    if mode == FULL or (_OUR_KEY.fullmatch(k) if mode == LABEL else _FIELD_KEY.fullmatch(k)):
-        return shape(k, words)[:80]
-    return shape_label(k, words)[:80]
+    whole_list = mode == FULL or (_OUR_KEY.fullmatch(k) if mode == LABEL else _FIELD_KEY.fullmatch(k))
+    base = KNOWN if whole_list else KINDS
+    owner = _owner() if mask_owner else ()
+    return _shape_cached(k, words, True, _private(mask_owner), base, _alias(), owner)[:80]
 
 
-def _tree(value, words: frozenset, depth: int, mode: str):
+def _tree(value, words: frozenset, depth: int, mode: str, mask_owner_keys: bool):
     if depth > _MAX_DEPTH:
         return "..."
     if value is None or isinstance(value, bool):
@@ -1136,7 +1144,7 @@ def _tree(value, words: frozenset, depth: int, mode: str):
     if isinstance(value, dict):
         out = {}
         for k, v in list(value.items())[:_MAX_ITEMS]:
-            key = _key(k, words, mode)
+            key = _key(k, words, mode, mask_owner_keys)
             while key in out:
                 key += "+"
             inner = mode
@@ -1146,14 +1154,14 @@ def _tree(value, words: frozenset, depth: int, mode: str):
                 inner = _HEADING
             elif mode == _MACHINE and isinstance(k, str) and k in VALUES:
                 inner = LABEL
-            out[key] = _tree(v, words, depth + 1, inner)
+            out[key] = _tree(v, words, depth + 1, inner, mask_owner_keys)
         return out
     if isinstance(value, (list, tuple, set, frozenset)):
         items = sorted(value, key=str) if isinstance(value, (set, frozenset)) else value
-        return [_tree(v, words, depth + 1, mode) for v in list(items)[:_MAX_ITEMS]]
+        return [_tree(v, words, depth + 1, mode, mask_owner_keys) for v in list(items)[:_MAX_ITEMS]]
     import dataclasses
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return _tree(dataclasses.asdict(value), words, depth + 1, mode)
+        return _tree(dataclasses.asdict(value), words, depth + 1, mode, mask_owner_keys)
     return _text(str(value), words, mode)
 
 

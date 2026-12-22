@@ -31,7 +31,7 @@ from paperpull_core.keys import told_apart as _told_apart
 from paperpull_core.keys import places as _places
 from paperpull_core.keys import twins as _twins
 from paperpull_core.keys import migrate_account_keys as _migrate_account_keys
-from paperpull_core.words import shape_label, shape_tree, words_for, write_shaped
+from paperpull_core.words import Fixed, shape_label, shape_tree, words_for, write_shaped
 from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, JsonStore, Paths,
                      atomic_write_text, build_pdf_filename, load_config,
                      now_iso, sanitize_component, unique_path)
@@ -921,7 +921,7 @@ class App:
 
             ui = site.read_page_ui(page) or {}
             info["rendered"] = {
-                "headings": ui.get("headings"),
+                Fixed("headings"): ui.get("headings"),
                 "rows_on_screen": len(ui.get("rows") or []),
                 "row_labels": [site.redact_label(r) for r in (ui.get("rows") or [])[:8]],
             }
@@ -944,7 +944,7 @@ class App:
               f"{shape_tree(info.get('documents_by_category'), words)}")
         print(f"Accounts: {shape_tree(info.get('documents_by_account'), words)}")
         r = info.get("rendered") or {}
-        headings = shape_tree({"headings": r.get("headings")}, words)
+        headings = shape_tree({Fixed("headings"): r.get("headings")}, words)
         print(f"Rendered: headings={headings.get('headings')} "
               f"rows on screen={shape_tree(r.get('rows_on_screen'), words)}")
         if info.get("error"):

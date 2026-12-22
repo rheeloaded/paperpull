@@ -420,7 +420,7 @@ def census(page, selectors: Optional[dict]) -> list:
             # the thing that had just failed (#33). Only the counts come
             # back, which is what every other entry carries.
             entry = {"name": name, "declared_engine": "playwright",
-                     "evaluation": "counted_by_playwright", "syntax": bad,
+                     "evaluation": Fixed("counted_by_playwright"), "syntax": bad,
                      "note": "valid for page.locator, a syntax error "
                              "inside the page, so it is counted here"}
             try:
@@ -734,12 +734,11 @@ def write_failure(diagnostics_dir, command: str, step: str, reason: str = "",
                 stem, report["command"], time.strftime("%Y%m%d-%H%M%S")))
         out.parent.mkdir(parents=True, exist_ok=True)
         from .storage import atomic_write_text
-        # These outer field names are written here. Nested keys are shaped
-        # unless the code that wrote them marked them as fixed. This is the
-        # one rule over all of them on the way out, so a selector's name,
-        # a request's path, a key in an answer or a word an app handed over
-        # leaves as itself only when it is on the word list.
-        report = shape_tree(_fixed_fields(**report), words_for(provider), full_list=True)
+        # Extra can mix app field names with keys an app shaped from the
+        # page. Keep its key handling and mask the owner's name in values.
+        words = words_for(provider)
+        report = {k: shape_tree(v, words, depth=1, full_list=True, mask_owner_keys=k != "extra")
+                  for k, v in report.items()}
         if updating:
             report["first_failure"] = run_file._first
         atomic_write_text(out, json.dumps(report, indent=2))
@@ -781,15 +780,15 @@ def _only_safe(value, depth: int = 0):
     if isinstance(value, dict):
         out = {}
         for k, v in list(value.items())[:20]:
-            key = k
-            if not isinstance(k, Fixed):
-                raw = str(k)
-                if not re.fullmatch(r"[a-z][a-z0-9_ ]*", raw):
-                    # A page's "Custom Cash" could look like one of our
-                    # keys after conversion to snake case (#103).
-                    from .words import shape_label
-                    raw = shape_label(raw)
-                key = re.sub(r"[^a-z0-9_]+", "_", raw.lower())[:40]
+            raw = str(k)
+            if not isinstance(k, Fixed) and not re.fullmatch(r"[a-z][a-z0-9_ ]*", raw):
+                # A page's "Custom Cash" could look like one of our
+                # keys after conversion to snake case (#103).
+                from .words import shape_label
+                raw = shape_label(raw)
+            key = re.sub(r"[^a-z0-9_]+", "_", raw.lower())[:40]
+            if isinstance(k, Fixed):
+                key = Fixed(key)
             # Kept as null rather than dropped, so a reader can see that
             # a field was offered and refused instead of wondering where
             # it went.

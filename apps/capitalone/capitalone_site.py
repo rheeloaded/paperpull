@@ -20,6 +20,7 @@ from paperpull_core import intake
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 from paperpull_core.urls import is_safe_url as _host_allows
 from paperpull_core.dates import checked as _checked_date
+from paperpull_core.words import shape_label
 
 ALLOWED_HOSTS = {'verified.capitalone.com', 'myaccounts.capitalone.com'}
 
@@ -367,7 +368,7 @@ def search_documents(page, categories: List[str],
     body = res.get("body")
     if res.get("status") != 200 or not isinstance(body, dict):
         log.info("document search answered %s %r", res.get("status"),
-                 (res.get("text") or "")[:120])
+                 shape_label(res.get("text"))[:120])
         return []
     return [d for d in (body.get("documents") or []) if isinstance(d, dict)]
 

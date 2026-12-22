@@ -127,8 +127,10 @@ def _no_owner_name_carries_over():
 
     Look up the core without importing it for suites that never load it."""
     redact = sys.modules.get("paperpull_core.redact")
-    before = redact.private_words() if redact is not None else []
+    before = list(redact._PRIVATE_WORDS) if redact is not None else []
+    owner = redact.owner_words() if redact is not None else []
     yield
     redact = sys.modules.get("paperpull_core.redact")
     if redact is not None:
         redact.set_private_words(before)
+        redact.set_owner_words(" ".join(owner))

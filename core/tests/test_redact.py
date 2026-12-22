@@ -142,6 +142,22 @@ def test_a_line_carrying_several_at_once():
         assert gone not in out, gone
 
 
+def test_only_the_configured_owner_is_split_at_punctuation(tmp_path):
+    from paperpull_core.storage import load_config
+
+    config = tmp_path / "config.json"
+    config.write_text('{"owner": "May-Day"}', encoding="utf-8")
+    load_config(config)
+    token = "cGFwZXJwdWxs="
+    address = "https://bank.example/consumer/users/accounts"
+    set_private_words([token, address])
+
+    assert token in private_words() and address in private_words()
+    assert redact(f"{token} {address}") == "[name] [name]"
+    assert redact("consumer users accounts") == "consumer users accounts"
+    assert redact("May Day") == "[name] [name]"
+
+
 # -- and no app may grow its own again -----------------------------------------
 
 def test_no_app_defines_its_own_redaction():
