@@ -410,15 +410,31 @@ def _shipped_app_files():
             and not (f.name.startswith("config.") and f.name != "config.example.json")]
 
 
-# The sign-in window can be opened from anywhere, including Finder.
-RELATIVE_DISPATCHER = re.compile(r"""(?<![\w./$-])(?:[\w.-]+/)*paperpull["']? [a-z0-9]+ [a-z-]+""")
+# Match the whole absolute path so a folder after a space cannot look relative.
+BANNER_DISPATCHER = re.compile(r"""(?<![\w./$-])(?:
+    "/[^"\n]*/paperpull" | '/[^'\n]*/paperpull' | /(?:\\.|[^\s"'\\])*/paperpull
+    | (?P<relative>(?:[\w.-]+/)*paperpull)["']?
+)\ [a-z0-9]+\ [a-z-]+""", re.VERBOSE)
+
+
+def _has_relative_dispatcher(line):
+    return any(match.group("relative") for match in BANNER_DISPATCHER.finditer(line))
 
 
 @pytest.mark.parametrize("path", ["../../paperpull", '"../../paperpull"', "../checkout/paperpull"])
 def test_the_banner_census_finds_a_parent_relative_dispatcher(path):
-    assert RELATIVE_DISPATCHER.search(f"echo 'Then run {path} santander pilot'")
-    assert not RELATIVE_DISPATCHER.search("echo 'Then run /opt/PaperPull/paperpull santander pilot'")
-    assert not RELATIVE_DISPATCHER.search("""echo 'Then run "/opt/PaperPull/paperpull" santander pilot'""")
+    assert _has_relative_dispatcher(f"echo 'Then run {path} santander pilot'")
+    assert not _has_relative_dispatcher("echo 'Then run /opt/PaperPull/paperpull santander pilot'")
+    assert not _has_relative_dispatcher("""echo 'Then run "/opt/PaperPull/paperpull" santander pilot'""")
+
+
+@pytest.mark.parametrize("banner", [
+    """echo 'Then run "/Applications/PaperPull Beta.app/Contents/Resources/paperpull" santander pilot'""",
+    '''echo "Then run '/Applications/PaperPull Beta.app/Contents/Resources/paperpull' santander pilot"''',
+    r"echo 'Then run /Applications/PaperPull\ Beta.app/Contents/Resources/paperpull santander pilot'",
+], ids=["double-quoted", "single-quoted", "escaped"])
+def test_the_banner_census_allows_an_absolute_dispatcher_with_spaces(banner):
+    assert not _has_relative_dispatcher(banner)
 
 
 def test_no_app_file_still_points_at_a_deleted_launcher():
@@ -438,7 +454,7 @@ def test_no_app_file_still_points_at_a_deleted_launcher():
             if gone.search(line):
                 stale.append("%s:%d" % (f.relative_to(REPO).as_posix(), i))
             if (f.suffix == ".command" and line.lstrip().startswith(("echo ", "printf "))
-                    and RELATIVE_DISPATCHER.search(line)):
+                    and _has_relative_dispatcher(line)):
                 mac.append("%s:%d" % (f.relative_to(REPO).as_posix(), i))
     assert not stale, "still names a deleted launcher: " + ", ".join(stale)
     assert not mac, "a Mac banner needs the PaperPull path: " + ", ".join(mac)
