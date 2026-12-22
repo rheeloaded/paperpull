@@ -12,8 +12,8 @@ recording one trip and checking a sample, with no programming required.
 4. [Add the provider](#add-the-provider)
 5. [Sign in](#sign-in)
 6. [Record one trip to a document](#record-one-trip-to-a-document)
-7. [Check the recording privately](#check-the-recording-privately)
-8. [Describe the steps](#describe-the-steps)
+7. [Check the recording](#check-the-recording)
+8. [Attach the recording to the issue](#attach-the-recording-to-the-issue)
 9. [What happens next](#what-happens-next)
 10. [If a run fails, send the file it wrote?](#if-a-run-fails-send-the-file-it-wrote)
 11. [What Record captures, exactly](#what-record-captures-exactly)
@@ -34,8 +34,8 @@ page, wrote down everything it could see, and somebody guessed from that.
 AT&T took **nine rounds** of guessing that way. Each round was a day of
 waiting on both sides.
 
-**Record steps** writes the path you take to a document. You can describe
-the path without publishing the file. A recording can't show what will
+**Record steps** writes the path you take to a document. The recording
+shows the maintainer which buttons you clicked. It can't show what will
 happen when a program tries the same path twice. Expect a few rounds
 of checking a small sample after someone builds the app.
 
@@ -116,12 +116,14 @@ and it ends when you press Enter.
 
 ---
 
-## Check the recording privately
+## Check the recording
 
-Keep `recording.json` on your own computer, even if the panel or an older
-guide suggests sending it. No need to interpret the file to help. To
-inspect it yourself, open it with a text editor such as Notepad or
-TextEdit. Tell us if you spot anything personal, without quoting it.
+Click **Show the file** or, on PaperPull Server, **Download the file to attach**.
+Open the recording in Notepad or TextEdit. Read it through and
+look for your name, account numbers, addresses or amounts. PaperPull hides
+what it can, but it can miss some. Remove or hide anything private and save
+your changes. If you're unsure about anything, ask on the issue without
+sharing the file or quoting the details.
 
 The app keeps a word off your page only when it is on PaperPull's fixed list
 of words, the ones every site uses for every customer, like Statements,
@@ -142,15 +144,16 @@ shaped even when it is also an ordinary word. Each step also carries a
 and `li`, attribute names like `aria-label`, and numbers, so there is
 no need to edit it.
 
-The final notice suggests things worth checking, but it can miss a name
-made of ordinary words. Don't post the file, copy it into chat or send a
-screen image. If more detail is needed, ask which observation would help.
+The final notice points out possible personal details. Check the whole
+file even if there's no warning. A name made of ordinary words can slip
+through. Never paste a recording, log or support file into an online chat
+unless you've checked what it contains.
 
-## Describe the steps
+## Attach the recording to the issue
 
-Reply on [the provider's issue](contribute/README.md#help-someone-add-it).
-Use your own words. Leave out the address, account, file names, dates,
-amounts and anything identifying you.
+Attach the recording you checked to [the provider's issue](contribute/README.md#help-someone-add-it)
+on GitHub. A short sentence about what you clicked helps too. Leave out
+the address, account, file names, dates, amounts and anything identifying you.
 
 > Older bills are behind a year menu. Download PDF opens a new tab.
 
@@ -175,7 +178,7 @@ Start with a description. A stopped run may write a report in
 separate from a recording. **Attach that file to the issue** only if
 a maintainer needs it, you've read it in full and you're sure every
 part is safe for anyone to see. If you don't understand it, keep it
-private. Never post a log or recording.
+private. Never post a log.
 
 **What is in it.** The same kind of thing a support report holds, which is
 counts, states, and words written by us rather than by the site.
@@ -264,7 +267,8 @@ and that there is no password box on the page. If any of those fail it refuses
 and says why. These checks can't prove you're signed in. A first shell
 knows very little about its site.
 
-**The recording stays on your machine.** Share only your description.
+**You decide when to share it.** PaperPull saves the recording for you
+to check. You attach it to the provider's issue yourself.
 
 ---
 

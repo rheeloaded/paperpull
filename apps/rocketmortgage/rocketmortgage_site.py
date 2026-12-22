@@ -52,8 +52,8 @@ URLS = {
     "login": BASE + "/",
 }
 
-RECORDING_ADVICE = ("Keep the recording private. Describe the steps on issue #387 "
-                    "on GitHub without personal details.")
+RECORDING_ADVICE = ("Then check the recording for private details and attach it "
+                    "to issue #387.")
 
 # Diagnose writes this down, so a survey file says it came from a shell.
 NOT_MAPPED = ("Rocket Mortgage is not built yet. This first build only opens "

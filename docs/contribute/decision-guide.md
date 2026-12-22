@@ -4,8 +4,9 @@ You can say **“I don't know” to every question**. There's no need to try
 something risky. Describe the controls, never the values. Once your
 provider appears in PaperPull, [Record steps](../testing-a-provider.md#sign-in)
 can help. Start after sign-in and stop after one ordinary trip to an
-already read document. Keep the recording local. Where you can't tell,
-leave the answer unknown.
+already read document. [Check the recording](../testing-a-provider.md#check-the-recording)
+and remove or hide anything private before attaching it to the provider's
+issue. Where you can't tell, leave the answer unknown.
 
 | Question | What to notice during that trip |
 | --- | --- |

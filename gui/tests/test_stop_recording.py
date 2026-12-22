@@ -61,10 +61,14 @@ const check = `
       renderRun();
       const html = $('r-body').innerHTML;
       assert.match(html, /Recording saved/);
-      assert.match(html, /Keep the recording private/);
-      assert.match(html, /Describe the steps on the provider.*issue/);
-      assert.doesNotMatch(html, /attach|never text from your account|github.com/i);
+      assert.equal(RUN.outcome.say, "It's in Testco's Diagnostics folder. Before you share it, open it and look for " +
+        "your name, account numbers, addresses or amounts. PaperPull hides what it can, but it can miss some. " +
+        "Then attach it to the provider's issue on GitHub.");
+      assert.match(html, /Remove or hide anything private/);
+      assert.doesNotMatch(html, /never text from your account/i);
       assert.match(html, SERVER ? /data-do="report-download"/ : /data-do="report-reveal"/);
+      assert.match(html, SERVER ? /Download the file to attach/ : /Show the file/);
+      assert.ok(html.includes('href="https://github.com/rheeloaded/paperpull/issues'));
       return;
     }
     recordingApp = RUN.app;
@@ -141,5 +145,5 @@ def test_a_stop_without_confirmation_can_be_pressed_again(reply):
 
 
 @pytest.mark.parametrize("reply", ["saved", "saved on server"])
-def test_a_saved_recording_stays_private(reply):
+def test_a_saved_recording_offers_the_file_and_issue_after_a_privacy_check(reply):
     check_recording(reply)

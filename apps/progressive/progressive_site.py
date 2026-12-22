@@ -56,8 +56,8 @@ URLS = {
     "login": BASE + "/",
 }
 
-RECORDING_ADVICE = ("Keep the recording private. Describe the steps on issue #369 "
-                    "on GitHub without personal details.")
+RECORDING_ADVICE = ("Then check the recording for private details and attach it "
+                    "to issue #369.")
 
 # Diagnose writes this down, so a survey file says it came from a shell.
 NOT_MAPPED = ("Progressive is not built yet. This first build only opens "

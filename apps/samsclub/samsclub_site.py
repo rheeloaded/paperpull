@@ -56,8 +56,8 @@ URLS = {
     "login": BASE + "/",
 }
 
-RECORDING_ADVICE = ("Keep the recording private. Describe the steps on issue #371 "
-                    "on GitHub without personal details.")
+RECORDING_ADVICE = ("Then check the recording for private details and attach it "
+                    "to issue #371.")
 
 # Diagnose writes this down, so a survey file says it came from a shell.
 NOT_MAPPED = ("Sam's Club is not built yet. This first build only opens "

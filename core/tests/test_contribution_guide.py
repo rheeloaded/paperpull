@@ -59,10 +59,40 @@ def test_the_checkout_panel_starts_with_separate_settings_and_apps():
         assert "run_gui." not in page
 
 
-def test_a_request_can_precede_testing_and_reports_ask_for_no_raw_files():
+def test_the_guide_says_to_check_the_recording_before_attaching_it():
+    for path in (REPO / "CONTRIBUTING.md", REPO / "docs/testing-a-provider.md",
+                 GUIDE / "README.md", GUIDE / "assistant.md", GUIDE / "alternatives.md"):
+        text = " ".join(read(path).lower().split())
+        check = text.index("name, account numbers, addresses or amounts")
+        attach = text.index("attach", check)
+        assert "remove or hide" in text[check:attach], path
+        assert "provider's issue" in text[attach:], path
+        assert "never paste a recording, log or support file into an online chat unless" in text, path
+        assert "checked what it contains" in text, path
+
+
+def test_recording_instructions_do_not_tell_people_to_withhold_the_file():
+    paths = [REPO / name for name in ("CONTRIBUTING.md", "README.md", "PROVIDERS.md", "CHANGELOG.md",
+                                      "docs/testing-a-provider.md", "docs/adding-a-provider.md",
+                                      "gui/static/app.js", "gui/static/index.html",
+                                      "core/paperpull_core/recorder.py", "tools/new_app.py")]
+    paths.extend(GUIDE.glob("*.md"))
+    paths.extend((REPO / ".github/ISSUE_TEMPLATE").glob("*.yml"))
+    paths.extend((REPO / "apps").glob("*/README.md"))
+    paths.extend((REPO / "apps").glob("*/*_site.py"))
+    for path in paths:
+        text = " ".join(read(path).lower().split())
+        assert not re.search(r"keep (?:the )?recordings? (?:private|local)", text), path
+
+
+def test_a_request_can_precede_testing_and_only_checked_recordings_go_on_issues():
     for name in ("ISSUE_TEMPLATE/provider-request.yml", "ISSUE_TEMPLATE/build-a-provider.yml",
                  "PULL_REQUEST_TEMPLATE.md"):
         text = " ".join(read(REPO / ".github" / name).lower().split())
         for phrase in ("sha", "results", "limitations", "live", "not run", "logs", "recordings"):
             assert phrase in text, (name, phrase)
-        assert "cdp port" not in text and "attach" not in text
+        assert "cdp port" not in text
+        if name.endswith(".yml"):
+            assert text.index("remove or hide") < text.index("attach")
+        else:
+            assert "attach" not in text

@@ -7,8 +7,8 @@ seven rounds of guessing. This records the answer instead.
 
 The tester signs in themselves, presses Record, clicks their way to a
 statement once, and presses Stop. What comes out is a list of steps and
-the requests each step caused. The tester keeps it private and describes
-the steps on the provider's issue.
+the requests each step caused. The tester checks the recording for private
+details before attaching it to the provider's issue.
 
     from paperpull_core.recorder import Recorder
 
@@ -1702,7 +1702,7 @@ class Recorder:
     # -- the file ----------------------------------------------------------
 
     def report(self) -> dict:
-        """The account holder's private record of the steps.
+        """The steps the account holder can check before sharing.
 
         Every field above is already built from the lists, and the whole of
         it goes through the same rule once more on the way out, so a field
@@ -1736,7 +1736,7 @@ class Recorder:
                 "names, addresses and keys alike. A step's structure is the "
                 "page's shape around the control, element kinds, attribute "
                 "names and counts, and never any text or attribute value. "
-                "Keep the recording private. It can still include a name."),
+                "Read this through before attaching it anywhere."),
         }, self.words, full_list=True)
 
     def summary(self) -> str:
@@ -1968,7 +1968,7 @@ RECORDING - what this does and does not capture
   It does not  read cookies, headers or anything that holds your session.
 
 Nothing is downloaded. Click your way to a statement the way you normally
-would, once, then stop. Keep the recording private. It can include a name.
+would, once, then stop. Check the file for private details before sharing it.
 """
 
 
@@ -2203,6 +2203,8 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
         if len(worry) > 20:
             say("  - and %d more of the same kind." % (len(worry) - 20))
         say("")
-    say("Keep the recording private. It can include a name.")
-    say("Describe the steps on the provider's issue on GitHub without personal details.")
+    say("Open the recording and look for your name, account numbers, addresses or amounts.")
+    say("PaperPull hides what it can, but it can miss some.")
+    say("Remove or hide anything private.")
+    say("Then attach it to the provider's issue on GitHub.")
     return str(out)

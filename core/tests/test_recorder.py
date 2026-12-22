@@ -1,7 +1,7 @@
 """The recorder, and the four promises it makes to a tester.
 
-A tester presses Record, clicks their way to a statement, and keeps
-the recording private. These are the things that must be true
+A tester presses Record, clicks their way to a statement, and checks
+the recording before attaching it. These are the things that must be true
 of that file, tested against a fake page so no browser is needed.
 
     1. it will not start before the person is signed in
@@ -783,7 +783,7 @@ def test_with_an_owner_set_it_does_not_say_that(tmp_path, monkeypatch):
     assert not any("cannot be removed" in s for s in said)
 
 
-def test_a_session_writes_the_file_and_says_to_keep_it_private(tmp_path, monkeypatch):
+def test_a_session_says_to_check_the_file_before_attaching_it(tmp_path, monkeypatch):
     from paperpull_core import recorder as mod
     stop = mod.Recorder.stop
 
@@ -797,11 +797,14 @@ def test_a_session_writes_the_file_and_says_to_keep_it_private(tmp_path, monkeyp
     assert Path(out) == tmp_path / "recording.json"
     report = json.loads(Path(out).read_text(encoding="utf-8"))
     assert report["kind"] == "paperpull-recording"
-    assert "Keep the recording private" in report["note"]
-    assert "Keep the recording private" in said[0]
-    assert "Keep the recording private" in " ".join(said[-2:])
-    assert "Describe the steps on the provider's issue" in " ".join(said[-2:])
-    assert not any("attach" in s or "sending it" in s for s in said)
+    assert "Read this through before attaching it anywhere." in report["note"]
+    assert "Check the file for private details" in said[0]
+    printed = " ".join(said)
+    check = printed.index("your name, account numbers, addresses or amounts")
+    warning = printed.index("PaperPull hides what it can, but it can miss some.")
+    attach = printed.index("Then attach it to the provider's issue on GitHub.")
+    assert check < warning < attach
+    assert "Remove or hide" in printed[warning:attach]
     assert not any("Nothing was recorded" in s for s in said)
 
 
@@ -812,7 +815,7 @@ def test_an_empty_session_says_so_and_is_not_called_saved(tmp_path, monkeypatch)
     said, out = _session(tmp_path, monkeypatch, owner="Alex Morgan")
     assert out is None
     assert any("Nothing was recorded" in s for s in said)
-    assert not any("Describe the steps" in s for s in said)
+    assert not any("attach" in s for s in said)
 
 
 def test_a_session_refuses_and_writes_nothing_on_a_sign_in_page(tmp_path, monkeypatch):
@@ -993,10 +996,9 @@ def test_the_tester_is_told_what_to_look_at_without_a_maintainer_tool(tmp_path):
                          say=said.append)
 
     printed = " ".join(said)
-    assert "Check the recording for" in printed
+    assert re.search(r"Check the recording for \d+ possible personal details?\.", printed)
     assert "June Field" in printed
-    assert "Keep the recording private" in printed
-    assert "Describe the steps on the provider's issue" in printed
+    assert printed.index("June Field") < printed.index("Then attach it to the provider's issue on GitHub.")
     assert json.loads(Path(out).read_text(encoding="utf-8"))["steps"]
 
 

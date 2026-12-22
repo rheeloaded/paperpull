@@ -59,8 +59,8 @@ URLS = {
     "login": BASE + "/waw/mbna/login",
 }
 
-RECORDING_ADVICE = ("Keep the recording private. Describe the steps on issue #205 "
-                    "on GitHub without personal details.")
+RECORDING_ADVICE = ("Then check the recording for private details and attach it "
+                    "to issue #205.")
 
 # Diagnose writes this down, so a survey file says it came from a shell.
 NOT_MAPPED = ("MBNA is not built yet. This first build only opens "

@@ -81,7 +81,9 @@ avoid running an installed version. The browser belongs to the person.
 
 After sign-in, [record a trip](testing-a-provider.md#record-one-trip-to-a-document)
 in the panel or use the same command with `record` in place of `login`.
-Keep the file private. Record steps observes actions and response shapes.
+[Check the recording](testing-a-provider.md#check-the-recording) and remove
+or hide anything private before attaching it to the provider's issue.
+Record steps observes actions and response shapes.
 Check list evidence, account boundaries, history and file identity yourself.
 If the provider's own page already receives the file, consider the same
 read-only route inside the page. Don't infer safety from one recording.

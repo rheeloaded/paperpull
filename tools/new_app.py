@@ -29,7 +29,7 @@ from tools import make_unix_launchers
 FILES = ("progressive_docs.py", "progressive_site.py", "storage.py", "config.example.json",
          "requirements.txt", "login.bat", "setup.bat", "tests/test_spec.py",
          "tests/test_a_shell_reads_nothing.py")
-REVIEWED = "50f02763343b2de216cac0fc3383995d44eebd690063dfcea78fbd6d53b1405b"
+REVIEWED = "25129d998a4907c102324707f4a9b969ffa4f6452b39c0f3265ca6afa8f55fff"
 
 QUESTIONS = {
     "pdf": "Is there a Download PDF button?",
@@ -187,9 +187,10 @@ account and document checks, safe delivery and retry before enabling.
 **Not built.** Only sign-in, Record steps and Diagnose are available.
 This shell presses nothing and cannot list or download documents.
 
-Follow [the recording guide](../../docs/testing-a-provider.md). Keep the
-file private. TODO Verify the site, kinds, accounts, history, safe actions,
-file identity and repeat behavior before enabling downloads.
+Follow [the recording guide](../../docs/testing-a-provider.md), then check
+the recording for private details and attach it to the provider's issue on GitHub.
+TODO Verify the site, kinds, accounts, history, safe actions, file identity
+and repeat behavior before enabling downloads.
 """
     files["tests/test_spec.py"] += '''
 def test_only_the_named_hosts_and_the_exact_survey_label():
@@ -209,7 +210,7 @@ def test_only_the_named_hosts_and_the_exact_survey_label():
         "'Insurance Documents', 'Logs', 'Manual Review'": "'Logs', 'Manual Review', 'Statements'",
         "Insurance Documents": "Statements", "Insurance Document": "Statement",
         "insurance_documents": "statements", "INSURANCE": "STATEMENT", "Policy 1111": "Account 1111",
-        "issue #369": "the provider's issue", "files or changes a claim, or changes": "or changes",
+        "issue #369": "the provider's issue on GitHub", "files or changes a claim, or changes": "or changes",
         "'Progressive'": f'"{args.name}"', "Progressive": args.name,
     }
     # Substitute once. A name or host that contains a token is still literal.

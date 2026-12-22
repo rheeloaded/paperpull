@@ -6,6 +6,13 @@ for sign-in. No path here needs a payment for API access. If an install
 or a permission is confusing, keep the folder and [ask for help](README.md#send-only-what-you-approve).
 You can [record and help test](README.md#help-someone-add-it) without any coding tools.
 
+After you record a trip to a document, open the recording and look for
+your name, account numbers, addresses or amounts. PaperPull hides what
+it can, but it can miss some. Remove or hide anything private. Then
+attach the recording to the provider's issue on GitHub. A sentence about
+what you clicked helps too. Never paste a recording, log or support file
+into an online chat unless you've checked what it contains.
+
 ## Claude Pro
 
 On Windows or Mac follow steps 1 through 5 in the guide. In place of step 6,

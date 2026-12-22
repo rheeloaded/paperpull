@@ -9,7 +9,8 @@ body:
         Search for your provider first. You can just ask or also help test it.
         If you plan to build it, choose **I'll build a provider**.
         [How to help](https://github.com/rheeloaded/paperpull/blob/main/docs/contribute/README.md).
-        This is public. No logs, recordings, account details, private addresses, screenshots or documents.
+        This is public. No logs, account details, private addresses, screenshots or documents.
+        Check recordings for private details. Remove or hide them before attaching a recording to this issue.
   - type: input
     id: provider
     attributes:

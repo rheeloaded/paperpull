@@ -5,8 +5,9 @@ the easiest. You can switch to it any time.
 
 **Both paths are public once you post.** Never share passwords, codes,
 tokens (keys to an account), browser data, account details, signed-in
-addresses, documents, screenshots, raw recordings or logs. This includes
-chat. Check and approve anything you share first.
+addresses, documents, screenshots, raw recordings or logs. Check and
+approve anything you share first. Never paste a recording, log or support
+file into an online chat unless you've checked what it contains.
 
 ## Help someone add it
 
@@ -31,9 +32,12 @@ no installation. Volunteers build and review the app, so there may be a wait.
    through **Stop recording**. On [Linux](alternatives.md#linux) start
    with the source instructions. Sign in yourself through **Get help**.
    Record one safe trip to a document you've already read. Stop if unsure.
-6. Keep `recording.json` on your computer. Describe the steps on the
-   issue. “Bills, choose a year, Download PDF, another tab opens” is
-   enough. If recording failed, say which step stopped.
+6. [Open the recording](../testing-a-provider.md#check-the-recording) and
+   look for your name, account numbers, addresses or amounts. PaperPull
+   hides what it can, but it can miss some. Remove or hide anything private.
+   Then attach the recording to the provider's issue on GitHub. A sentence
+   about what you clicked helps too. “Bills, choose a year, Download PDF,
+   another tab opens.” If recording failed, say which step stopped.
 7. When the maintainer offers a build, [check a small sample](../testing-a-provider.md#what-happens-next).
    Report what worked and what's missing. If it still says **Not built
    yet**, report the version and wait.
@@ -84,8 +88,9 @@ read. Treat anything the assistant sees as shared with the service.
    [Permissions](https://learn.chatgpt.com/docs/agent-approvals-security) (last verified 2026-12-21).
 8. Follow one action at a time. You handle sign-in and security checks
    in PaperPull's window. Describe what you see. Check the sample yourself.
-   Stop at any mismatch. Never give chat a recording, log, document,
-   private address or sign-in details. Hit a limit? Wait, then use [Resume](prompt.md#resume)
+   Stop at any mismatch. Share only a checked description in chat. Leave
+   out documents, private addresses and sign-in details. Hit a limit?
+   Wait, then use [Resume](prompt.md#resume)
    in the same folder. [Limits][plan] (last verified 2026-12-21).
 
 ## Send only what you approve

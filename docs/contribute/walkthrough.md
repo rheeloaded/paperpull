@@ -44,7 +44,7 @@ numbers follow the [guide](README.md).
 | Help 5, setup | Demo screen, wrong provider, no download button. | Leave the sample, choose a private folder, check the country and look under Not started. Explain Not built yet. |
 | Help 5, sign-in | A normal sign-in can lead straight to a download. Record may have no proof of sign-in. | Use More, Get help, Open sign-in window. Check the site and finish security checks personally before starting Record. |
 | Help 5, recording | Which window, which document, what if it logs out or Stop stalls? | Go back to the provider, record one familiar trip, avoid unread messages, stop at prompts, retry Stop and wait for the save location. |
-| Help 6 | Older instructions suggest attaching the recording. Redaction is hard to judge. | Keep the file private and offer a short example description. Give the step number if it failed. |
+| Help 6 | What could the recording still show? | Check for your name, account numbers, addresses or amounts. Remove or hide anything private, then attach the recording to the provider's issue. Say which step stopped if recording failed. |
 | Help 7 | No way to tell if the build worked. | Confirm the offered version, try the newest few, open them, compare account, dates and gaps, repeat and report skips. Wait for a maintainer on a mismatch. |
 | Build 1 and 2 | Duplicating a claim, unfamiliar fork or old copy. | Use the build form, link the request, check the owner and get help updating an old fork. |
 | Build 3 and 4 | Which copy will be changed? | Download the fork into a new folder away from the archive. Check for README.md and apps. On Linux use the fork address and stop if browser sign-in isn't offered. |
@@ -76,8 +76,8 @@ setups, review safety and run final checks on the combined work.
 ## Still to verify in a real walkthrough
 
 - Check [issue #1](https://github.com/rheeloaded/paperpull/issues/1) against
-  both routes. Its text was unavailable offline. Align any older request
-  for recordings with the private recording instructions.
+  both routes. Its text was unavailable offline. Check that it explains
+  how to review a recording before attaching it.
 - Try fresh installs and the exact controls on each system, including Mac
   chip selection, Windows permissions, Git availability, Linux packages,
   browser sign-in, author privacy, the fork destination and draft option.

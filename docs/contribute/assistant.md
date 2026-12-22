@@ -118,8 +118,15 @@ close the terminal when finished.
 Anything a local assistant reads goes to its model provider. Never open
 `recording.json`, the `Diagnostics` folder, failure files, the account
 config or the browser profile. Never run [read_recording.py](../../tools/read_recording.py).
-Only the person may open those files or run that script. Ask them to
-share only a description they have checked for private details.
+Only the person may open those files or run that script. After they record
+one trip, ask them to check the file for their name, account numbers,
+addresses or amounts. PaperPull hides what it can, but it can miss some.
+Have them remove or hide anything private, then attach the recording to
+the provider's issue on GitHub. A sentence about what they clicked helps too.
+
+Ask only for a checked description in chat. Never paste a recording, log
+or support file into an online chat unless the person has checked what it
+contains.
 
 Never ask to control the signed-in window. The person signs in locally.
 No remote browser, credential handling, key or token in chat, reading
@@ -130,9 +137,9 @@ will expose and get approval before any private data could reach a
 service. If uncertain, keep the step between the person and PaperPull.
 
 No raw recordings, logs, support files, network captures, PDFs or
-screenshots in chat, issues, commits or review. Redaction alone cannot
-guarantee safe output. Keep real document values, names, file names,
-dates, addresses and amounts out of logs, failure files and exceptions.
+screenshots in chat, issues, commits or review. Keep real document values,
+names, file names, dates, addresses and amounts out of logs, failure files
+and exceptions.
 Use fixed reasons, counts and exception types. Keep fixtures synthetic.
 
 ## Implement and test in small steps

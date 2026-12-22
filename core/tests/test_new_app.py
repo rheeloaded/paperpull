@@ -57,7 +57,9 @@ def test_the_app_is_found_and_offers_only_a_first_shell(checkout):
         row, = [line for line in read(checkout / name).splitlines() if f"[`{SLUG}`]" in line]
         assert "Cedar Harbor | Canada |" in row and "untested" in row.lower()
     assert "NOT_MAPPED" in read(app / f"{SLUG}_site.py")
-    assert "Not built" in read(app / "README.md")
+    guide = read(app / "README.md")
+    assert "Not built" in guide
+    assert "check the recording for private details and attach it to the provider's issue" in " ".join(guide.split())
     for name in ("setup", "login"):
         assert b"\r\n" in (app / f"{name}.bat").read_bytes()
         assert os.access(app / f"{name}.command", os.X_OK)
@@ -106,6 +108,8 @@ for action in (site.collect_documents, site.download_document):
         action(object())
     except site.NotBuilt as error:
         assert "not built yet" in str(error)
+        for message in (str(error), site.NOT_MAPPED):
+            assert "check the recording for private details and attach it to the provider's issue" in message
     else:
         raise AssertionError("a shell must refuse")
 '''], cwd=app, check=True, env=dict(os.environ, PYTHONPATH=str(REPO / "core")))

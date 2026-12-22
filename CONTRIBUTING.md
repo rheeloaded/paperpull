@@ -24,8 +24,14 @@ the manual development workflow and [the rules](#the-rules) for everyone.
 
 **You have an account with a provider nobody has tested.** Follow
 [Testing a provider](docs/testing-a-provider.md) to install PaperPull,
-sign in through Get help, record a trip to a document and describe the
-steps. Keep the recording private.
+sign in through Get help and record a trip to a document. Open the recording
+and look for your name, account numbers, addresses or amounts. PaperPull
+hides what it can, but it can miss some. Remove or hide anything private.
+Then attach it to the provider's issue on GitHub. A short sentence about
+what you clicked helps too.
+
+Never paste a recording, log or support file into an online chat unless
+you've checked what it contains.
 
 **A provider stopped working.** Go to
 [New issue](https://github.com/rheeloaded/paperpull/issues/new/choose) and
@@ -403,8 +409,9 @@ deliberately left out of it is
 [docs/failure-diagnostics.md](docs/failure-diagnostics.md).
 
 If you cannot fix it but can see what changed, that alone is worth an issue.
-Describe the step that stopped in your own words. Keep the recording,
-logs and raw output private.
+Describe the step that stopped in your own words. If you made a recording,
+check it for private details and remove or hide them before attaching it
+to the provider's issue. Keep logs and raw output private.
 
 ---
 
