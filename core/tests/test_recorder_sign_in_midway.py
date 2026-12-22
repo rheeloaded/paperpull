@@ -327,6 +327,46 @@ def test_a_page_about_one_time_payments_is_no_sign_in(context, bodies_read):
     assert "post_keys" in report["requests"][0] and not report["dropped"].get("sign_in_seen")
 
 
+@pytest.mark.parametrize("markup", [
+    '<label>Enter your Pin code <input></label>',
+    '<label>Pin <input name=pin></label>',
+    '<label>OTP <input name=otp></label>',
+    '<label>Secret <input name=secret></label>',
+    '<p>Select the accounts you want to pin</p>',
+    '<p>Choose Change PIN to update your card PIN</p>',
+    '<aside><div><p>Enter your PIN</p></div></aside>',
+    '<input type=hidden name=otp_enabled>',
+    '<input type=hidden name=pin_required>',
+    '<label>Answer to question 3 <input></label>',
+    '<p>What is your first name?</p>'
+    '<label>Your answer to question 3 <input></label>',
+])
+def test_an_ordinary_page_keeps_its_click_and_request(context, bodies_read, markup):
+    page, rec = _start(context)
+    page.evaluate("markup => document.body.insertAdjacentHTML('beforeend', markup)", markup)
+    _press(page, page, "#list")
+    report = rec.stop()
+    assert "sign_in_seen" not in report["dropped"]
+    (step,) = report["steps"]
+    assert step["action"] == "click" and step["label"] == "Show"
+    assert "post_keys" in report["requests"][0] and len(bodies_read) == 1
+
+
+@pytest.mark.parametrize("label", ["Security", "Security type", "Character set"])
+def test_an_ordinary_select_keeps_its_option_and_request(context, bodies_read, label):
+    page, rec = _start(context)
+    page.evaluate("""label => document.body.insertAdjacentHTML('beforeend', '<label>' + label +
+      ' <select id=choice><option>All</option><option>Other</option></select></label>')""", label)
+    page.select_option("#choice", index=1)
+    _press(page, page, "#list")
+    report = rec.stop()
+    assert "sign_in_seen" not in report["dropped"]
+    selected, clicked = report["steps"]
+    assert selected["action"] == "select" and selected["option"] == "Other"
+    assert clicked["action"] == "click" and clicked["label"] == "Show"
+    assert "post_keys" in report["requests"][0] and len(bodies_read) == 1
+
+
 @pytest.mark.parametrize("field", [
     "<label>Booking confirmation code <input></label>",
     "<div>Trip lookup, enter the confirmation code from your flight <input></div>",
@@ -774,6 +814,8 @@ def test_a_sign_in_keypad_click_keeps_no_name(context, navigate):
     'Select your passcode',
     '<p>Enter your <strong>PIN</strong></p>',
     '<h2>Choose characters from your memorable word</h2>',
+    '<h2>Tap the letters of your memorable word</h2>',
+    '<h2>Please provide letters 2 and 5</h2>',
 ])
 def test_a_keypad_needs_no_visible_input_to_hide_its_keys(context, markup):
     page, rec = _start(context)
@@ -793,7 +835,7 @@ def test_a_keypad_needs_no_visible_input_to_hide_its_keys(context, markup):
 
 
 @pytest.mark.parametrize("label", ["Character 2", "Memorable word", "Secret character",
-                                   "PIN", "Passcode", "Security question"])
+                                   "PIN", "Passcode", "Security question", "2nd letter", "Letter 2"])
 def test_a_secret_select_never_reads_its_option(context, label):
     page, rec = _start(context)
     page.evaluate("""label => {
@@ -810,6 +852,19 @@ def test_a_secret_select_never_reads_its_option(context, label):
     assert step["action"] == "select" and step["option"] == "" and step["label"] == ""
     assert step["locator"] == {"how": "unresolved"}
     assert page.evaluate("window.reads") == 0
+
+
+def test_a_memorable_word_prompt_protects_a_select_with_a_neutral_label(context, bodies_read):
+    page, rec = _start(context)
+    page.evaluate("""() => document.body.insertAdjacentHTML('beforeend',
+      '<p>Please select the 2nd, 5th and 8th letters of your memorable word</p>' +
+      '<label>Choose <select id=choice><option>x</option><option>q</option></select></label>')""")
+    page.select_option("#choice", index=1)
+    _press(page, page, "#list")
+    report = rec.stop()
+    _unread(report)
+    assert bodies_read == []
+    assert report["steps"][0]["action"] == "select" and report["steps"][0]["option"] == ""
 
 
 @pytest.mark.parametrize("navigate", [False, True], ids=["same-page", "new-page"])
@@ -842,7 +897,7 @@ def test_a_select_and_check_after_a_sign_in_are_unnamed(context, navigate):
 
 
 @pytest.mark.parametrize("label", ["Answer to your security question", "Security question",
-                                   "Question for your security", "Answer to the question",
+                                   "Question for your security", "Answer to the secret question",
                                    "Your memorable response", "PW", "PWD", "Passphrase", "Credential"])
 def test_the_fields_own_words_protect_a_post_to_a_neutral_address(context, bodies_read, label):
     page, rec = _start(context)
@@ -856,6 +911,28 @@ def test_the_fields_own_words_protect_a_post_to_a_neutral_address(context, bodie
         body: JSON.stringify({user: 'u', a1: field.value})
       });
     }""", [label, CANARY])
+    _press(page, page)
+    report = rec.stop()
+    _unread(report)
+    assert report["dropped"]["sign_in_seen"] == 1 and bodies_read == []
+
+
+@pytest.mark.parametrize("question", ["What was the name of your first pet?",
+                                      "What is your mother's maiden name?",
+                                      "In what city were you born?"])
+def test_an_answer_field_beside_a_security_question_protects_the_request(
+        context, bodies_read, question):
+    page, rec = _start(context)
+    page.evaluate("""([question, word]) => {
+      document.body.innerHTML = '<p>' + question + '</p><label>Your answer <input id=answer></label>' +
+                                '<button id=go>Go</button>';
+      const field = document.getElementById('answer');
+      field.value = word;
+      document.getElementById('go').onclick = () => fetch('/api/data', {
+        method: 'POST', headers: {'content-type': 'application/json'},
+        body: JSON.stringify({answer: field.value})
+      });
+    }""", [question, CANARY])
     _press(page, page)
     report = rec.stop()
     _unread(report)

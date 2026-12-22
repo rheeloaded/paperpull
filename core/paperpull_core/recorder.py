@@ -150,9 +150,11 @@ def _secret_pattern(words):
     return r"(^|[^a-z])(?:" + words + r")(?![a-z])"
 
 
-_SECRET_FIELD = _secret_pattern(_SECRET_WORDS + "|" + _AMBIGUOUS_SECRET_WORDS + r"|answers?[\s_-]+to")
 _SECRET_KEY = re.compile(_secret_pattern(_SECRET_WORDS + "|" + _AMBIGUOUS_SECRET_WORDS + r"|answers?"), re.I)
 _SIGN_IN_KEY = re.compile(_secret_pattern(_SECRET_WORDS + r"|account[\s_-]*pin|client[\s_-]*secrets?"), re.I)
+_SECRET_FIELD = _secret_pattern(_SECRET_WORDS + r"|account[\s_-]*(?:pin|secrets?)|client[\s_-]*secrets?")
+_HIDDEN_SECRET = (r"^(?:(?:log|sign)[\s_-]*in[\s_-]*)?(?:" + _SECRET_WORDS +
+                  r"|pin|otp(?:[\s_-]*code)?|secret|account[\s_-]*(?:pin|secret)|client[\s_-]*secret)$")
 # In a request, a bare PIN or answer needs a field identifying the signer.
 _CREDENTIAL_KEY = re.compile(r"(?:user|login)(?:[\s_-]*(?:name|id))?|email(?:[\s_-]*address)?", re.I)
 _SIGN_IN_OPERATION = re.compile(r"(?<![a-z])(?:(?:log|sign)[ _-]*in|authenticate)(?![a-z])", re.I)
@@ -286,8 +288,9 @@ _CAPTURE_JS = r"""
   const FIELDS = "input, textarea, select, " + EDITABLE;
   const LABEL_SKIP = FIELDS + ", button, option, output, meter, progress, object";
   const SECRET = new RegExp(__SECRET_FIELD__, "i");
-  const namedSecret = (el) => ["name", "id"].some(attr =>
-    SECRET.test(nameWords(el.getAttribute(attr) || "")));
+  const HIDDEN_SECRET = new RegExp(__HIDDEN_SECRET__, "i");
+  const namedSecret = (el, rule) => ["name", "id"].some(attr =>
+    rule.test(nameWords(el.getAttribute(attr) || "").trim()));
 
   const secretInput = (el) => {
     if (!el || el.localName !== "input") return false;
@@ -295,7 +298,7 @@ _CAPTURE_JS = r"""
     const completion = el.getAttribute("autocomplete") || "";
     if (/(^|\s)(current-password|new-password|one-time-code)(\s|$)/i.test(completion))
       return true;
-    return namedSecret(el);
+    return namedSecret(el, el.type === "hidden" ? HIDDEN_SECRET : SECRET);
   };
 
   const roleOf = (el) => {
@@ -660,10 +663,10 @@ _CAPTURE_JS = r"""
     "(^|[^a-z])(tan|code)[^a-z].{0,30}(geschickt|gesendet)|" +
     "enter.{1,20}[^a-z]pin([^a-z]|$)|enter (the|your|this)( [a-z0-9-]+)? code|" +
     "code (that )?(we|was|has been).{0,20}sent|sent.{1,30}[^a-z]code([^a-z]|$)|digit code");
-  // A trip's or an order's own code, and the one on the back of a card.
+  // Codes for trips, orders, addresses and the back of a card.
   const OTHER = new RegExp("booking|reservation|[^a-z]trip|flight|order(?! to)|buchung|" +
     "bestell|cvv|cvc|credit.?card|debit.?card|card.?number|promo|coupon|voucher|gift|" +
-    "discount|referral|redeem|gutschein|rabatt|zip|postal|postleit|country|area.?code|" +
+    "discount|referral|redeem|gutschein|rabatt|zip|postal|postleit|pin[ _-]*codes?|country|area.?code|" +
     "swift|(^|[^a-z])bic|sort.?code|bank.?code|branch|invite|product|item|model|tax");
   // One that is nothing else, whatever it is said to be for.
   const SURE = new RegExp("(one.?time|einmal)((?!promo|coupon|voucher|gift|discount).){0,40}?" +
@@ -690,11 +693,29 @@ _CAPTURE_JS = r"""
     }
     return nameWords(said.join(" ")).replace(/\s+/g, " ");
   };
-  const SELECT_SECRET = /(^|[^a-z])(characters?|security)(?![a-z])/i;
+  const PIN = /(^|[^a-z])pin(?![a-z]|[\s_-]*codes?\b)/i;
+  const OTP = /(^|[^a-z])otp(?![a-z])/i;
+  const ambiguous = (text) =>
+    PIN.test(text) || OTP.test(text) || /(^|[^a-z])secrets?(?![a-z])/i.test(text);
+  const SIGN_IN = /(^|[^a-z])(?:(?:log|sign)[\s_-]*in|authentication|verify your identity)(?![a-z])/i;
+  const ASK = /\b(enter|select|choose|type|pick|key in|tap|provide)\b/i;
+  const ASK_SECRET = new RegExp(ASK.source + " (?:the |your )?" +
+    "(?:pin(?![ _-]*codes?\\b)|pass[ _-]*code|memorable[ _-]+word)\\b", "i");
+  const ANSWER = /(^|[^a-z])answers?(?![a-z])/i;
+  const ANSWER_CONTEXT = /(^|[^a-z])(?:security|secret|memorable)(?![a-z])/i;
+  const secretField = (own) => SECRET.test(own) || ASK_SECRET.test(own) ||
+    (SIGN_IN.test(own) && ambiguous(own)) || (PIN.test(own) && OTP.test(own)) ||
+    (/\bquestions?\b/i.test(own) && /\bsecurity\b/i.test(own)) ||
+    (ANSWER.test(own) && ANSWER_CONTEXT.test(own));
+  const LETTER = "(?:characters?|letters?)";
+  const SELECT_SECRET = new RegExp("(^|[^a-z0-9])(?:" + LETTER + "[ _-]*\\d+|" +
+    "\\d+(?:st|nd|rd|th)?[ _-]+" + LETTER + "|secret[ _-]+" + LETTER + ")(?![a-z0-9])", "i");
   const secretSelect = (el) => {
     const own = fieldWords(el);
-    return SECRET.test(own) || SELECT_SECRET.test(own);
+    return secretField(own) || SELECT_SECRET.test(own) || /^pin$/i.test(nameOf(el));
   };
+  // A short personal-history question beside an answer field.
+  const QUESTION = /^(?:what (?:was|is) (?:the name of )?your (?:first (?:pet|school|car|job)|mother['’]s maiden name)|in what city were you born)\b[^?]*\?$/i;
   const asks = (el) => {
     const type = (el.getAttribute("type") || "text").toLowerCase();
     if (type === "password") return true;
@@ -711,8 +732,7 @@ _CAPTURE_JS = r"""
       if (boxes.length >= 4) return boxes.length <= 8;
     }
     const own = fieldWords(el);
-    if (SECRET.test(own) || says(CODE, own)) return true;
-    if (/\bsecurity\b/i.test(own) && /\b(questions?|answers?)\b/i.test(own)) return true;
+    if (secretField(own) || says(CODE, own)) return true;
     // One called a code in any words, unless it is a code of another kind.
     if (/(^|[^a-z])codes?([^a-z]|$)/i.test(own) &&
         !OTHER.test((own + " " + textOutside(el.parentElement, FIELDS, 400).slice(0, 400)).toLowerCase()))
@@ -723,13 +743,16 @@ _CAPTURE_JS = r"""
     // other field is among them but the boxes of one code.
     let at = el.parentElement;
     const before = (n) => words(n.previousElementSibling, 400);
-    if (says(NEAR, before(el))) return true;
+    const isAmbiguous = ambiguous(own), isAnswer = ANSWER.test(own);
+    const nearby = (text) => says(NEAR, text) || (isAmbiguous && SIGN_IN.test(text)) ||
+      (isAnswer && (SECRET.test(text) || QUESTION.test(text.trim())));
+    if (nearby(before(el))) return true;
     for (let i = 0; at && i < 3; i++, at = at.parentElement) {
-      if (says(NEAR, before(at))) return true;
+      if (nearby(before(at))) return true;
       const boxes = at.getElementsByTagName("input");
       if (boxes.length > 1 && (boxes.length > 8 ||
           Array.from(boxes).some(b => b.maxLength !== 1))) break;
-      if (says(NEAR, words(at, 400))) return true;
+      if (nearby(words(at, 400))) return true;
     }
     // Or what the page itself is headed.
     return ["h1", "h2"].some(tag => Array.from(document.getElementsByTagName(tag)).some(
@@ -742,13 +765,25 @@ _CAPTURE_JS = r"""
   // A keypad may have only an instruction and buttons. Read the prompt
   // outside controls, including when part of it is in an inline element.
   const PROMPT_SKIP = LABEL_SKIP + ', a, [role~="button" i], script, style';
-  const ASK = /\b(enter|select|choose|type|pick|key in)\b/i;
-  const KEYPAD = new RegExp(ASK.source +
-    "(?:\\s+[a-z0-9'-]+){0,8}\\s+(pass[ _-]*code|pin|memorable[ _-]+word)\\b", "i");
+  const WORD_LETTERS = new RegExp(ASK.source +
+    " (?:the )?(?:\\d+(?:st|nd|rd|th)?(?:, | and | ))*" + LETTER + " " +
+    "(?:of|from|in) your memorable[ _-]+word\\b", "i");
+  const NUMBERED_LETTERS = /\b(?:provide|tap) (?:the )?letters? \d+\b/i;
+  const KEYS = 'button, [role~="button" i], input[type="button" i]';
   const keypadPrompt = (el) => {
     if (!el.firstChild || el.closest(PROMPT_SKIP)) return false;
     const asks = Array.from(el.childNodes).some(node => node.nodeType === 3 && ASK.test(node.data));
-    return asks && shown(el) && KEYPAD.test(textOutside(el, PROMPT_SKIP, 200, true));
+    if (!asks || !shown(el)) return false;
+    const text = textOutside(el, PROMPT_SKIP, 200, true).replace(/\s+/g, " ");
+    const letters = WORD_LETTERS.test(text) || NUMBERED_LETTERS.test(text);
+    if (!letters && !ASK_SECRET.test(text)) return false;
+    const controls = letters ? KEYS + ", select" : KEYS;
+    let group = el;
+    for (let i = 0; group && i < 3; i++, group = group.parentElement) {
+      const key = group.querySelector(controls);
+      if (key && shown(key)) return true;
+    }
+    return false;
   };
   // Whether this is a frame the page keeps and does not show. One on another
   // host cannot see its own style, so there only its size tells.
@@ -774,7 +809,7 @@ _CAPTURE_JS = r"""
     while (walk.nextNode()) {
       const el = walk.currentNode;
       if (el.localName === "input" &&
-          (el.type === "hidden" ? namedSecret(el) : asks(el) && shown(el))) return true;
+          (el.type === "hidden" ? namedSecret(el, HIDDEN_SECRET) : asks(el) && shown(el))) return true;
       if (el.localName === "select" && shown(el) && secretSelect(el)) return true;
       if (keypadPrompt(el)) return true;
       if (el.shadowRoot) {
@@ -845,6 +880,7 @@ def _fill_capture_js(js: str) -> str:
     import json as _json
     for key, value in (
             ("__SECRET_FIELD__", _json.dumps(_SECRET_FIELD)),
+            ("__HIDDEN_SECRET__", _json.dumps(_HIDDEN_SECRET)),
             ("__SHAPE_TAGS__", _json.dumps(sorted(STRUCTURE_TAGS))),
             ("__SHAPE_ROLES__", _json.dumps(sorted(STRUCTURE_ROLES))),
             ("__SHAPE_ATTRS__", _json.dumps(sorted(STRUCTURE_ATTRS))),
