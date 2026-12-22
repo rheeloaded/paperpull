@@ -2028,7 +2028,7 @@ def test_a_panel_in_the_status_cell_leaves_an_inline_unread_mark_whole(open_page
     status = (' <span>Un</span><span>gelesen</span>'
               '<div role="dialog" hidden>Info</div>')
     page = open_page(Served(page_html(row("one", status=status), row("two"))))
-    assert [d["id"] for d in site.collect_documents(page)] == [IDS["two"]]
+    assert [d["document_id"] for d in site.collect_documents(page)] == [IDS["two"]]
     assert site.left_aside() == {"unread": 1}
     assert _download(page, tmp_path) == site.LEFT_UNREAD
     assert asked == []
