@@ -495,10 +495,13 @@ _DIALOG_JS = "(sel) => {" + _DIALOG_SHAPE_JS + r"""
     const box = d.getBoundingClientRect();
     return overWindow(box) || coversList(d, box);
   })) return true;
-  // An approval in the photoTAN app can ask for no input and sit beside
-  // the list. Match the prompt in the browser and return only yes or no.
+  // A photoTAN approval or scan can ask for no input and sit beside the
+  // list. Match the prompt in the browser and return only yes or no.
   return panels.some(d => {
     const text = (d.innerText || '').replace(/\s+/g, ' ');
+    if (/\bphoto[\s-]*tan\b/i.test(text)
+        && /\b(?:scannen\s+sie|scan\s+(?:the|this))\b/i.test(text))
+      return true;
     return /\bphoto[\s-]*tan[\s-]*app\b/i.test(text)
       && /\b(?:freigeb|freigabe|best(?:ä|ae)tig|approv|confirm)|\bgeben\s+sie\b.*\bfrei\b/i.test(text);
   });
@@ -698,11 +701,22 @@ _ROWS_JS = (r"""(sel) => {
       && !(panel && panel.contains(el)) && !menus.some(b => b.contains(el))
       && !el.closest('[role="menu"], [role="listbox"], ' + dialogPart)))
       .map(el => el.getAttribute('class') || '').join(' ');
+    const shownParts = own('*').filter(el => shown(el)
+        && !(panel && panel.contains(el)) && !menus.some(b => b.contains(el))
+        && !el.closest('[role="menu"], [role="listbox"], ' + dialogPart));
+    // Adjacent badges can read as one word. Check the elements separately,
+    // leaving out action labels and words already in the title's label.
+    const titleMarks = (said.match(UNREAD_WORDS) || []).map(w => w.toLowerCase());
+    const badge = shownParts.some(el => {
+      const action = el.closest(control);
+      if (action && (action !== link || el === link)) return false;
+      const text = cellText(el).trim();
+      return /^(neu|new|ungelesen|unread|unseen)$/i.test(text)
+        && (!action || !titleMarks.includes(text.toLowerCase()));
+    });
     // Words the page's style writes before or after what the row shows,
     // a status drawn from a data attribute among them (review of 2833a881).
-    const drawn = [row].concat(own('*').filter(el => shown(el)
-        && !(panel && panel.contains(el)) && !menus.some(b => b.contains(el))
-        && !el.closest('[role="menu"], [role="listbox"], ' + dialogPart)))
+    const drawn = [row].concat(shownParts)
       .flatMap(el => ['::before', '::after'].map(at => {
         const c = getComputedStyle(el, at).content || '';
         return c === 'none' || c === 'normal' ? '' : c.replace(/attr\(\s*([\w-]+)\s*\)/g,
@@ -715,7 +729,7 @@ _ROWS_JS = (r"""(sel) => {
             dates, menus: menus.length,
             // A word for unread in a label, or written in a cell beside
             // the title, a status cell's "Ungelesen" among them.
-            marked: /ungelesen|unread|unseen|\b(neu|new)\b|nicht\s+gelesen|\bnot\s+(yet\s+)?read\b/i.test(words + ' ' + text + ' ' + beside + ' ' + inside + ' ' + drawn) || inTitle ||
+            marked: badge || /ungelesen|unread|unseen|\b(neu|new)\b|nicht\s+gelesen|\bnot\s+(yet\s+)?read\b/i.test(words + ' ' + text + ' ' + beside + ' ' + inside + ' ' + drawn) || inTitle ||
               /ungelesen|unread|unseen|(^|[\s_-])(new|neu)([\s_-]|$)/i.test(classes),
             titleHref, addresses, turnedOff, panel: !!panel, labels,
             // The heaviest the title is drawn, its words in a strong or a
@@ -753,23 +767,35 @@ _ROWS_JS = (r"""(sel) => {
   // alone.
   const credential = /one-time-code|password|username|cc-|email|tel/i;
   const searchLike = /such|search|filter|query|^q$/i;
-  // The list's form can own controls elsewhere on the page.
-  const form = tables.length ? tables[0].closest('form') : null;
+  const table = tables[0];
+  const form = table ? table.closest('form') : null;
   const field = 'input, select, textarea';
   const fields = new Set(region ? region.querySelectorAll(field) : []);
+  const pressed = '[aria-pressed="true"]';
+  const chosen = pressed + ', [aria-selected="true"], ' +
+    '[aria-current]:not([aria-current="false"]):not([aria-current=""])';
+  const controls = new Set(region ? region.querySelectorAll(chosen) : []);
+  // A sidebar control can be attached to the list by form or by the ID
+  // of the part of the page it controls.
   if (form)
-    for (const el of form.elements)
+    for (const el of form.elements) {
       if (el.matches(field)) fields.add(el);
+      if (el.matches(pressed)) controls.add(el);
+    }
+  if (table)
+    for (const el of document.querySelectorAll(pressed + '[aria-controls]')) {
+      const targets = el.getAttribute('aria-controls').split(/\s+/);
+      if (targets.some(id => document.getElementById(id)?.contains(table)))
+        controls.add(el);
+    }
   const allChoice = t => /^(alle|alle dokumente|all|all documents)$/i.test(
     (t || '').replace(/\s+/g, ' ').trim());
   // A button, tab or link around the list that says it is pressed, chosen
   // or current is a filter unless it says all (review of 2833a881).
   // In a panel, the control's words are never read.
-  const chosenControl = region ? Array.from(region.querySelectorAll(
-    '[aria-pressed="true"], [aria-selected="true"], ' +
-    '[aria-current]:not([aria-current="false"]):not([aria-current=""])')).some(el =>
+  const chosenControl = Array.from(controls).some(el =>
       !el.closest(sel) && (el.closest(dialogPart) ? shown(el)
-        : !allChoice(el.getAttribute('aria-label') || el.textContent || ''))) : false;
+        : !allChoice(el.getAttribute('aria-label') || el.textContent || '')));
   const filtered = chosenControl || Array.from(fields).some(el => {
     if (el.closest(sel) || credential.test(el.getAttribute('autocomplete') || '')) return false;
     const inPanel = !!el.closest(dialogPart);

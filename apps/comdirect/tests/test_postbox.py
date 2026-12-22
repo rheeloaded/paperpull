@@ -298,6 +298,25 @@ def test_a_status_written_or_labelled_beside_the_title_makes_a_row_unread(open_p
     assert [d["title"] for d in site.collect_documents(page)] == ["Finanzreport two"]
 
 
+@pytest.mark.parametrize("status, placement", [
+    ("<span>PDF</span><span>Neu</span>", "beside"),
+    ("<span>Neu</span><span>PDF</span>", "cell"),
+    ("<span>PDF</span><span>Neu</span><span>Info</span>", "inside"),
+])
+def test_an_unread_badge_touching_other_badges_is_left(
+        open_page, tmp_path, asked, status, placement):
+    if placement == "cell":
+        html = row("one", status=" " + status)
+    elif placement == "inside":
+        html = row("one", title_html="Finanzreport one " + status)
+    else:
+        html = row("one").replace("</a></div></td>", "</a> " + status + "</div></td>", 1)
+    page = open_page(Served(page_html(html, row("two"))))
+    assert [d["document_id"] for d in site.collect_documents(page)] == [IDS["two"]]
+    assert _download(page, tmp_path) == site.LEFT_UNREAD
+    assert asked == []
+
+
 def test_an_unread_label_on_the_title_is_left_too(open_page):
     html = row("one").replace('aria-label="Dokument: ', 'aria-label="Ungelesen: ')
     page = open_page(Served(page_html(html, row("two"))))
@@ -2032,6 +2051,21 @@ def test_photo_tan_approval_beside_the_postbox_stops_before_a_download(open_page
     assert asked == [] and page.evaluate("window.clicks") == 0
 
 
+@pytest.mark.parametrize("prompt", [
+    "Bitte scannen Sie die Grafik mit Ihrer photoTAN-App.",
+    "Bitte scannen Sie das Bild mit Ihrem photoTAN-Lesegerät.",
+    "Scan the graphic with your photoTAN app.",
+])
+def test_photo_tan_scan_beside_the_postbox_stops_before_a_download(
+        open_page, tmp_path, asked, prompt):
+    panel = f'<aside role="dialog"><p>{prompt}</p></aside>'
+    page = open_page(Served(page_html(row("one")) + panel))
+    _stops(page, "dialog_shown", site.collect_documents)
+    _stops(page, "dialog_shown", lambda p: _download(p, tmp_path))
+    assert site.dialog_block(page)[0] == "dialog_shown"
+    assert asked == [] and page.evaluate("window.clicks") == 0
+
+
 @pytest.mark.parametrize("field", [
     '<select name="zeitraum"><option>Alle</option><option selected>Letzte 30 Tage</option></select>',
     '<input data-trap type="search" name="query" value="Steuer">',
@@ -2051,6 +2085,17 @@ def test_a_period_filter_attached_to_the_list_form_beside_main_stops_the_list(op
              '</select></aside>')
     html = page_html(row("one")).replace("</main>", "</main>" + panel)
     page = open_page(Served(html))
+    _stops(page, "list_filtered")
+    assert site.postbox_facts(page)["search_filled"] is True
+    assert page.evaluate("window.clicks") == 0
+
+
+@pytest.mark.parametrize("association", ['form="list"', 'aria-controls="tbl"'])
+def test_a_pressed_sidebar_filter_associated_with_the_postbox_stops_the_list(
+        open_page, association):
+    panel = (f'<aside><button type="button" {association} aria-pressed="true">'
+             'Nur Kontoauszüge</button></aside>')
+    page = open_page(Served(page_html(row("one")) + panel))
     _stops(page, "list_filtered")
     assert site.postbox_facts(page)["search_filled"] is True
     assert page.evaluate("window.clicks") == 0
