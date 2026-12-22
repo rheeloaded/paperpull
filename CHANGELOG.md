@@ -19,6 +19,7 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- comdirect leaves PostBox documents with split “Nicht gelesen” badges unread.
 - comdirect reads past ordinary PostBox panels, stops for active sidebar
   filters and prompts to approve or scan with a photoTAN app or reader, and
   leaves documents with split or adjacent unread badges untouched (#259,

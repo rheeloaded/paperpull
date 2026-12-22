@@ -593,7 +593,7 @@ _ROWS_JS = (r"""(sel) => {
   const dialogPart = %(dialog)s;
   // A cell's date and status come from the row outside its inline panels.
   // Keep adjacent inline text together and preserve breaks between blocks.
-  const outsidePanels = (el, omit = null) => {
+  const outsidePanels = (el, omit = null, separator = '') => {
     if (el === omit) return ' ';
     const style = getComputedStyle(el);
     if (style.display === 'none') return '';
@@ -601,9 +601,9 @@ _ROWS_JS = (r"""(sel) => {
     if (el.matches(dialogPart)) return inline ? '' : ' ';
     if (el.tagName === 'BR') return ' ';
     const text = Array.from(el.childNodes).map(n => {
-      if (n.nodeType === Node.ELEMENT_NODE) return outsidePanels(n, omit);
+      if (n.nodeType === Node.ELEMENT_NODE) return outsidePanels(n, omit, separator);
       return n.nodeType === Node.TEXT_NODE && style.visibility === 'visible' ? n.data : '';
-    }).join('');
+    }).join(separator);
     return inline ? text : ' ' + text + ' ';
   };
   const cellText = cell => {
@@ -623,6 +623,9 @@ _ROWS_JS = (r"""(sel) => {
     // The shown words of the title's own cell outside the title link, a
     // "Neu" badge beside the title among them.
     const beside = titleCell ? outsidePanels(titleCell, link) : '';
+    // For this phrase, check for a space lost between its two words.
+    const splitUnread = !!titleCell && /\bnichtgelesen\b/i.test(beside)
+      && /\bnicht\s+gelesen\b/i.test(outsidePanels(titleCell, link, ' '));
     const dates = Array.from(new Set(text.match(/\b\d{2}\.\d{2}\.\d{4}\b/g) || []));
     const menus = own(%(menu)s);
     // Every label, title and image text in the row, a status icon's
@@ -711,8 +714,14 @@ _ROWS_JS = (r"""(sel) => {
       const action = el.closest(control);
       if (action && (action !== link || el === link)) return false;
       const text = cellText(el).trim();
-      return /^(neu|new|ungelesen|unread|unseen)$/i.test(text)
-        && (!action || !titleMarks.includes(text.toLowerCase()));
+      if (!/^(neu|new|ungelesen|unread|unseen)$/i.test(text)) return false;
+      if (!action) return true;
+      const mark = text.toLowerCase();
+      if (titleMarks.includes(mark)) return false;
+      // A span may hold the start of "Neukunden" in the title's label.
+      if (mark !== 'neu' || el.nextSibling?.nodeType !== Node.TEXT_NODE) return true;
+      const tail = el.nextSibling.data.match(/^[a-zäöüß]+/i)?.[0];
+      return !(tail && said.toLowerCase().includes(mark + tail.toLowerCase()));
     });
     // Words the page's style writes before or after what the row shows,
     // a status drawn from a data attribute among them (review of 2833a881).
@@ -729,7 +738,7 @@ _ROWS_JS = (r"""(sel) => {
             dates, menus: menus.length,
             // A word for unread in a label, or written in a cell beside
             // the title, a status cell's "Ungelesen" among them.
-            marked: badge || /ungelesen|unread|unseen|\b(neu|new)\b|nicht\s+gelesen|\bnot\s+(yet\s+)?read\b/i.test(words + ' ' + text + ' ' + beside + ' ' + inside + ' ' + drawn) || inTitle ||
+            marked: badge || splitUnread || /ungelesen|unread|unseen|\b(neu|new)\b|nicht\s+gelesen|\bnot\s+(yet\s+)?read\b/i.test(words + ' ' + text + ' ' + beside + ' ' + inside + ' ' + drawn) || inTitle ||
               /ungelesen|unread|unseen|(^|[\s_-])(new|neu)([\s_-]|$)/i.test(classes),
             titleHref, addresses, turnedOff, panel: !!panel, labels,
             // The heaviest the title is drawn, its words in a strong or a
