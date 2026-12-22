@@ -28,7 +28,7 @@ MAINTAINER = "PaperPull <support@paperpull.net>"
 HOMEPAGE = "https://github.com/rheeloaded/paperpull"
 # Copy the exact archive's entry from the upstream release SHA256SUMS after
 # checking it against the digest shown for the GitHub release asset.
-PBS_SHA256 = "UNPINNED"
+PBS_SHA256 = "ce4f6d0a6cfdb3bed6e44c2f9affd85943c76a42e25ad3a259002f31d6fb8a20"
 DECLARE = ("ca-certificates", "xdg-utils", "xdg-user-dirs", "zenity", "procps",
            "libc6", "libgcc-s1", "libstdc++6")
 DOCS = ("LICENSE", "LICENSE-MIT", "NOTICE.md", "TRADEMARK.md", "PRIVACY.md", "TERMS.md")
