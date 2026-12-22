@@ -231,7 +231,8 @@ _VERIFICATION_WORDS = re.compile(
     r"\b(texted|sent|emailed|called)\s+(you\s+)?a\s+code\b|"
     r"\bcode\s+(we|was)\s+(just\s+)?sent\b|\bpasscode\b|"
     r"\b(receive|get|send|deliver|text|call)\s+(you\s+|me\s+)?(your|the|a)\s+([\w-]+\s+)?code\b|"
-    r"\bverify\s+(it'?s|it\s+is)\s+you\b", re.I)
+    r"\bverify\s+(it'?s|it\s+is)\s+you\b|\bverify\s+your\s+identity\b|"
+    r"\bconfirm\s+your\s+(identity|password)\b", re.I)
 # A field for a code, as pages commonly mark one, and only while it shows.
 _CODE_FIELDS = ", ".join("input[%s]:visible" % a for a in (
     "autocomplete~='one-time-code' i", "name*='otp' i", "id*='otp' i",
@@ -275,6 +276,8 @@ def _verification_in_view(page) -> bool:
             continue
         try:
             if frame.locator(_CODE_FIELDS).count() > 0:
+                return True
+            if frame.locator("input[type='password']:visible").count() > 0:
                 return True
             text = " ".join(frame.locator("body").inner_text(timeout=5000).split())
         except Exception:

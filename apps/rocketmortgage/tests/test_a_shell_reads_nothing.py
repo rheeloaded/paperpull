@@ -683,3 +683,17 @@ def test_record_never_starts_beside_a_password_field_in_a_frame_of_rockets_own()
     frame = Page("https://www.rocket.com/help/panel", text="Questions")
     frame.password = 1
     assert site.recording_refusal(_framed(frame)) is not None
+
+
+def test_record_never_starts_beside_a_password_field_in_a_blank_frame():
+    child = Page("about:srcdoc", text="Please enter it again")
+    child.password = 1
+    child.parent_frame = Page("https://www.rocket.com/a", sign_out=True)
+    assert site.recording_refusal(_framed(child)) is not None
+
+
+@pytest.mark.parametrize("text", ["How would you like to verify your identity? Text Call",
+                                  "Confirm your password to continue"])
+def test_record_never_starts_at_a_verification_choice(text):
+    page = Page("https://www.rocket.com/a", sign_out=True, text=text)
+    assert site.recording_refusal(page) is not None
