@@ -1760,6 +1760,24 @@ def test_diagnose_reads_nothing_of_a_page_showing_a_dialog(browser, tmp_path, mo
         context.close()
 
 
+def test_diagnose_keeps_only_the_challenge_marker_from_the_page(open_page, tmp_path, monkeypatch):
+    help_panel = ('<aside role="dialog"><p>Hilfe zur photoTAN-App</p>'
+                  '<p>Private example. Try again later.</p></aside>')
+    html = page_html(row("one")).replace("</main>", "</main>" + help_panel)
+    page = open_page(Served(html))
+    assert site.dialog_block(page) is None
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    monkeypatch.setattr(sync_api.Locator, "inner_text",
+                        lambda *a, **k: pytest.fail("rendered text was fetched"))
+    assert comdirect_docs.main(["--config", str(_config(tmp_path)), "--diagnose"]) == 0
+    report = json.loads(next((tmp_path / "out").rglob("diagnose-documents.json"))
+                        .read_text(encoding="utf-8"))
+    assert report["challenge"] == comdirect_docs.shape_tree(
+        "Possible rate limiting detected: 'try again later'",
+        comdirect_docs.words_for("comdirect", site))
+    assert report["collected"] == 1
+
+
 START_PAGE = ('<!doctype html><title>Start</title><main><h1>Willkommen</h1>'
               '<a href="/lp/home">Konto</a></main>'
               '<div role="dialog" aria-label="Hinweis"><p>Neu bei uns</p>'
@@ -2002,6 +2020,18 @@ def test_a_tan_field_with_autocomplete_off_stops_the_list_unread(open_page):
     assert page.evaluate("window.reads") == page.evaluate("window.clicks") == 0
 
 
+def test_photo_tan_approval_beside_the_postbox_stops_before_a_download(open_page, tmp_path, asked):
+    panel = ('<aside role="dialog"><p>Bitte geben Sie den Zugriff in Ihrer '
+             '<span>photoTAN-App</span> frei.</p></aside>')
+    html = page_html(row("one")).replace("</main>", "</main>" + panel)
+    page = open_page(Served(html))
+    with pytest.raises(site.ListStopped) as stop:
+        _download(page, tmp_path)
+    assert stop.value.guard == "dialog_shown"
+    assert site.dialog_block(page)[0] == "dialog_shown"
+    assert asked == [] and page.evaluate("window.clicks") == 0
+
+
 @pytest.mark.parametrize("field", [
     '<select name="zeitraum"><option>Alle</option><option selected>Letzte 30 Tage</option></select>',
     '<input data-trap type="search" name="query" value="Steuer">',
@@ -2013,6 +2043,17 @@ def test_a_filter_in_a_panel_stops_even_when_its_results_say_one_page(open_page,
     page = open_page(Served(page_html(row("one"), after=panel + trap)))
     _stops(page, "list_filtered")
     assert page.evaluate("window.reads") == page.evaluate("window.clicks") == 0
+
+
+def test_a_period_filter_attached_to_the_list_form_beside_main_stops_the_list(open_page):
+    panel = ('<aside role="dialog"><select name="zeitraum" form="list">'
+             '<option>Alle</option><option selected>Letzte 30 Tage</option>'
+             '</select></aside>')
+    html = page_html(row("one")).replace("</main>", "</main>" + panel)
+    page = open_page(Served(html))
+    _stops(page, "list_filtered")
+    assert site.postbox_facts(page)["search_filled"] is True
+    assert page.evaluate("window.clicks") == 0
 
 
 @pytest.mark.parametrize("hidden", ["", " hidden"])
@@ -2030,6 +2071,15 @@ def test_a_panel_in_the_status_cell_leaves_an_inline_unread_mark_whole(open_page
     page = open_page(Served(page_html(row("one", status=status), row("two"))))
     assert [d["document_id"] for d in site.collect_documents(page)] == [IDS["two"]]
     assert site.left_aside() == {"unread": 1}
+    assert _download(page, tmp_path) == site.LEFT_UNREAD
+    assert asked == []
+
+
+def test_a_split_unread_badge_beside_the_title_leaves_the_row_unread(open_page, tmp_path, asked):
+    html = row("one").replace('</a></div></td>',
+                              '</a> <span>Un</span><span>gelesen</span></div></td>', 1)
+    page = open_page(Served(page_html(html, row("two"))))
+    assert [d["document_id"] for d in site.collect_documents(page)] == [IDS["two"]]
     assert _download(page, tmp_path) == site.LEFT_UNREAD
     assert asked == []
 

@@ -228,6 +228,13 @@ RATE_LIMIT_MARKERS = ["zu viele anfragen", "später erneut", "too many requests"
                       "unusual traffic", "http error 429"]
 
 
+_CHALLENGE_JS = r"""(body, markers) => {
+  const title = (document.title || '').toLowerCase();
+  const text = (body.innerText || '').toLowerCase().slice(0, 2000);
+  return markers.findIndex(marker => title.includes(marker) || text.includes(marker));
+}"""
+
+
 def looks_signed_out(page) -> bool:
     """True where the page is a sign-in page by its address, shows a
     password field, or cannot say where it is."""
@@ -250,24 +257,19 @@ def looks_signed_out(page) -> bool:
 
 def detect_security_challenge(page) -> Optional[str]:
     """Names the code, CAPTCHA or throttling prompt on screen, or None.
-    Visible text only, and never a reason to think a session is signed in
-    when it finds nothing."""
+    Only a marker index leaves the browser. Finding nothing says nothing
+    about whether the session is signed in."""
+    markers = SECURITY_CHALLENGE_MARKERS + RATE_LIMIT_MARKERS
     try:
-        title = (page.title() or "").lower()
+        found = page.locator("body").evaluate(_CHALLENGE_JS, markers, timeout=5000)
     except Exception:
-        title = ""
-    try:
-        body = page.locator("body").inner_text(timeout=5000).lower()
-    except Exception:
-        body = ""
-    hay = title + "\n" + body[:2000]
-    for m in SECURITY_CHALLENGE_MARKERS:
-        if m in hay:
-            return f"Security challenge detected: '{m}'"
-    for m in RATE_LIMIT_MARKERS:
-        if m in hay:
-            return f"Possible rate limiting detected: '{m}'"
-    return None
+        return None
+    if type(found) is not int or not 0 <= found < len(markers):
+        return None
+    marker = markers[found]
+    if found < len(SECURITY_CHALLENGE_MARKERS):
+        return f"Security challenge detected: '{marker}'"
+    return f"Possible rate limiting detected: '{marker}'"
 
 
 def open_sign_in(page) -> bool:
@@ -358,8 +360,7 @@ _COUNTED = re.compile(r"(?<![\d.,])(%s)\s*(?:[^\W\d_]+\s+)?(?:dokument\w*|docume
 # The PostBox around its table, the page's main part, or else its form, or
 # else the table itself.
 _REGION = "t => t.closest('main') || t.closest('form') || t"
-# What no word is read of, a dialog among them, whose text may be a code
-# asked for.
+# Parts left out when reading the list's words. A dialog can hold a code.
 _DIALOG_PARTS = '[role="dialog"], [role="alertdialog"], dialog'
 _UNREAD_PARTS = "script, style, template, noscript, " + _DIALOG_PARTS
 # The shown words of that part outside every document row, its headings,
@@ -484,8 +485,8 @@ _DIALOG_SHAPE_JS = r"""
 # guidance. A dialog can ask for a TAN in a plain input without marking it
 # as a one-time code.
 _DIALOG_JS = "(sel) => {" + _DIALOG_SHAPE_JS + r"""
-  return all.some(d => {
-    if (!shown(d) || own(d, d.closest(sel))) return false;
+  const panels = all.filter(d => shown(d) && !own(d, d.closest(sel)));
+  if (panels.some(d => {
     if (!rows.length || alert(d) || modal(d) || fixed(d)
         || Array.from(d.querySelectorAll('input')).some(el => shown(el)
           && (el.matches('[autocomplete~="one-time-code" i]')
@@ -493,6 +494,13 @@ _DIALOG_JS = "(sel) => {" + _DIALOG_SHAPE_JS + r"""
       return true;
     const box = d.getBoundingClientRect();
     return overWindow(box) || coversList(d, box);
+  })) return true;
+  // An approval in the photoTAN app can ask for no input and sit beside
+  // the list. Match the prompt in the browser and return only yes or no.
+  return panels.some(d => {
+    const text = (d.innerText || '').replace(/\s+/g, ' ');
+    return /\bphoto[\s-]*tan[\s-]*app\b/i.test(text)
+      && /\b(?:freigeb|freigabe|best(?:ä|ae)tig|approv|confirm)|\bgeben\s+sie\b.*\bfrei\b/i.test(text);
   });
 }"""
 
@@ -507,9 +515,8 @@ def dialog_shown(page) -> bool:
 
 # What the dialogs a stop is about look like, as counts and no word of them
 # (#259). A tester's PostBox showed its rows and a dialog that was no row's
-# own panel, and the failure file could not say which kind it was. Nothing is
-# read of a dialog but its attributes and where it is laid out, never its
-# words or what is in its fields, and nothing is pressed.
+# own panel, and the failure file could not say which kind it was. These
+# counts use its attributes and layout. Nothing is pressed.
 _DIALOG_FACTS_JS = "(sel) => {" + _DIALOG_SHAPE_JS + r"""
   const out = {dialogs: all.length, dialogs_shown: 0, other: 0, other_in_a_row: 0,
     other_in_header: 0, other_in_main: 0, other_beside_main: 0, other_alert: 0,
@@ -583,14 +590,15 @@ _ROWS_JS = (r"""(sel) => {
   const dialogPart = %(dialog)s;
   // A cell's date and status come from the row outside its inline panels.
   // Keep adjacent inline text together and preserve breaks between blocks.
-  const outsidePanels = el => {
+  const outsidePanels = (el, omit = null) => {
+    if (el === omit) return ' ';
     const style = getComputedStyle(el);
     if (style.display === 'none') return '';
     const inline = style.display.startsWith('inline') || style.display === 'contents';
     if (el.matches(dialogPart)) return inline ? '' : ' ';
     if (el.tagName === 'BR') return ' ';
     const text = Array.from(el.childNodes).map(n => {
-      if (n.nodeType === Node.ELEMENT_NODE) return outsidePanels(n);
+      if (n.nodeType === Node.ELEMENT_NODE) return outsidePanels(n, omit);
       return n.nodeType === Node.TEXT_NODE && style.visibility === 'visible' ? n.data : '';
     }).join('');
     return inline ? text : ' ' + text + ' ';
@@ -611,13 +619,7 @@ _ROWS_JS = (r"""(sel) => {
       .map(cellText).join('\n');
     // The shown words of the title's own cell outside the title link, a
     // "Neu" badge beside the title among them.
-    const beside = [];
-    if (titleCell) {
-      const walk = document.createTreeWalker(titleCell, NodeFilter.SHOW_TEXT);
-      for (let n = walk.nextNode(); n; n = walk.nextNode())
-        if (!link.contains(n) && n.parentElement && !n.parentElement.closest(dialogPart)
-            && shown(n.parentElement)) beside.push(n.data);
-    }
+    const beside = titleCell ? outsidePanels(titleCell, link) : '';
     const dates = Array.from(new Set(text.match(/\b\d{2}\.\d{2}\.\d{4}\b/g) || []));
     const menus = own(%(menu)s);
     // Every label, title and image text in the row, a status icon's
@@ -713,7 +715,7 @@ _ROWS_JS = (r"""(sel) => {
             dates, menus: menus.length,
             // A word for unread in a label, or written in a cell beside
             // the title, a status cell's "Ungelesen" among them.
-            marked: /ungelesen|unread|unseen|\b(neu|new)\b|nicht\s+gelesen|\bnot\s+(yet\s+)?read\b/i.test(words + ' ' + text + ' ' + beside.join(' ') + ' ' + inside + ' ' + drawn) || inTitle ||
+            marked: /ungelesen|unread|unseen|\b(neu|new)\b|nicht\s+gelesen|\bnot\s+(yet\s+)?read\b/i.test(words + ' ' + text + ' ' + beside + ' ' + inside + ' ' + drawn) || inTitle ||
               /ungelesen|unread|unseen|(^|[\s_-])(new|neu)([\s_-]|$)/i.test(classes),
             titleHref, addresses, turnedOff, panel: !!panel, labels,
             // The heaviest the title is drawn, its words in a strong or a
@@ -751,9 +753,13 @@ _ROWS_JS = (r"""(sel) => {
   // alone.
   const credential = /one-time-code|password|username|cc-|email|tel/i;
   const searchLike = /such|search|filter|query|^q$/i;
-  const fields = region ? Array.from(region.querySelectorAll('input, select, textarea')).filter(el =>
-    !el.closest(sel)
-    && !credential.test(el.getAttribute('autocomplete') || '')) : [];
+  // The list's form can own controls elsewhere on the page.
+  const form = tables.length ? tables[0].closest('form') : null;
+  const field = 'input, select, textarea';
+  const fields = new Set(region ? region.querySelectorAll(field) : []);
+  if (form)
+    for (const el of form.elements)
+      if (el.matches(field)) fields.add(el);
   const allChoice = t => /^(alle|alle dokumente|all|all documents)$/i.test(
     (t || '').replace(/\s+/g, ' ').trim());
   // A button, tab or link around the list that says it is pressed, chosen
@@ -764,7 +770,8 @@ _ROWS_JS = (r"""(sel) => {
     '[aria-current]:not([aria-current="false"]):not([aria-current=""])')).some(el =>
       !el.closest(sel) && (el.closest(dialogPart) ? shown(el)
         : !allChoice(el.getAttribute('aria-label') || el.textContent || ''))) : false;
-  const filtered = chosenControl || fields.some(el => {
+  const filtered = chosenControl || Array.from(fields).some(el => {
+    if (el.closest(sel) || credential.test(el.getAttribute('autocomplete') || '')) return false;
     const inPanel = !!el.closest(dialogPart);
     if (inPanel && !shown(el)) return false;
     const type = (el.getAttribute('type') || 'text').toLowerCase();
@@ -923,9 +930,10 @@ def _shows_more(page, shown: int) -> bool:
     """True when the page shows a pager, a count larger than the number of
     rows shown, or a control for more rows outside document rows and dialogs.
     A control in the table's foot or a row of its own counts too."""
+    row_or_dialog = ROWS + ", " + _DIALOG_PARTS
     more = [control for role in ("button", "link")
             for control in page.get_by_role(role, name=MORE_LABEL).all()
-            if not control.evaluate("(el, sel) => !!el.closest(sel)", ROWS + ", " + _DIALOG_PARTS)]
+            if not control.evaluate("(el, sel) => !!el.closest(sel)", row_or_dialog)]
     if any(control.is_visible() for control in more):
         return True
     # A pager stops the list, unless all it holds is a one-page pager's
@@ -959,7 +967,7 @@ def _shows_more(page, shown: int) -> bool:
     # table's caption or foot or in the pager that holds it, never by a
     # widget beside the list (review of 00f6071d).
     for control in back:
-        if control.evaluate("(el, sel) => !!el.closest(sel)", ROWS):
+        if control.evaluate("(el, sel) => !!el.closest(sel)", row_or_dialog):
             continue
         try:
             near = control.evaluate(_BACK_WORDS_JS, [ROWS, PAGER])
@@ -1168,7 +1176,7 @@ def list_documents(page) -> List[dict]:
         raise ListStopped(_no_list_words(facts, True), guard="no_list_with_notice",
                           facts=facts)
     if seen.get("dialog"):
-        # Nothing in it is read. A sign-in or a code asked again shows as one.
+        # No dialog text is returned. A sign-in or a code asked again shows as one.
         raise ListStopped("comdirect shows a dialog over the PostBox. Answer or close it "
                           "yourself, then run again.", guard="dialog_shown",
                           facts=dialog_facts(page))
