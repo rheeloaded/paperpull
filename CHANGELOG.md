@@ -9,6 +9,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Documentation
+
+- [Ubuntu installer design](docs/ubuntu-deb-design.md) describes the planned
+  graphical install and update steps for Ubuntu 24.04 LTS.
+
 ### Fixed
 
 - **PayPal no longer skips the later of two reports with the same dates
