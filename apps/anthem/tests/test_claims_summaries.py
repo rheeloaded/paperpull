@@ -480,3 +480,15 @@ def test_a_sign_in_in_the_middle_saves_nothing_and_asks_no_more(build, monkeypat
     assert app.stats.get("session_expired") == 1
     assert saved(app, ".pdf") == []
     assert ("2024-01-01", "2024-12-31") not in app.fake_page.asked
+
+
+def test_downloading_a_deleted_summary_again_restores_its_csv_name(build):
+    first = build("--claims-summaries", "--year", "2025")
+    first.cmd_claims_summaries()
+    original = records(first)["claims:2025"]["invoices"]
+    for entry in original:
+        Path(entry["file"]).unlink()
+    again = build("--claims-summaries", "--year", "2025", "--redownload")
+    again.cmd_claims_summaries()
+    assert records(again)["claims:2025"]["invoices"] == original
+    assert all(Path(entry["file"]).is_file() for entry in original)
