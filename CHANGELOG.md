@@ -26,6 +26,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   frame, or if paging cannot finish safely (#303, thanks @OberstK).
 - AOK downloads continue when the tab refreshes a single-page inbox and
   returns the same list during the check before a PDF.
+- AOK downloads continue when a single-page inbox refresh finishes within five
+  seconds and returns the same messages, even in a different order.
 - **PayPal no longer skips the later of two reports with the same dates
   (#384).** A report made before its period ended can hold less than one made
   after, and both carry the same dates. When two ready reports share their

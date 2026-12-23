@@ -445,8 +445,8 @@ SUBJECT_KEYS = ("subject", "title")
 MAX_ENTRIES = 1000
 IDLE_MS = 8000
 PAGING_SECONDS = 60
-# How long a list call that started and has not answered is waited for, and
-# the step it is looked at in.
+# How long a list call that has not finished is waited for, and the step it
+# is looked at in.
 PENDING_WAIT_MS = 5000
 PENDING_STEP_MS = 250
 
@@ -1701,22 +1701,48 @@ def _same_list_answer(answer, original) -> bool:
                 if name == "content-type" or (name != "accept-ranges"
                                               and any(w in name for w in _PAGING_WORDS))}
 
+    def list_body(response):
+        body = intake.json_of(response)
+        # Only message order can change. Keep the envelope and every entry.
+        for key in ITEM_KEYS:
+            entries = body.get(key)
+            if isinstance(entries, list):
+                entries.sort(key=lambda entry: json.dumps(entry, sort_keys=True))
+                break
+        return json.dumps(body, sort_keys=True)
+
     try:
         return (answer.url == original.url and answer.status == original.status
                 and list_headers(answer) == list_headers(original)
-                and intake.body(answer) == intake.body(original))
+                and list_body(answer) == list_body(original))
     except Exception:
         return False
 
 
+def _same_list_refreshes(page, heard, answers) -> bool:
+    if heard[:len(answers)] != answers:
+        return False
+    refreshes = heard[len(answers):]
+    try:
+        for _ in range(PENDING_WAIT_MS // PENDING_STEP_MS):
+            if heard != watch_requests(page):
+                return False
+            if all(_finished(page, answer) for answer in refreshes):
+                break
+            page.wait_for_timeout(PENDING_STEP_MS)
+    except Exception:
+        return False
+    if heard != watch_requests(page) or not all(_finished(page, answer) for answer in refreshes):
+        return False
+    _no_list_pending(page)
+    return (all(_same_list_answer(answer, answers[-1]) for answer in refreshes)
+            and heard == watch_requests(page))
+
+
 def _same_list_calls(page, answers, *, single_page=False) -> None:
     heard = list(watch_requests(page))
-    if heard != answers and not (
-            single_page and heard[:len(answers)] == answers
-            and all(_finished(page, answer) and _same_list_answer(answer, answers[-1])
-                    for answer in heard[len(answers):])
-            and heard == watch_requests(page)):
-        _facts["list_answers"] = len(heard)
+    if heard != answers and not (single_page and _same_list_refreshes(page, heard, answers)):
+        _facts["list_answers"] = len(watch_requests(page))
         raise _stop("The AOK Postfach made another list call while it was read.",
                     "several_lists")
     _no_list_pending(page)

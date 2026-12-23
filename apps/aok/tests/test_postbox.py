@@ -2320,28 +2320,49 @@ def test_a_single_page_can_return_the_same_messages_in_a_different_order(tmp_pat
     assert (tmp_path / "x.pdf").read_bytes() == PDF
 
 
-@pytest.mark.parametrize("changed", [False, True], ids=["identical", "changed"])
-def test_a_tab_refresh_during_the_single_page_check(tmp_path, monkeypatch, changed):
-    message = entry(1, attachments=[attachment(1)])
+@pytest.mark.parametrize("kind", ["identical", "changed", "slow", "reordered", "unfinished"])
+def test_a_tab_refresh_during_the_single_page_check(tmp_path, monkeypatch, kind):
+    first = entry(1, attachments=[attachment(1)])
+    second = entry(2, read=None, attachments=[attachment(2)])
     pdf_url = site.API_BASE + "/attachments/" + A[1]
-    page = Page(answers=[served_list(message)], served={
+    page = Page(answers=[served_list(first, second)], served={
         pdf_url: Resp(pdf_url, PDF, kind="application/pdf"),
     })
     site.list_documents(page)
     get = page.context.request.get
+    messages = [first, second]
+    if kind == "changed":
+        messages[0] = dict(first, readAt=None)
+    if kind == "reordered":
+        messages.reverse()
+    answer = served_list(*messages)
+    answer.request = Started(answer.url)
+    body = answer.body
+    waited, reads = [], []
+
+    def read_body():
+        reads.append(sum(waited))
+        return body()
 
     def refresh(url, **kwargs):
         if url == LIST_URL:
-            answer = served_list(dict(message, readAt=None) if changed else message)
-            answer.request = Started(answer.url)
             _fire(page, "request", answer.request)
             _fire(page, "response", answer)
-            _fire(page, "requestfinished", answer.request)
+            if kind not in ("slow", "unfinished"):
+                _fire(page, "requestfinished", answer.request)
         return get(url, **kwargs)
 
+    def wait(ms):
+        waited.append(ms)
+        assert sum(waited) <= site.PENDING_WAIT_MS
+        if kind == "slow":
+            _fire(page, "requestfinished", answer.request)
+
+    monkeypatch.setattr(answer, "body", read_body)
     monkeypatch.setattr(page.context.request, "get", refresh)
+    monkeypatch.setattr(page, "wait_for_timeout", wait)
     out = tmp_path / "x.pdf"
-    if changed:
+    if kind in ("changed", "unfinished"):
         stops(page, "several_lists", lambda p: _download(p, tmp_path))
         assert [url for url, _ in page.context.request.gets] == [LIST_URL]
         assert not out.exists()
@@ -2349,6 +2370,10 @@ def test_a_tab_refresh_during_the_single_page_check(tmp_path, monkeypatch, chang
         assert _download(page, tmp_path) is True
         assert [url for url, _ in page.context.request.gets] == [LIST_URL, pdf_url]
         assert out.read_bytes() == PDF
+    if kind == "unfinished":
+        assert sum(waited) == site.PENDING_WAIT_MS and not reads
+    if kind == "slow":
+        assert reads == [site.PENDING_STEP_MS]
 
 
 def test_a_single_page_is_checked_again_before_each_pdf(tmp_path):
