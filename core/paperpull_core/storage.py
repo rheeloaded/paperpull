@@ -142,6 +142,7 @@ def bind(spec) -> None:
     from . import naming
     naming.set_account_aliases({})
     naming.set_kind_aliases({})
+    naming.set_kind_filename_patterns({})
     _CONFIG_READ = _CONFIG_GIVEN = None
     from . import receipt_pdf
     receipt_pdf.bind(spec)
@@ -419,6 +420,9 @@ def load_config(path: Optional[Path] = None) -> dict:
     set_account_aliases(cfg, path)
     # And what {kind} renders for each kind (#300).
     set_kind_aliases(cfg, path)
+    # Optional per-kind filename pattern overrides (#340), which depends on
+    # kind_folders so fixed folders are refused when kind_folders is true.
+    set_kind_filename_patterns(cfg, path)
     global _CONFIG_READ, _CONFIG_GIVEN
     _CONFIG_READ, _CONFIG_GIVEN = path, given
     return cfg
@@ -706,6 +710,67 @@ def set_kind_aliases(cfg: dict, path) -> Dict[str, str]:
         cfg[naming.KIND_ALIASES_KEY] = dict(raw) if not why and isinstance(raw, dict) else {}
     naming.set_kind_aliases(kinds)
     return dict(kinds)
+
+
+def set_kind_filename_patterns(cfg: dict, path) -> Dict[str, str]:
+    """Take a config's kind_filename_patterns (#340) and return them by kind,
+    compared without case and around spaces.
+
+    Used whole or not at all (naming.read_kind_filename_patterns), and a map
+    that cannot be used stops a run that may save or move a document, as a
+    refused kind_aliases does. Fixed-text folders are allowed only when
+    kind_folders is false for this output folder, because when kind_folders
+    is true each document is already filed inside its kind's folder."""
+    from . import naming
+    naming.set_kind_filename_patterns({})
+    raw = cfg.get(naming.KIND_FILENAME_PATTERNS_KEY)
+    if raw is not None and raw != {} and _SPEC is not None:
+        need = fields_telling_kinds_apart()
+        if spec().kind == RECEIPT or need is None or any(f != "kind" for f in need):
+            name = Path(path).name if path else "config.json"
+            _refused(
+                "kind_filename_patterns in %s cannot be used for %s, because this app "
+                "needs more than {kind} to tell its documents apart (or files some kinds "
+                "by folder name rather than by a record's category). This run stopped "
+                "before saving or moving anything. Take kind_filename_patterns out, and "
+                "run again." % (name, spec().provider),
+                "kind_filename_patterns in %s cannot be used for %s" % (name, spec().provider))
+            cfg[naming.KIND_FILENAME_PATTERNS_KEY] = {}
+            naming.set_kind_filename_patterns({})
+            return {}
+    allow_fixed = not kind_folders_for(cfg.get("output_dir") or ".")
+    patterns, entry, why = naming.read_kind_filename_patterns(
+        raw, allow_fixed_folders=allow_fixed)
+    if not why and allow_fixed and patterns:
+        need = fields_telling_kinds_apart() or []
+        if need:
+            for idx, (raw_key, _) in enumerate(raw.items(), 1):
+                kind_key = naming._kind_key(raw_key)
+                pat = patterns[kind_key]
+                missing = [f for f in need if not pattern_shows(pat, f)]
+                if missing:
+                    entry = idx
+                    why = (
+                        "with kind_folders false it does not carry %s, which %s needs "
+                        "so two kinds cannot want the same file name"
+                        % (_listed_kinds(["{%s}" % f for f in need]), spec().provider)
+                    )
+                    break
+    if why:
+        name = Path(path).name if path else "config.json"
+        which = ("Entry %d of kind_filename_patterns in %s" % (entry, name) if entry
+                 else "kind_filename_patterns in %s" % name)
+        _refused(
+            "%s cannot be used, since %s. This run stopped before saving or moving "
+            "anything, so no file is named by part of the map. Change the entry, or take "
+            "it out, and run again." % (which, why),
+            "%s cannot be used, since %s" % (which, why))
+        patterns = {}
+    if raw is not None:
+        cfg[naming.KIND_FILENAME_PATTERNS_KEY] = (
+            dict(raw) if not why and isinstance(raw, dict) else {})
+    naming.set_kind_filename_patterns(patterns)
+    return dict(patterns)
 
 
 def unmatched_account_aliases(records) -> Tuple[int, int]:
@@ -2181,6 +2246,18 @@ def _one_folder(a, b) -> bool:
         return False
 
 
+def _document_kind(record, document_type: str = "") -> str:
+    """The raw, un-aliased kind/category of a document being named."""
+    kind = (document_type or "").strip()
+    if not kind and record is not None:
+        for attr in ("category", "document_type"):
+            raw = record.get(attr) if isinstance(record, dict) else getattr(record, attr, None)
+            if raw not in (None, ""):
+                kind = str(raw).strip()
+                break
+    return kind
+
+
 def build_pdf_filename(purchase_date: str, summary: str,
                        document_type: str = "Receipt",
                        part: Optional[tuple] = None, owner=None,
@@ -2202,7 +2279,12 @@ def build_pdf_filename(purchase_date: str, summary: str,
     summary = title_case(summary or "Purchase")
     who_name = _FILENAME_OWNER if owner is None else owner
     receipts = spec().kind == RECEIPT
-    chosen = pattern or _FILENAME_PATTERN or (
+    kind_override = ""
+    if not pattern and not receipts:
+        raw_kind = _document_kind(record, document_type)
+        if raw_kind:
+            kind_override = naming.kind_filename_pattern_of(raw_kind)
+    chosen = pattern or kind_override or _FILENAME_PATTERN or (
         naming.DEFAULT_RECEIPTS if receipts else naming.DEFAULT_STATEMENTS)
     fields = naming.fields_of(record, date=date, summary=summary,
                               kind=document_type, provider=spec().provider,
