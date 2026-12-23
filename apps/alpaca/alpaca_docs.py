@@ -99,6 +99,7 @@ def keep_owner_out_of_names(config: dict) -> List[str]:
     account number is, so owner_in_filename is ignored and a file naming
     pattern that asks for {owner} is refused, the default used instead.
     Says once which settings were set aside, and returns their names."""
+    from paperpull_core import naming
     from paperpull_core.storage import set_filename_patterns
     set_aside = ["owner_in_filename"] if config.get("owner_in_filename") else []
     cleaned = dict(config, owner="")
@@ -106,6 +107,10 @@ def keep_owner_out_of_names(config: dict) -> List[str]:
         if _names_owner(config.get(key)):
             cleaned[key] = ""
             set_aside.append(key)
+    current_by_kind = naming.kind_filename_patterns()
+    if current_by_kind and any(_names_owner(v) for v in current_by_kind.values()):
+        naming.set_kind_filename_patterns({})
+        set_aside.append("kind_filename_patterns")
     set_filename_patterns(cleaned)
     set_filename_owner("")
     if set_aside:
