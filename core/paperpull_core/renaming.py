@@ -327,18 +327,20 @@ class _Homes:
             return False
 
     def flat_outer(self, home: Path, path: Path) -> Optional[Path]:
-        """The outer FlatRoot home holding `path` when `home` is a child
-        folder inside it (for example a pattern folder named like a kind
+        """The deepest outer FlatRoot home holding `path` when `home` is a
+        child folder inside it (for example a pattern folder named like a kind
         folder, such as 'Tax Documents' under kind_folders: false), or None."""
         real = self._where(path)
         inner = self._where(home)
         if real is None or inner is None:
             return None
+        found = None
         for outer, where in self._pairs:
             if (where in inner.parents and _flat(where)
-                    and callable(getattr(where, "holds", None)) and where.holds(real)):
-                return outer
-        return None
+                    and callable(getattr(where, "holds", None)) and where.holds(real)
+                    and (found is None or len(where.parts) > len(found[1].parts))):
+                found = (outer, where)
+        return found[0] if found is not None else None
 
     def placed(self, path: Path, name):
         """(the folder a file at `path` is filed in, the name it takes
@@ -1696,8 +1698,9 @@ def run_for(app, apply_changes: bool = False, say=print,
         progress.refresh_for_rename()
     current = _Known(app, primary_rows)
 
-    from . import naming
-    has_kind_overrides = bool(naming.kind_filename_patterns())
+    from . import storage as _storage
+    from .spec import RECEIPT as _RECEIPT
+    is_receipt_app = _storage._SPEC is not None and _storage._SPEC.kind == _RECEIPT
 
     def build_name(row):
         # The whole record, not the row alone, because a pattern can name
@@ -1718,7 +1721,7 @@ def run_for(app, apply_changes: bool = False, say=print,
         # Ally names a statement from what its PDF says.
         saved = current.record_for(row, saved=True) or {}
         record = dict(record, **{k: saved.get(k, "") for k in (*_AS_SAVED, *as_saved)})
-        if has_kind_overrides:
+        if not is_receipt_app:
             if not record.get("category") and _text(row.get("Category")):
                 record["category"] = _text(row.get("Category"))
             if not record.get("account") and _text(row.get("Account")):
@@ -1746,14 +1749,11 @@ def run_for(app, apply_changes: bool = False, say=print,
             "writes it again from this account's records."
             % (storage_filed_name(app.paths), Path(app.paths.root).name))
     # Manual Review keeps a file put aside with no folders of a pattern's.
-    from . import storage as _storage
-    from .spec import RECEIPT as _RECEIPT
     flat = [f for f in (getattr(app.paths, "manual_review", None),) if f is not None]
     mode = os.environ.get(MOVE_DOCUMENTS_ENV, "").strip()
     documents = mode in ("1", "new")
     docs_roots = getattr(app.paths, "documents_roots", list)()
     flat_roots = getattr(app.paths, "flat_documents_roots", list)()
-    is_receipt_app = _storage._SPEC is not None and _storage._SPEC.kind == _RECEIPT
     prefer_flat = (
         not documents
         and not is_receipt_app
@@ -1868,7 +1868,7 @@ def run_for(app, apply_changes: bool = False, say=print,
         if not any(_text(n) and _one_file(_text(n), raw) for n in named):
             return ""
         row_doc_dir = _documents_of(row)
-        outer = homes.flat_outer(home, Path(raw)) if (flat_here and has_kind_overrides) else None
+        outer = homes.flat_outer(home, Path(raw)) if (flat_here and not is_receipt_app) else None
         if outer is not None:
             # Without kind folders (#201) and with kind_filename_patterns (#340),
             # a folder inside a flat documents folder named like a kind folder

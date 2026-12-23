@@ -1108,3 +1108,132 @@ def test_rename_keeps_account_folder_for_older_copy_when_override_is_active(tmp_
     pdfs = app.pdfs()
     assert pdfs[new_body].startswith(f"{acct}/2025-01-31 Statement"), pdfs
     assert pdfs[old_body].startswith(f"{acct}/2025-01-31 Statement"), pdfs
+
+
+def test_move_after_removing_last_override_keeps_pattern_folder(tmp_path, monkeypatch):
+    """Save a tax form under Tax Documents/2025/, remove kind_filename_patterns,
+    and run Move with kind_folders=false: Move must keep Tax Documents/2025/
+    rather than dropping Tax Documents/."""
+    tax_yearly = "Tax Documents/{year}/{date:yyyy-mm-dd}[ {kind}][ ({part})]"
+    app = _FlatBrokerage(tmp_path)
+    app.set_kind_patterns({"Tax Document": tax_yearly})
+    app.saved("tax-2025", "2025-02-15", "Tax Document", "1099-DIV")
+    app.paths.remember_documents()
+    before = app.pdfs()
+    assert before == {
+        app.docs_by_key["tax-2025"]: "Tax Documents/2025/2025-02-15 Tax Document.pdf",
+    }
+
+    # Remove kind_filename_patterns completely, then run same-folder Move.
+    app.set_kind_patterns({})
+    monkeypatch.setenv(renaming.MOVE_DOCUMENTS_ENV, "1")
+    code, said = app.rename(apply_changes=True)
+    assert code == 0, said
+    assert app.pdfs() == before
+    app.assert_ledgers_match()
+
+
+def test_rename_after_removing_last_override_keeps_account_and_kind_for_older_copy(tmp_path):
+    """With fallback '{account}/{year}/{date} {kind}' after kind_filename_patterns
+    is removed, an older copy whose progress.json points to a newer copy must
+    keep its <account>/ folder and {kind} from the index row."""
+    app = _FlatBrokerage(tmp_path)
+    cols = ["Category"] + INDEX_COLUMNS
+    app.index_csv = storage.CsvFile(app.out / INDEX, cols, app.out / "Backups")
+
+    acct = "Brokerage 0001"
+    tax_dir = app.docs / "Tax Documents"
+    tax_dir.mkdir(parents=True, exist_ok=True)
+    old_path = tax_dir / "2025-02-15 Tax Document (1).pdf"
+    new_path = tax_dir / "2025-02-15 Tax Document.pdf"
+    old_body = b"%PDF-1.4\n%% older-tax-after-removal\n"
+    new_body = b"%PDF-1.4\n%% newer-tax-after-removal\n"
+    old_path.write_bytes(old_body)
+    new_path.write_bytes(new_body)
+    app.paths.remember_filed([old_path, new_path])
+
+    app.index_csv.append_rows([
+        {
+            "Category": "Tax Document",
+            "Document Date": "2025-02-15", "Document Title": "1099-DIV",
+            "Document Summary": "1099-DIV", "Account": acct,
+            "PDF Filename": old_path.name, "PDF Full Path": str(old_path),
+            "Processing Status": "Completed", "Notes": "",
+        },
+        {
+            "Category": "Tax Document",
+            "Document Date": "2025-02-15", "Document Title": "1099-DIV",
+            "Document Summary": "1099-DIV", "Account": acct,
+            "PDF Filename": new_path.name, "PDF Full Path": str(new_path),
+            "Processing Status": "Completed", "Notes": "",
+        },
+    ])
+    app.progress.update("tax-2025", {
+        "date": "2025-02-15", "category": "Tax Document", "summary": "1099-DIV",
+        "title": "1099-DIV", "account": acct,
+        "pdf_path": str(new_path), "pdf_filename": new_path.name,
+        "downloaded_ok": True, "state": "Completed",
+    })
+
+    # kind_filename_patterns removed; fallback uses {account}/{year}/{date} {kind}.
+    cfg = {
+        "output_dir": str(app.out),
+        "documents_dir": str(app.docs),
+        "kind_folders": False,
+        "filename_pattern": "{account}/{year}/{date:yyyy-mm-dd}[ {kind}][ ({part})]",
+    }
+    app.cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    app.config = storage.load_config(app.cfg_path)
+    app.config["max_path_length"] = max(240, len(str(app.docs)) + 120)
+
+    code, said = app.rename(apply_changes=True)
+    assert code == 0, said
+    pdfs = app.pdfs()
+    assert pdfs[new_body].startswith(f"{acct}/2025/2025-02-15 Tax Document"), pdfs
+    assert pdfs[old_body].startswith(f"{acct}/2025/2025-02-15 Tax Document"), pdfs
+
+
+def test_move_archive_up_to_parent_folder_moves_files_out_of_child_archive(
+    tmp_path, monkeypatch
+):
+    """Changing documents_dir from /docs/Archive up to /docs with an override
+    active must move /docs/Archive/Tax Documents/2025/... to
+    /docs/Tax Documents/2025/... instead of thinking it is already in /docs."""
+    tax_yearly = "Tax Documents/{year}/{date:yyyy-mm-dd}[ {kind}][ ({part})]"
+    app = _FlatBrokerage(tmp_path)
+    parent_docs = app.docs
+    child_archive = parent_docs / "Archive"
+    child_archive.mkdir(parents=True)
+    # Point initial documents_dir at /docs/Archive.
+    app.docs = child_archive
+    cfg = {
+        "output_dir": str(app.out),
+        "documents_dir": str(child_archive),
+        "kind_folders": False,
+        "filename_pattern": YEARLY,
+        "filename_pattern_statements": YEARLY,
+        "kind_filename_patterns": {"Tax Document": tax_yearly},
+    }
+    app.cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    app.config = storage.load_config(app.cfg_path)
+    app.config["max_path_length"] = max(240, len(str(child_archive)) + 120)
+    app.paths = storage.Paths(app.out)
+    app.saved("tax-2025", "2025-02-15", "Tax Document", "1099-DIV")
+    app.paths.remember_documents()
+
+    # Now change documents_dir UP to the parent folder /docs.
+    cfg["documents_dir"] = str(parent_docs)
+    app.cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    app.config = storage.load_config(app.cfg_path)
+    app.config["max_path_length"] = max(240, len(str(parent_docs)) + 120)
+    app.paths = storage.Paths(app.out)
+
+    monkeypatch.setenv(renaming.MOVE_DOCUMENTS_ENV, "1")
+    code, said = app.rename(apply_changes=True)
+    assert code == 0, said
+    moved = {p.read_bytes(): p.relative_to(parent_docs).as_posix()
+             for p in parent_docs.rglob("*.pdf")}
+    assert moved == {
+        app.docs_by_key["tax-2025"]: "Tax Documents/2025/2025-02-15 Tax Document.pdf",
+    }
+    app.assert_ledgers_match()
