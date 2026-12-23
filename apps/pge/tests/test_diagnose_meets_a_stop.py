@@ -11,6 +11,7 @@ made up.
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,6 +20,39 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import storage  # noqa: F401  binds this provider's AppSpec
 import pge_docs
 from paperpull_core import pressing
+
+
+@pytest.mark.parametrize("owner, directory", [
+    ("Title Turner", "out"),
+    ("Morgan Page", "out"),
+    ("June Price", "June Price"),
+])
+def test_diagnose_keeps_its_fields_and_masks_the_announced_path(
+        tmp_path, monkeypatch, capsys, owner, directory):
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"owner": owner, "output_dir": str(tmp_path / directory)}),
+                      encoding="utf-8")
+    monkeypatch.setattr(pge_docs.App, "_setup_logging", lambda _: None)
+    app = pge_docs.App(pge_docs.build_parser().parse_args(["--config", str(config), "--diagnose"]))
+    app.page = lambda: SimpleNamespace(
+        url="https://myaccount.pge.com/", title=lambda: "April Bill",
+        locator=lambda _: SimpleNamespace(count=lambda: 0),
+        get_by_role=lambda _: SimpleNamespace(count=lambda: 0), screenshot=lambda **_: b"")
+    monkeypatch.setattr(pge_docs.site, "goto_documents", lambda _: True)
+    monkeypatch.setattr(pge_docs.site, "looks_signed_out", lambda _: False)
+    monkeypatch.setattr(pge_docs.site, "detect_security_challenge", lambda _: None)
+    monkeypatch.setattr(pge_docs.site, "collect_download_docs", lambda _: [])
+
+    app.cmd_diagnose()
+
+    said = capsys.readouterr().out
+    assert "Page title: aaaaa aaaa" in said
+    path = app.paths.diagnostics / "diagnose-documents.json"
+    assert path.is_relative_to(tmp_path / directory)
+    assert f"Wrote diagnostic report: {str(path).replace('June Price', '[name] [name]')}" in said
+    report = json.loads(path.read_text(encoding="utf-8"))
+    assert report["title"] == "aaaaa aaaa"
+    assert report["documents_page_found"] is True
 
 
 def test_diagnose_that_meets_a_stop_still_writes_its_files(tmp_path, monkeypatch, capsys):

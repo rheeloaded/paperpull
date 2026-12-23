@@ -13,6 +13,7 @@ the run was given. It reads the apps folder only when one of those paths
 holds every app.
 """
 import os
+import sys
 
 import pytest
 
@@ -118,3 +119,18 @@ def pytest_sessionstart(session):
                 reached.append(suite)
     if len(reached) > 1:
         raise pytest.UsageError(refusal(reached))
+
+
+@pytest.fixture(autouse=True)
+def _no_owner_name_carries_over():
+    """Keep owner words set by broader fixtures and undo changes a test makes.
+
+    Look up the core without importing it for suites that never load it."""
+    redact = sys.modules.get("paperpull_core.redact")
+    before = list(redact._PRIVATE_WORDS) if redact is not None else []
+    owner = redact.owner_words() if redact is not None else []
+    yield
+    redact = sys.modules.get("paperpull_core.redact")
+    if redact is not None:
+        redact.set_private_words(before)
+        redact.set_owner_words(" ".join(owner))
