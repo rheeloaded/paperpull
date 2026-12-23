@@ -50,11 +50,15 @@ before releasing.
 ## Release checks
 
 The Ubuntu workflow smoke-tests the extracted package, validates the
-desktop entry and runs lintian. The publisher checks the selected tag run,
-its attempt and artifact, the package checksum, inspected control fields
-and recorded lock hash. For regular releases it verifies the uploaded
-Ubuntu package and checksum on the draft and verifies the public list
-after publishing. The public checksum is named `SHA256SUMS-ubuntu.txt`.
+desktop entry and runs `lintian --fail-on error`. The package ships path-scoped
+overrides for the private Python runtime, bundled wheel libraries and
+Playwright's CLI, which uses its own Node interpreter.
+
+The publisher checks the selected tag run, its attempt and artifact, the
+package checksum, inspected control fields and recorded lock hash.
+For regular releases it verifies the uploaded Ubuntu package and checksum
+on the draft and verifies the public list after publishing. The public
+checksum is named `SHA256SUMS-ubuntu.txt`.
 Use a new release version if package bytes need to change.
 
 Complete the [clean Ubuntu desktop VM checks](ubuntu-deb-design.md#clean-ubuntu-2404-lts-desktop-vm)

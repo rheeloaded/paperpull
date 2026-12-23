@@ -20,6 +20,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- The Ubuntu installer is smaller after removing unused Tcl/Tk libraries and scripts.
+
 - On Ubuntu, the panel shows update and removal notices in its usual style
   and quits once current work finishes. PaperPull opens sign-in tabs only in
   the Chrome session it verified, even when the account's folder name contains

@@ -67,9 +67,9 @@ def command(*args, cwd=REPO) -> str:
 
 
 def runtime_source(path: Path) -> bool:
-    """Python's and Tcl's own modules, such as http/cookies.py and tcl9.0/history.tcl."""
+    """Python's own modules, such as http/cookies.py."""
     return (path.parts[:5] == ("usr", "lib", "paperpull", "python", "lib")
-            and path.suffix in (".py", ".tcl"))
+            and path.suffix == ".py")
 
 
 def private(path: Path) -> bool:
@@ -130,6 +130,25 @@ def code(stage: Path) -> Path:
     ico = REPO / "packaging/paperpull.ico"
     copy(ico, app / "paperpull.ico")
     put(stage / f"usr/share/icons/hicolor/256x256/apps/{DESKTOP}.png", ico_largest_png(ico))
+    put(stage / "usr/share/lintian/overrides/paperpull", """\
+# The private python-build-standalone runtime and wheels ship these binaries as built.
+unstripped-binary-or-object [usr/lib/paperpull/python/*]
+
+# The private runtime and wheels ship shared libraries with executable permissions.
+shared-library-is-executable * [usr/lib/paperpull/python/*.so*]
+
+# python-build-standalone and the wheels bundle their own copies of these libraries.
+embedded-library * [usr/lib/paperpull/python/*]
+
+# Standard library scripts run with the private python-build-standalone interpreter.
+python3-script-but-no-python3-dep * [usr/lib/paperpull/python/lib/python3.12/*.py]
+
+# cgi.py is a Python module in the private runtime.
+shell-script-fails-syntax-check [usr/lib/paperpull/python/lib/python3.12/cgi.py]
+
+# Playwright invokes its CLI with the Node interpreter shipped in its wheel.
+missing-dep-for-interpreter * [usr/lib/paperpull/python/lib/python3.12/site-packages/playwright/driver/package/cli.js]
+""")
     return app
 
 
@@ -264,6 +283,13 @@ def prune(runtime: Path) -> None:
     for path in (runtime / "include", runtime / "share/man", runtime / "lib/pkgconfig"):
         if path.exists():
             shutil.rmtree(path)
+    lib = runtime / "lib"
+    for path in (*lib.glob("libtcl*"), *lib.glob("libtk*"), lib / "tcl9.0", lib / "tk9.0",
+                 *lib.glob("python3.12/lib-dynload/_tkinter*.so")):
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink(missing_ok=True)
     for path in sorted(runtime.rglob("*"), reverse=True):
         if path.is_symlink():
             continue

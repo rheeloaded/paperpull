@@ -1,5 +1,6 @@
 """Build a tiny Ubuntu payload with invented files and inspect the result."""
 import gzip
+import re
 import shutil
 import struct
 import subprocess
@@ -133,16 +134,53 @@ def test_ubuntu_resolves_system_dependencies_from_staged_elf(tmp_path, monkeypat
     assert "libc6 (>= " in build.libraries(stage, tmp_path)
 
 
-@pytest.mark.parametrize("rel", ["usr/lib/paperpull/python/lib/python3.12/http/cookies.py",
-                                "usr/lib/paperpull/python/lib/tcl9.0/history.tcl"])
-def test_ubuntu_payload_keeps_the_runtime_modules_named_like_browser_files(tmp_path, rel):
-    build.put(tmp_path / rel, "invented")
+def test_ubuntu_payload_writes_overrides_only_for_the_bundled_runtime(tmp_path, monkeypatch):
+    monkeypatch.setattr(build, "tracked_files", lambda: [])
+    build.code(tmp_path)
+    overrides = tmp_path / "usr/share/lintian/overrides/paperpull"
+    tags = set()
+    for line in overrides.read_text().splitlines():
+        if not line or line.startswith("#"):
+            continue
+        match = re.fullmatch(r"([a-z0-9-]+) (?:\* )?\[(usr/lib/paperpull/python/[^\[\]\s]+)\]", line)
+        assert match, line
+        tag, path = match.groups()
+        assert ".." not in Path(path).parts
+        if tag == "missing-dep-for-interpreter":
+            assert path == "usr/lib/paperpull/python/lib/python3.12/site-packages/playwright/driver/package/cli.js"
+        tags.add(tag)
+    assert tags == {"unstripped-binary-or-object", "shared-library-is-executable", "embedded-library",
+                    "python3-script-but-no-python3-dep", "shell-script-fails-syntax-check",
+                    "missing-dep-for-interpreter"}
+
+
+def test_ubuntu_prunes_unused_tcl_and_tk(tmp_path):
+    removed = ["lib/libtcl9.0.so", "lib/libtcl9tk9.0.so", "lib/libtk9.0.so",
+               "lib/tcl9.0/history.tcl", "lib/tk9.0/tk.tcl",
+               "lib/python3.12/lib-dynload/_tkinter.cpython-312-x86_64-linux-gnu.so"]
+    retained = ["bin/python3", "lib/libpython3.12.so.1.0",
+                "lib/python3.12/lib-dynload/_ssl.cpython-312-x86_64-linux-gnu.so"]
+    for rel in removed + retained:
+        build.put(tmp_path / rel, b"invented")
+    link = tmp_path / "lib/libtcl.so"
+    link.symlink_to("libtcl9.0.so")
+    build.prune(tmp_path)
+    assert not any((tmp_path / rel).exists() for rel in removed)
+    assert not (tmp_path / "lib/tcl9.0").exists()
+    assert not (tmp_path / "lib/tk9.0").exists()
+    assert not link.is_symlink()
+    assert all((tmp_path / rel).read_bytes() == b"invented" for rel in retained)
+
+
+def test_ubuntu_payload_keeps_the_runtime_module_named_like_a_browser_file(tmp_path):
+    build.put(tmp_path / "usr/lib/paperpull/python/lib/python3.12/http/cookies.py", "invented")
     build.normalize(tmp_path, 1_700_000_000)
     build.audit(tmp_path)
 
 
 @pytest.mark.parametrize("rel", ["usr/lib/paperpull/python/lib/History",
                                 "usr/lib/paperpull/python/lib/cookies.json",
+                                "usr/lib/paperpull/python/lib/tcl9.0/history.tcl",
                                 "usr/lib/paperpull/gui/cookies.py"])
 def test_ubuntu_payload_still_refuses_browser_files_beside_the_runtime(tmp_path, rel):
     build.put(tmp_path / rel, "invented")
