@@ -614,14 +614,30 @@ def test_no_setting_that_names_a_computer_travels_for_any_provider():
     kept home in MACHINE_KEYS or known here to belong to the account."""
     migrate = app_module._migrate_module()
     belongs_to_the_account = {"base_url"}       # UKG's employer address
+    relative_names = {("ing", "home_account_folder")}  # a name inside the document kind
     templates = app_module._templates_root()
     seen = []
     for d in sorted(templates.iterdir()):
         if not (d / "config.example.json").is_file():
             continue
         for key in migrate.settings_allowed(d):
-            if key in belongs_to_the_account:
+            if key in belongs_to_the_account or (d.name, key) in relative_names:
                 continue
             if key.endswith(("_dir", "_folder", "_path", "_file", "_profile", "_url", "_port")):
                 seen.append((d.name, key))
     assert not seen, seen
+
+
+@pytest.mark.parametrize("folder", ["Alex Muster", "", "..", "../outside", "a/b", "a\\b",
+                                     " trailing ", False])
+def test_ing_home_folder_travels_only_as_a_safe_relative_name(folder):
+    migrate = app_module._migrate_module()
+    install = app_module._templates_root() / "ing"
+    cfg = _config(install, "config.example.json")
+    assert "home_account_folder" in migrate.settings_allowed(install)
+    settings = migrate.settings_of(install, {**cfg, "home_account_folder": folder})
+    applied = migrate.settings_to_apply(install, cfg, settings)
+    if folder in ("Alex Muster", "") and isinstance(folder, str):
+        assert applied["home_account_folder"] == folder
+    else:
+        assert "home_account_folder" not in applied
