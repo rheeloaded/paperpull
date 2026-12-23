@@ -31,7 +31,7 @@ sys.path.insert(0, str(APP))
 
 import storage  # noqa: F401  binds this provider's AppSpec
 import comdirect_docs
-from paperpull_core import run_reporting
+from paperpull_core import run_reporting, signin_watch
 from paperpull_core.models import State
 import comdirect_site as site
 
@@ -1375,11 +1375,18 @@ def test_a_dialog_shown_over_the_list_stops_it_and_its_field_is_never_read(open_
     dialog = ('<div role="dialog" aria-modal="true" aria-label="Sicherheitsabfrage"><input data-trap '
               'autocomplete="one-time-code" name="q" value="123456"></div>')
     page = open_page(Served(page_html(row("one"), after=dialog + TRAP)))
+    ready = site.RUN_READY
+    rows = page.locator(ready["selector"])
+    assert rows.count() == 1
+    assert rows.evaluate_all(signin_watch._COUNT_CLEAR_ROWS_JS, ready["dialog_selectors"]) == 0
     _stops(page, "dialog_shown")
     assert page.evaluate("window.reads") == 0
     # A dialog not shown, as every row's own panel is, is no stop.
     hidden = dialog.replace('<div role="dialog"', '<div role="dialog" style="display:none"')
-    assert len(site.list_documents(open_page(Served(page_html(row("one"), after=hidden))))) == 1
+    page = open_page(Served(page_html(row("one"), after=hidden)))
+    rows = page.locator(ready["selector"])
+    assert rows.evaluate_all(signin_watch._COUNT_CLEAR_ROWS_JS, ready["dialog_selectors"]) == 1
+    assert len(site.list_documents(page)) == 1
 
 
 @pytest.mark.parametrize("field, filtered", [
@@ -1961,8 +1968,8 @@ def test_the_shape_counts_reach_the_failure_file_as_written():
 
 def test_a_run_on_a_signed_in_page_other_than_the_postbox_stops_and_records_nothing(
         servers, tmp_path, monkeypatch):
-    """The sign-in watcher may start a run before the PostBox is open. It
-    stops with no_visible_rows, and nothing is asked or recorded."""
+    """A manual run before the PostBox opens stops with no_visible_rows.
+    Nothing is asked or recorded."""
     start, own, other = servers
     page = start('<!doctype html><title>Finanzübersicht</title><main><h1>Übersicht</h1>'
                  '<table><tr><td>Girokonto</td><td>01.07.2026</td></tr></table></main>')

@@ -470,10 +470,11 @@ such as `~/Documents/Amex`, is in your home folder. That holds wherever
 the run is started from, so a run started in another folder works in the
 app's folder, as the panel's runs do.
 
-`paperpull` is `paperpull.bat` on Windows and `./paperpull` on macOS and
-Linux, or `python paperpull.py` anywhere. In the installed Mac app it is
-`/Applications/PaperPull.app/Contents/Resources/paperpull`, and in the
-installed Windows app it is `paperpull.bat` in the folder PaperPull was
+From the checkout's root folder, `paperpull` is `paperpull.bat` on Windows,
+`./paperpull` on macOS and Linux, or `python paperpull.py` on any platform.
+The installed Mac app provides
+`/Applications/PaperPull.app/Contents/Resources/paperpull`. The installed
+Windows app provides `paperpull.bat` in the folder PaperPull was
 installed to, `%LOCALAPPDATA%\PaperPull` unless you chose another. Both work
 on the same installs the panel does. It finds the app by folder name,
 slug or provider, runs it on the right Python, and passes anything else
@@ -1088,7 +1089,7 @@ Every contribution keeps the **read-only, local, no-credentials** design, see
 
 - ✅ All **one hundred twenty-five** apps pass their tests, the one hundred two that are
   supported, the seventeen still waiting for a tester and the CIBC, MBNA,
-  Progressive, Office Depot, Sam's Club and Rocket Mortgage shells, 65,168 of them
+  Progressive, Office Depot, Sam's Club and Rocket Mortgage shells, 65,219 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).

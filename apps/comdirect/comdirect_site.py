@@ -300,6 +300,14 @@ ROWS = ('tr:not(:has(tr)):has(a[href][target][aria-label])'
 TITLE_LINK = "a[href][target][aria-label]"
 ROW_MENU = '[role="combobox"][aria-expanded]'
 
+POSTBOX_PATH = "/itx/posteingangsuche"
+RUN_READY = {
+    "url": BASE + POSTBOX_PATH,
+    "selector": ROWS + ":visible",
+    "dialog_selectors": [ROWS, ROW_MENU],
+    "instruction": "After signing in, open the PostBox (Postfach, at the top right).",
+}
+
 FALLBACK = {"document rows": ROWS}
 
 # An id in a title link's path, /id/ and the id.
@@ -1164,7 +1172,7 @@ _SHAPE_JS = r"""(parts) => {
   // Only whether the tab is at the PostBox's address, a fixed path and never
   // a word of the page, so a failure file says which page a run began on.
   return {href: location.href, on_postbox_address:
-            location.pathname === '/itx/posteingangsuche' ? 1 : 0,
+            location.pathname === parts.path ? 1 : 0,
           tables_shown: n('table'), table_rows_shown: n('tr'),
           row_links_shown: n(parts.link), row_menus_shown: n(parts.menu),
           dialogs_shown: n('[role="dialog"], [role="alertdialog"], dialog[open]')};
@@ -1194,7 +1202,7 @@ def shape_facts(page) -> dict:
         before = page.url or ""
         if not is_safe_url(before):
             return {}
-        got = page.evaluate(_SHAPE_JS, {"link": TITLE_LINK, "menu": ROW_MENU})
+        got = page.evaluate(_SHAPE_JS, {"link": TITLE_LINK, "menu": ROW_MENU, "path": POSTBOX_PATH})
         after = page.url or ""
         if after != before or not is_safe_url(after) or not is_safe_url(str(got.get("href"))):
             return {}

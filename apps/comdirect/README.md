@@ -174,15 +174,15 @@ download marks a document read at comdirect is not known.
 
 1. Install PaperPull from the [latest release](https://github.com/rheeloaded/paperpull/releases/latest).
 2. On Accounts, click **Add a provider**, tick **comdirect** and open its
-   row. Click **Open sign-in window**. PaperPull then says Get new documents starts
-   by itself once you have signed in, which would download **every**
-   document in scope. For a first test, press **Stop waiting** before you
-   sign in. Then sign in yourself and answer any code comdirect sends.
-3. Open the **PostBox** in that window and leave it there. Clear any period
+   row. Click **Open sign-in window**. PaperPull waits for you to sign in
+   and open the PostBox before starting Get new documents, which would
+   download **every** document in scope. For a first test, press **Stop
+   waiting** before you sign in. Then sign in yourself and answer any code
+   comdirect sends.
+3. Open the **PostBox** in that window, enter the TAN if comdirect asks for
+   it and leave the tab open when the documents show. Clear any period
    or document type filter there first, and leave one document unread, so
-   Diagnose's count of unread rows can be checked. If a run starts
-   before you have opened the PostBox, it stops harmlessly and records
-   nothing; open the PostBox and press **Get new documents**.
+   Diagnose's count of unread rows can be checked.
 4. In PaperPull, open **More**, then **Get help**, and press **Make the report**. It
    presses nothing and asks for nothing. It writes
    `Diagnostics/diagnose-documents.json` and a `survey-diagnose-*.json`
