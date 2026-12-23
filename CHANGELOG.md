@@ -78,6 +78,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   even if you opened a symlinked app folder. It uses the same Python as sign-in
   when the app's own Python lacks execute permission or the checkout still has
   a Windows environment.
+- The panel waits for you to finish TAN verification and open comdirect's
+  PostBox. On newer installs it also waits for documents to show, leaves browser
+  prompts for you during the check, and retries brief connection failures (#336).
 
 ## [0.81.0] - 2026-12-20
 

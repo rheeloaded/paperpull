@@ -1,5 +1,4 @@
-"""Whether a person has finished signing in, from their window's address and
-title alone, for every provider there is.
+"""Whether a person has finished signing in and reached the page the app needs.
 
 The panel starts Get new by itself once the person is signed in
 (signin_watch), and a provider has 81 ways of signing in. So the rule is held
@@ -10,10 +9,14 @@ cannot tell is named, so a provider that stops being told is noticed.
 """
 import importlib
 import json
+import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -39,6 +42,7 @@ PUBLIC = watch.plan_for("https://www.shop.example/",
 OWN = watch.plan_for("https://acct.example/billing",
                      {"login": "https://acct.example/billing", "documents": "https://acct.example/billing"},
                      ["/signin"])
+READY = {"url": "https://bank.example/docs", "selector": "table tr:visible"}
 
 
 def tab(url, title="Your account"):
@@ -127,6 +131,215 @@ def test_a_provider_with_no_way_to_tell_has_no_plan():
     assert watch.plan_for("nowhere", {}, []) is None
 
 
+def test_the_ready_page_can_have_a_query():
+    page = READY["url"] + "?view=all"
+    assert settles(dict(BANK, ready=READY), tab(page, "PostBox"))
+
+
+def test_a_challenge_in_the_ready_pages_query_holds_the_wait(monkeypatch):
+    current = tab(READY["url"] + "?challenge=otp", "PostBox")
+    monkeypatch.setattr(watch, "read_tabs", lambda port: [current])
+    monkeypatch.setattr(watch, "_probe_ready_page", lambda port, ready, python: True)
+    w = watch.Watch(dict(BANK, ready=READY))
+    assert [w.poll(9238) for _ in range(SETTLED)] == [False] * SETTLED
+
+    current["url"] = READY["url"]
+    assert [w.poll(9238) for _ in range(SETTLED)] == [False] * (SETTLED - 1) + [True]
+
+
+def test_sign_in_markers_hold_the_wait_even_at_the_ready_address():
+    plan = dict(BANK, ready=READY)
+    assert not settles(plan, tab(READY["url"], "PostBox – Security check"))
+    assert not settles(dict(plan, markers=["/docs"]), tab(READY["url"], "PostBox"))
+
+
+_CDP_STAND_IN = (Path(__file__).parent / "fixtures" / "signin_watch_cdp.js").read_text(encoding="utf-8")
+
+
+def _version_reply(url, timeout):
+    assert url == "http://127.0.0.1:9238/json/version"
+    return StringIO('{"webSocketDebuggerUrl":"ws://127.0.0.1:9238/browser"}')
+
+
+@pytest.fixture()
+def ready_browser(monkeypatch, tmp_path):
+    fake = {"endpoint": "ws://127.0.0.1:9238/browser",
+            "tab": tab(READY["url"], "PostBox"), "selector": "table tr", "transcript": str(tmp_path / "cdp")}
+    run = subprocess.run
+
+    def with_stand_in(cmd, **options):
+        assert cmd[1] == "-e"
+        options["env"]["PAPERPULL_TEST_CDP"] = json.dumps(fake)
+        options["stderr"] = subprocess.PIPE
+        result = run([*cmd[:-1], _CDP_STAND_IN + cmd[-1]], **options)
+        assert not result.stderr, result.stderr.decode()
+        return result
+
+    monkeypatch.setattr(browser_launcher, "open_local", _version_reply)
+    monkeypatch.setattr(subprocess, "run", with_stand_in)
+    return fake
+
+
+def test_the_ready_probe_leaves_browser_defaults_alone(ready_browser):
+    assert watch._shows_ready_page(9238, READY)
+    assert Path(ready_browser["transcript"]).read_text().splitlines() == [
+        "Target.getBrowserContexts", "Target.getTargets", "Target.attachToTarget",
+        "Page.getFrameTree", "Page.createIsolatedWorld", "Runtime.evaluate", "Target.getTargetInfo",
+    ]
+
+
+def _watch_fresh_page(monkeypatch, ready=READY):
+    monkeypatch.setattr(watch, "read_tabs", lambda port: [tab(ready["url"], "PostBox")])
+    monkeypatch.setattr(watch, "_probe_ready_page",
+                        lambda port, ready, python: watch._shows_ready_page(port, ready))
+    w = watch.Watch(dict(BANK, ready=ready))
+    for _ in range(SETTLED - 1):
+        assert w.poll(9238) is False
+    return w
+
+
+def test_a_challenge_after_reading_the_tabs_keeps_the_wait_open(ready_browser, monkeypatch):
+    w = _watch_fresh_page(monkeypatch)
+    ready_browser["tab"]["url"] = READY["url"] + "?challenge=otp"
+    assert w.poll(9238) is False
+    ready_browser["tab"]["url"] = READY["url"] + "?view=all"
+    ready_browser["after"] = tab(READY["url"] + "?challenge=otp", "PostBox")
+    assert w.poll(9238) is False
+    del ready_browser["after"]
+    assert w.poll(9238) is True
+
+
+@pytest.mark.parametrize("challenge", ["Security check", "TAN eingeben", "TAN-Eingabe",
+                                       "photoTAN", "pushTAN", "Freigabe"])
+def test_a_security_title_at_the_same_address_keeps_the_wait_open(ready_browser, monkeypatch, challenge):
+    w = _watch_fresh_page(monkeypatch)
+    # The tab list and target still say PostBox. The inline step keeps the old rows.
+    ready_browser["title"] = f"PostBox – {challenge}"
+    assert w.poll(9238) is False
+    ready_browser["title"] = "PostBox"
+    assert w.poll(9238) is True
+
+
+def test_the_ready_probe_does_not_attach_a_playwright_page(ready_browser, monkeypatch):
+    from playwright import sync_api
+
+    def attaches_pages():
+        pytest.fail("Attaching a page can dismiss its open native dialog")
+
+    monkeypatch.setattr(sync_api, "sync_playwright", attaches_pages)
+    ready_browser["native"] = True
+    assert watch._shows_ready_page(9238, READY) is False
+    assert Path(ready_browser["transcript"]).read_text().splitlines()[-1] == "Runtime.evaluate"
+    ready_browser["native"] = False
+    assert watch._shows_ready_page(9238, READY) is True
+
+
+@pytest.mark.parametrize("provider", ["bank", "comdirect"])
+def test_old_playwright_waits_for_the_documents_address(provider, providers, monkeypatch, capsys):
+    from playwright.sync_api import BrowserType
+
+    def old_connect(self, url, *, timeout):
+        pytest.fail("The sign-in wait must leave this browser alone")
+
+    def probe(port, ready, python):
+        pytest.fail("The sign-in wait must leave this browser alone")
+
+    sites = {
+        "bank": SimpleNamespace(URLS={"login": BANK["start"], "documents": READY["url"]},
+                                LOGIN_URL_MARKERS=BANK["markers"], RUN_READY=READY),
+        "comdirect": providers["comdirect"],
+    }
+    site = sites[provider]
+    mark = "ab" * 16
+    monkeypatch.setitem(sys.modules, f"{provider}_site", site)
+    monkeypatch.setenv("PAPERPULL_RUN_MARK", mark)
+    monkeypatch.setattr(BrowserType, "connect_over_cdp", old_connect)
+    monkeypatch.setattr(watch, "_probe_ready_page", probe)
+    start = site.URLS["login"]
+    watch.announce(start)
+    said = capsys.readouterr().out
+    assert said.startswith(watch.PLAN_PREFIX + mark + " ")
+    plan = json.loads(said.split(" ", 2)[2])
+
+    current = tab(start, "Sign in")
+    monkeypatch.setattr(watch, "read_tabs", lambda port: [current])
+    w = watch.Watch(plan)
+    assert w.poll(9238) is False
+    overview = site.RUN_READY["url"].rsplit("/", 1)[0] + "/overview"
+    current.update(tab(overview, "Finanzübersicht"))
+    assert [w.poll(9238) for _ in range(SETTLED)] == [False] * SETTLED
+    current.update(tab(site.RUN_READY["url"], "Documents"))
+    assert [w.poll(9238) for _ in range(SETTLED)] == [False] * (SETTLED - 1) + [True]
+
+
+def test_a_tab_closed_during_the_count_can_be_replaced(ready_browser, monkeypatch):
+    w = _watch_fresh_page(monkeypatch)
+    ready_browser["error"] = "Session with given id not found."
+    assert w.poll(9238) is False
+    del ready_browser["error"]
+    assert w.poll(9238) is True
+
+
+def test_a_postbox_reload_during_the_count_keeps_the_wait_open(ready_browser, monkeypatch):
+    w = _watch_fresh_page(monkeypatch, dict(READY, dialog_selectors=["table tr", "button"]))
+    ready_browser["error"] = "Execution context was destroyed, most likely because of a navigation"
+    assert w.poll(9238) is False
+    del ready_browser["error"]
+    ready_browser["empty"] = True
+    assert w.poll(9238) is False
+    ready_browser["empty"] = False
+    assert w.poll(9238) is True
+
+
+def test_an_unexpected_ready_probe_error_is_not_treated_as_no_rows(ready_browser):
+    ready_browser["error"] = "Unexpected probe error"
+    with pytest.raises(watch.ReadyProbeFailed, match="Could not check the documents page"):
+        watch._shows_ready_page(9238, READY)
+
+
+def test_a_reset_during_the_ready_probe_can_be_retried(ready_browser, monkeypatch):
+    w = _watch_fresh_page(monkeypatch)
+    ready_browser["reset"] = True
+    assert w.poll(9238) is False
+    ready_browser["reset"] = False
+    assert w.poll(9238) is True
+
+
+@pytest.mark.parametrize("stage", ["connect", "count", "shutdown"])
+def test_the_ready_probe_has_one_time_limit(monkeypatch, tmp_path, stage):
+    reached = tmp_path / "reached"
+    fake = {"endpoint": "ws://127.0.0.1:9238/browser",
+            "tab": tab(READY["url"], "PostBox"), "selector": "table tr", "stall": stage,
+            "transcript": str(tmp_path / "cdp"), "reached": str(reached)}
+    stand_in = """
+from io import StringIO
+from paperpull_core import browser, signin_watch
+browser.open_local = lambda url, timeout: StringIO('{"webSocketDebuggerUrl":"ws://127.0.0.1:9238/browser"}')
+signin_watch._READ_READY_CDP_JS = %r + signin_watch._READ_READY_CDP_JS
+""" % _CDP_STAND_IN
+    run = subprocess.run
+
+    def with_stand_in(cmd, **kwargs):
+        if cmd[1] == "-e":
+            return run(cmd, **kwargs)
+        cmd = [*cmd[:-1], "import sys; sys.path.insert(0, %r)\n" % str(REPO / "core")
+               + stand_in + cmd[-1]]
+        return run(cmd, **kwargs)
+
+    monkeypatch.setenv("PAPERPULL_TEST_CDP", json.dumps(fake))
+    monkeypatch.setattr(subprocess, "run", with_stand_in)
+    monkeypatch.setattr(watch, "READY_PROBE_SECONDS", 1.5)
+    monkeypatch.setattr(watch, "read_tabs", lambda port: [tab(READY["url"])])
+    w = watch.Watch(dict(BANK, ready=READY))
+    for _ in range(SETTLED - 1):
+        assert not w.poll(9238)
+    started = time.monotonic()
+    result = w.poll(9238)
+    assert reached.exists()
+    assert time.monotonic() - started < 3
+    assert result is False
+
+
 # -- every provider ---------------------------------------------------------------
 
 # Their sign-in leaves no address to tell it by, so the window is left to the
@@ -191,6 +404,15 @@ def _plan(site):
     urls = site.URLS
     start = urls.get("login") or urls.get("documents") or urls.get("home") or ""
     return watch.plan_for(start, urls, getattr(site, "LOGIN_URL_MARKERS", ()) or ())
+
+
+def test_a_blocking_dialog_keeps_the_postbox_waiting(providers, ready_browser):
+    site = providers["comdirect"]
+    ready = site.RUN_READY
+    ready_browser.update(tab=tab(ready["url"], "PostBox"), selector=site.ROWS, menu=site.ROW_MENU, covered=True)
+    assert watch._shows_ready_page(9238, ready) is False
+    ready_browser["covered"] = False
+    assert watch._shows_ready_page(9238, ready) is True
 
 
 def test_every_provider_is_watched_or_is_named_as_one_that_cannot_be(providers):
@@ -359,6 +581,26 @@ def test_a_real_window_is_watched_through_its_debugging_port(site, tab_in_a_brow
     assert not any(looks())
     page.goto(site + "/accounts")
     assert any(looks())
+
+
+def test_a_native_prompt_stays_open_through_the_ready_probe(tab_in_a_browser, site):
+    ctx, url = tab_in_a_browser
+    port = int(url.rsplit(":", 1)[1])
+    address = site + "/accounts"
+    ready = dict(READY, url=address)
+    page = ctx.new_page()
+    page.goto(address)
+    page.set_content("<title>PostBox</title><table><tr><td>Document</td></tr></table>")
+    assert watch._probe_ready_page(port, ready, sys.executable) is True
+
+    with page.expect_event("dialog") as pending:
+        page.evaluate("() => { setTimeout(() => { window.answer = prompt('Verification'); }, 0); }")
+    dialog = pending.value
+    assert watch._probe_ready_page(port, ready, sys.executable) is False
+    # Only the test's own dialog handler closes the prompt.
+    dialog.dismiss()
+    assert page.evaluate("window.answer") is None
+    assert watch._probe_ready_page(port, ready, sys.executable) is True
 
 
 def test_no_browser_on_the_port_is_no_list():
