@@ -50,6 +50,7 @@ import time
 from typing import Optional
 
 from .failure import _count, _enum, _only_safe, _step, error_kind
+from .words import Fixed, _fixed_fields
 
 # A run that saves two hundred documents does not need two hundred
 # thousand entries, and a file nobody can open helps nobody. The oldest
@@ -160,9 +161,11 @@ class Journal:
     # -- writing -----------------------------------------------------------
 
     def _add(self, entry: dict) -> None:
+        # An entry's kind is the code's own word, read back by name.
+        entry["kind"] = Fixed(entry["kind"])
         entry["at_ms"] = _count((time.time() - self._started) * 1000)
         entry["i"] = len(self.entries) + self.dropped
-        self.entries.append(entry)
+        self.entries.append(_fixed_fields(**entry))
         while len(self.entries) > self.limit:
             self.entries.pop(0)
             self.dropped += 1
@@ -231,12 +234,11 @@ class Journal:
             from .ready import OUTCOMES, STRATEGIES
             attempts = []
             for a in list(getattr(readiness, "attempts", ()))[:12]:
-                attempts.append({
-                    "strategy": _enum(getattr(a, "strategy", ""),
-                                      STRATEGIES),
-                    "outcome": _enum(getattr(a, "outcome", ""), OUTCOMES),
-                    "ms": _count(getattr(a, "ms", 0)),
-                })
+                attempts.append(_fixed_fields(
+                    strategy=_enum(getattr(a, "strategy", ""), STRATEGIES),
+                    outcome=_enum(getattr(a, "outcome", ""), OUTCOMES),
+                    ms=_count(getattr(a, "ms", 0)),
+                ))
             winner = getattr(readiness, "winner", "")
             self._add({
                 "kind": "waited",
@@ -269,8 +271,7 @@ class Journal:
             for name, _sel in self._pairs:
                 value = raw.get(name)
                 if isinstance(value, list) and len(value) == 2:
-                    counts[name] = {"matched": _count(value[0]),
-                                    "visible": _count(value[1])}
+                    counts[name] = _fixed_fields(matched=_count(value[0]), visible=_count(value[1]))
                 else:
                     counts[name] = None
             entry["watching"] = counts
@@ -284,7 +285,7 @@ class Journal:
             url = page.url or "" if page else ""
         except Exception:
             url = ""
-        entry["route_change"] = _route_change(self._last_url, url)
+        entry["route_change"] = Fixed(_route_change(self._last_url, url))
         self._last_url = url
         self._add(entry)
         return entry
@@ -293,8 +294,8 @@ class Journal:
 
     def report(self) -> dict:
         """The journal as it goes into a failure file."""
-        return {"entries": list(self.entries), "dropped_oldest": self.dropped,
-                "limit": self.limit}
+        return _fixed_fields(entries=list(self.entries), dropped_oldest=self.dropped,
+                             limit=self.limit)
 
 
 def summarize(journal: dict) -> list:

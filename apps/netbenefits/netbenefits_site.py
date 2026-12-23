@@ -98,7 +98,7 @@ from paperpull_core.controls import escape_for_locator
 # lives in core because seventeen apps each had their own copy and
 # they drifted into three different versions.
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
-from paperpull_core.redact import private_words
+from paperpull_core.redact import mask_owner, private_words
 from paperpull_core.urls import is_safe_url as _host_allows
 from paperpull_core.api_census import shape_of as _shape
 from paperpull_core.dates import checked as _checked_date
@@ -1264,7 +1264,7 @@ def download_document(page, title: str, date: str, out_path: Path, occurrence: i
     return out_path.is_file() and out_path.stat().st_size > 1000
 
 
-def _page_summary(page) -> dict:
+def _page_summary(page, survey_links: Optional[List[str]] = None) -> dict:
     out = {"url": redact(page.url or ""), "title": ""}
     try:
         out["title"] = redact(page.title() or "")
@@ -1298,10 +1298,13 @@ def _page_summary(page) -> dict:
                         href = el.get_attribute("href") or ""
                     except Exception:
                         pass
+                survey_link = bool(SURVEY_LINK_RE.match(text))
                 controls.append({"role": role, "text": redact(text)[:60],
                                  "href": redact(href)[:120],
                                  "safe": is_safe_control(text),
-                                 "survey": bool(SURVEY_LINK_RE.match(text.strip()))})
+                                 "survey": survey_link})
+                if survey_links is not None and role == "link" and survey_link:
+                    survey_links.append(text)
         except Exception:
             pass
     out["controls"] = controls
@@ -1342,17 +1345,18 @@ def survey(page, dwell_ms: int = 4000, max_follow: int = 6) -> dict:
     report = {"pages": [], "responses": seen}
     try:
         page.wait_for_timeout(dwell_ms)
-        start = _page_summary(page)
-        report["pages"].append(start)
+        survey_links: List[str] = []
+        report["pages"].append(_page_summary(page, survey_links))
         followed = 0
-        for c in start["controls"]:
-            if followed >= max_follow or c["role"] != "link" or not c["survey"]:
+        for text in survey_links:
+            if followed >= max_follow:
+                break
+            if not is_safe_control(text):
                 continue
-            if not is_safe_control(c["text"]):
-                continue
+            label = redact(text)[:60]
             try:
                 link = page.get_by_role("link", name=re.compile(
-                    "^" + escape_for_locator(c["text"].replace("#", "")) + "$", re.I)).first
+                    "^" + escape_for_locator(text) + "$", re.I)).first
                 if link.count() == 0:
                     continue
                 before = page.url
@@ -1362,7 +1366,7 @@ def survey(page, dwell_ms: int = 4000, max_follow: int = 6) -> dict:
                     page.go_back()
                     continue
                 summary = _page_summary(page)
-                summary["followed_from"] = c["text"]
+                summary["followed_from"] = label
                 report["pages"].append(summary)
                 followed += 1
                 if page.url != before:
@@ -1370,7 +1374,7 @@ def survey(page, dwell_ms: int = 4000, max_follow: int = 6) -> dict:
                     page.wait_for_timeout(1500)
             except Exception as e:
                 report.setdefault("notes", []).append(
-                    "could not follow %r: %s" % (c["text"], str(e)[:120]))
+                    "could not follow %r: %s" % (label, mask_owner(str(e))[:120]))
     finally:
         try:
             page.remove_listener("response", on_response)
