@@ -195,3 +195,36 @@ def test_show_more_reaches_older_bills_after_a_batch_without_detailed_bills(monk
     assert len(pager.clicks) == 2
     assert [doc.date_text for doc in docs] == ["2026-08-12", "2026-06-12"]
     assert not unread
+
+
+@pytest.mark.parametrize("ready_after, complete", [(3000, True), (60_000, False)])
+def test_show_more_waits_for_a_disabled_button_during_a_batch(monkeypatch, ready_after, complete):
+    elapsed = 0
+
+    def wait(ms):
+        nonlocal elapsed
+        elapsed += ms
+
+    pager = _Btn("Show more")
+    pager.is_visible = lambda: len(pager.clicks) < 2
+    pager.is_enabled = lambda: not pager.clicks or elapsed >= ready_after
+    pager.click = lambda: pager.clicks.append(elapsed)
+    page = _Page(btn=pager)
+    page.wait_for_timeout = wait
+    bills = [_Btn("Aug 12, 2026 Download detailed bill PDF"),
+             _Btn("Jun 12, 2026 Download detailed bill PDF")]
+    details = _Btn()
+    details.count = lambda: 1 if pager.is_visible() else 2
+    details.nth = bills.__getitem__
+    monkeypatch.setattr(site, "_detailed_buttons", lambda page: details)
+
+    unread = []
+    docs = site.collect_download_docs(page, unread=unread)
+    if complete:
+        assert len(docs) == 2
+        assert pager.clicks[1] >= ready_after
+        assert not unread
+    else:
+        assert len(docs) == 1
+        assert pager.clicks == [0]
+        assert unread == ["the list could not be expanded"]

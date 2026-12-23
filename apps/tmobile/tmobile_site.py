@@ -306,8 +306,17 @@ def expand_all(page) -> bool:
                     if not FORBIDDEN_CONTROL_RE.search(label):
                         if attempt == 30:
                             return False
+                        before = _detailed_buttons(page).count()
                         loc.first.click()
                         page.wait_for_timeout(1500)
+                        # A disabled control can stay after the last batch.
+                        # Give it time to reenable before checking for new bills.
+                        for poll in range(31):
+                            if not loc.first.is_visible() or loc.first.is_enabled():
+                                break
+                            if poll == 30:
+                                return _detailed_buttons(page).count() > before
+                            page.wait_for_timeout(500)
                         offered = True
                         break
             except Exception:

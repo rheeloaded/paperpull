@@ -19,6 +19,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- T-Mobile waits for slow bill batches before finishing and reports when the
+  bill history could only be read partway.
 - Stripe keeps saving later invoices when a refused invoice leaves the list
   and accepts an empty final page. Wells Fargo uses limited download slots
   for the account's statements when they replace older records. AT&T accepts
