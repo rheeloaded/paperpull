@@ -185,6 +185,7 @@ SHAPED_WHOLE_BY_HAND = {
     "apps/ibkr/ibkr_docs.py",           # an account-like match, whole
     "apps/irs/irs_site.py",             # a tax period's digits, whole
     "apps/ziply/ziply_site.py",         # a file name, whole
+    "core/paperpull_core/recorder.py",  # a key's name or a search word, whole
 }
 
 
