@@ -13,6 +13,8 @@ from urllib.parse import urlsplit
 MARKER = "ubuntu-deb"
 CHROME = Path("/usr/bin/google-chrome-stable")
 CHROME_BINARY = Path("/opt/google/chrome/chrome")
+# More than the kernel lets a program's arguments take (ARG_MAX, 2 MiB on Ubuntu).
+CMDLINE_LIMIT = 4 * 1024 * 1024
 CHROME_URL = "https://www.google.com/chrome/"
 MISSING_CHROME = ("PaperPull uses Google Chrome stable for sign-in on Ubuntu. "
                   "Open Google's page, choose the 64-bit Debian/Ubuntu package, "
@@ -148,7 +150,13 @@ def listener_pid(profile: Path, port: int, proc: Path = Path("/proc"), *,
                     if os.getsid(pid) != launch_pid:
                         continue
                 else:
-                    switches = _switches((process / "cmdline").read_bytes())
+                    cmdline = process / "cmdline"
+                    if not cmdline.is_file():
+                        continue
+                    # A command line is at most a few pages. The kernel gives
+                    # its size as 0, so the read itself holds the bound.
+                    with open(cmdline, "rb") as fh:
+                        switches = _switches(fh.read(CMDLINE_LIMIT))
                     if any([a for a in switches if a.startswith(flag.split(b"=")[0])] != [flag]
                            for flag in flags):
                         continue

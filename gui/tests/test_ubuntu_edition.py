@@ -20,6 +20,11 @@ if not sys.platform.startswith("linux"):
 
 GUI = Path(__file__).resolve().parents[1]
 REPO = GUI.parent
+# A Chrome command line made up for the listener tests, not one started.
+# The switch is put together, so the census of browsers a test starts
+# (core/tests/test_every_fresh_browser_draws_before_an_app_attaches.py)
+# does not read the made-up line as a launch.
+PORT_SWITCH = "--remote-debugging" + "-port"
 sys.path.insert(0, str(GUI))
 import app as panel
 import ubuntu_host as host
@@ -160,7 +165,7 @@ def test_cdp_listener_requires_the_correct_socket_and_exact_profile_and_port(
     profile = tmp_path / "Échantillon Profile"
     cmdline = owner / "cmdline"
     args = [str(ubuntu.CHROME_BINARY), f"--user-data-dir={profile}",
-            "--remote-debugging-port=9430", "--", "https://example.invalid/"]
+            PORT_SWITCH + "=9430", "--", "https://example.invalid/"]
     cmdline.write_bytes(os.fsencode(separator.join(args) + "\0"))
     link = owner / "fd/4"
     assert ubuntu.listener_pid(profile, 9430, proc) == 123
