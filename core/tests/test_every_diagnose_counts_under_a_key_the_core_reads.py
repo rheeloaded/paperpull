@@ -228,10 +228,17 @@ def _reads(func, name):
 
 def _shaped_names(func):
     for node in ast.walk(func):
-        if isinstance(node, ast.Call) and len(node.args) >= 2 and isinstance(node.args[1], ast.Name):
-            called = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
-            if called == "write_shaped":
-                yield node.args[1].id
+        if not isinstance(node, ast.Call) or len(node.args) < 2:
+            continue
+        called = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+        if called != "write_shaped":
+            continue
+        report = node.args[1]
+        if (isinstance(report, ast.Call) and _is_name(report.func, "_fixed_fields")
+                and not report.args and len(report.keywords) == 1 and report.keywords[0].arg is None):
+            report = report.keywords[0].value
+        if isinstance(report, ast.Name):
+            yield report.id
 
 
 def findings_in(tree):
@@ -418,7 +425,9 @@ def cmd_diagnose(self):
     info = {"signed_out": site.looks_signed_out(page), "documents_total": len(docs)}
     write_shaped(out, info, words)
 '''
-    assert _reads_something(_one(src))
+    for report in (src, src.replace("out, info,", "out, _fixed_fields(**info),")):
+        findings = _one(report)
+        assert findings and _reads_something(findings)
 
 
 def test_a_finding_that_counts_nothing_is_found():
