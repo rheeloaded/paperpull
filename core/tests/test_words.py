@@ -86,6 +86,18 @@ def test_the_owners_name_is_shaped_wherever_it_stands():
         "https://a.example/a/aaaa/aaaaa"
 
 
+def test_a_combining_mark_is_part_of_the_owner_name_in_shaped_text(tmp_path):
+    from paperpull_core.storage import load_config
+
+    config = tmp_path / "config.json"
+    config.write_text('{"owner": "May\u0301 Smith"}', encoding="utf-8")
+    load_config(config)
+
+    assert W.shape("May") == "May"
+    assert W.shape("May\u0301 Smith") == "aaa? aaaaa"
+    assert W.shape("Maý Smith", {"maý"}) == "aaa aaaaa"
+
+
 def test_a_letter_alone_is_kept_and_an_initial_inside_a_name_is_not():
     assert W.shape("p") == "p"
     assert W.shape("%s Q %s" % (SURNAME, STREET)) == "aaaaaaaaaaa a aaaaaaaaaaaa"
@@ -275,11 +287,11 @@ def test_a_file_is_rebuilt_from_what_may_leave():
     text = json.dumps(out)
     for canary in (SURNAME, MERCHANT, "1204"):
         assert canary.lower() not in text.lower(), canary
-    assert out["title"] == "Statements for aaaaaaaaaaa"
+    assert out["title"] == "aaaaaaaaaa aaa aaaaaaaaaaa"
     # holdings is on the list, and a string a page wrote keeps only the
     # words a name may keep, which it is not (#103).
     assert out["aa9aaaaaa9aaa"] == {"nested": ["aaaaaaaaaaa aaaaaaaa"]}
-    assert out["rows"] == [{"title": "February aa9aaaaaa9aaa", "amount": None}]
+    assert out["rows"] == [{"title": "aaaaaaaa aa9aaaaaa9aaa", "amount": None}]
     assert (out["count"], out["total"], out["amount"]) == (3, 100000, None)
     assert out["found"] is True and out["none"] is None
     assert out["note"] == "Written by us, 0400 times."

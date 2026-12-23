@@ -758,11 +758,15 @@ def test_starting_or_stopping_twice_is_harmless():
     assert r.stop()["kind"] == "paperpull-recording"
 
 
-def _session(tmp_path, monkeypatch, owner):
+def _session(tmp_path, monkeypatch, owner, during_wait=None):
     """One whole record_session, with the wait for the person skipped."""
     import types
     from paperpull_core import recorder as mod
-    monkeypatch.setattr(mod, "_wait_for_stop", lambda page, stop, say: None)
+    def wait(page, stop, say):
+        if during_wait is not None:
+            during_wait(page)
+
+    monkeypatch.setattr(mod, "_wait_for_stop", wait)
     said = []
     site = types.SimpleNamespace(is_safe_url=safe, looks_signed_out=lambda p: False)
     out = mod.record_session(FakePage(), site, tmp_path, provider="Bank",
@@ -781,6 +785,32 @@ def test_with_no_owner_set_the_person_is_told_what_is_not_covered(tmp_path, monk
 def test_with_an_owner_set_it_does_not_say_that(tmp_path, monkeypatch):
     said, _ = _session(tmp_path, monkeypatch, owner="Alex Morgan")
     assert not any("cannot be removed" in s for s in said)
+
+
+@pytest.mark.parametrize("word", ["Steps", "Click", "Action", "Json"])
+def test_record_keeps_its_fields_and_actions(tmp_path, monkeypatch, word):
+    def record_one_step(page):
+        page.fire({"action": "click", "locator": {"how": "role", "role": "button"},
+                   "label": f"Alex {word}"})
+        page.emit("response", FakeResponse("https://bank.example/list", body={word: 1}))
+
+    _, out = _session(tmp_path, monkeypatch, f"Alex {word}", record_one_step)
+
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    step, = report["steps"]
+    assert step["action"] == "click"
+    assert step["label"] == "aaaa " + "a" * len(word)
+    request, = report["requests"]
+    assert request["type"] == "json"
+    assert request["shape"] == {"a" * len(word): "int"}
+
+
+def test_record_masks_the_announced_path(tmp_path, monkeypatch):
+    folder = tmp_path / "June Price"
+    said, _ = _session(folder, monkeypatch, "June Price")
+
+    assert (folder / "recording.json").is_file()
+    assert f"Wrote {tmp_path / '[name] [name]' / 'recording.json'}" in said
 
 
 def test_a_session_says_to_check_the_file_before_attaching_it(tmp_path, monkeypatch):
@@ -806,6 +836,21 @@ def test_a_session_says_to_check_the_file_before_attaching_it(tmp_path, monkeypa
     assert check < warning < attach
     assert "Remove or hide" in printed[warning:attach]
     assert not any("Nothing was recorded" in s for s in said)
+
+
+def test_a_session_keeps_words_registered_before_it_starts(tmp_path, monkeypatch):
+    set_private_words(["April Bill"])
+
+    def make_a_step(page, *_):
+        page.fire({"action": "click", "label": "April Bill June Price",
+                   "locator": {"how": "role", "role": "button",
+                               "name": "April Bill June Price"}, "at": 1})
+
+    site = type("Site", (), {"is_safe_url": staticmethod(safe)})
+    monkeypatch.setattr(recorder, "_wait_for_stop", make_a_step)
+    out = record_session(FakePage(), site, tmp_path, owner="June Price", say=lambda *_: None)
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert report["steps"][0]["label"] == "aaaaa aaaa aaaa aaaaa"
 
 
 def test_an_empty_session_says_so_and_is_not_called_saved(tmp_path, monkeypatch):

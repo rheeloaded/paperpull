@@ -60,6 +60,9 @@ import re
 import time
 from typing import Optional
 
+from .run_reporting import nothing_read, report_path_line
+from .words import Fixed, _fixed_fields
+
 # Playwright understands these on top of CSS and the browser does not, so
 # a selector carrying one is a syntax error the moment it reaches
 # querySelectorAll. Checked here without running anything, because the
@@ -171,12 +174,17 @@ def _classes(value) -> list:
     because the word comes from the vocabulary below, and is still a
     sentence about an element that said no such thing."""
     words = str(value or "").lower().split()
-    return sorted({w for w in words if w in SIGNAL_CLASSES})[:6]
+    return [Fixed(w) for w in sorted(set(words) & SIGNAL_CLASSES)[:6]]
 
 
 def _enum(value, allowed, fallback="other") -> str:
+    """A word from a fixed list, so an owner's name never masks it."""
     v = str(value or "").lower().strip()
-    return v if v in allowed else fallback
+    return Fixed(v if v in allowed else fallback)
+
+
+# Keys of a failure's extra that the summary looks up by name.
+_READ_EXTRA_KEYS = frozenset(("postmortem", "parser"))
 
 
 _DISPLAY = frozenset("""block inline inline-block flex inline-flex grid
@@ -192,19 +200,19 @@ def _node(raw) -> dict:
         return {}
     box = raw.get("box")
     box = [_count(box[0]), _count(box[1])] if isinstance(box, list) and len(box) == 2 else [0, 0]
-    return {
-        "tag": _tag(raw.get("tag")),
-        "signal_classes": _classes(raw.get("class")),
-        "has_id": bool(raw.get("has_id")),
-        "has_testid": bool(raw.get("has_testid")),
-        "role": _enum(raw.get("role"), _ROLES, "" if not raw.get("role") else "other"),
-        "box": box,
-        "display": _enum(raw.get("display"), _DISPLAY),
-        "visibility": _enum(raw.get("visibility"), _VISIBILITY),
-        "position": _enum(raw.get("position"), _POSITION),
-        "text_len": _count(raw.get("text_len")),
-        "on_screen": bool(raw.get("on_screen")),
-    }
+    return _fixed_fields(
+        tag=_tag(raw.get("tag")),
+        signal_classes=_classes(raw.get("class")),
+        has_id=bool(raw.get("has_id")),
+        has_testid=bool(raw.get("has_testid")),
+        role=_enum(raw.get("role"), _ROLES, "" if not raw.get("role") else "other"),
+        box=box,
+        display=_enum(raw.get("display"), _DISPLAY),
+        visibility=_enum(raw.get("visibility"), _VISIBILITY),
+        position=_enum(raw.get("position"), _POSITION),
+        text_len=_count(raw.get("text_len")),
+        on_screen=bool(raw.get("on_screen")),
+    )
 
 
 # An ARIA role is from a fixed vocabulary, so it is a word we could have
@@ -413,7 +421,7 @@ def census(page, selectors: Optional[dict]) -> list:
             # the thing that had just failed (#33). Only the counts come
             # back, which is what every other entry carries.
             entry = {"name": name, "declared_engine": "playwright",
-                     "evaluation": "counted_by_playwright", "syntax": bad,
+                     "evaluation": Fixed("counted_by_playwright"), "syntax": bad,
                      "note": "valid for page.locator, a syntax error "
                              "inside the page, so it is counted here"}
             try:
@@ -434,14 +442,14 @@ def census(page, selectors: Optional[dict]) -> list:
                 entry["counted"] = looked
             except Exception as e:
                 entry["evaluation"] = error_kind(e)
-            out.append(entry)
+            out.append(_fixed_fields(**entry))
             continue
         pairs.append([name, sel])
     if pairs:
         try:
             got = page.evaluate(_CENSUS_JS, pairs) or []
         except Exception as e:
-            out.append({"name": "(census)", "evaluation": error_kind(e)})
+            out.append(_fixed_fields(name="(census)", evaluation=error_kind(e)))
             got = []
         if not isinstance(got, list):
             got = []
@@ -459,7 +467,7 @@ def census(page, selectors: Optional[dict]) -> list:
                 entry["matched"] = _count(raw.get("matched"))
                 entry["visible"] = _count(raw.get("visible"))
                 entry["nodes"] = [_node(n) for n in (raw.get("nodes") or [])][:_MAX_NODES]
-            out.append(entry)
+            out.append(_fixed_fields(**entry))
     return out
 
 
@@ -477,30 +485,31 @@ def page_facts(page, selectors: Optional[dict]) -> PageFacts:
 
 def page_state(page) -> dict:
     """The page itself, as counts and enums."""
-    state = {}
     try:
         raw = page.evaluate(_PAGE_STATE_JS)
     except Exception as e:
-        return {"evaluation": error_kind(e)}
+        return _fixed_fields(evaluation=error_kind(e))
     if not isinstance(raw, dict):
         return {}
-    state["ready"] = _enum(raw.get("ready"),
-                           ("loading", "interactive", "complete"))
-    state["html_overflow"] = _enum(raw.get("html_overflow"), _OVERFLOW)
-    state["body_overflow"] = _enum(raw.get("body_overflow"), _OVERFLOW)
-    state["body_scroll_height"] = _count(raw.get("body_scroll_height"))
-    state["body_text_len"] = _count(raw.get("body_text_len"))
-    state["visible_elements"] = _count(raw.get("visible_elements"))
     counts = raw.get("counts") if isinstance(raw.get("counts"), dict) else {}
-    # The names the page was asked about, never whatever keys came back.
-    state["counts"] = {k: _count(counts.get(k)) for k in _PAGE_COUNTS}
     big = raw.get("largest_visible")
-    state["largest_visible"] = _node(dict(big, on_screen=True)) if isinstance(big, dict) else None
-    state["anything_visible"] = state["largest_visible"] is not None
+    largest = _node(dict(big, on_screen=True)) if isinstance(big, dict) else None
+    state = _fixed_fields(
+        ready=_enum(raw.get("ready"), ("loading", "interactive", "complete")),
+        html_overflow=Fixed(_enum(raw.get("html_overflow"), _OVERFLOW)),
+        body_overflow=Fixed(_enum(raw.get("body_overflow"), _OVERFLOW)),
+        body_scroll_height=_count(raw.get("body_scroll_height")),
+        body_text_len=_count(raw.get("body_text_len")),
+        visible_elements=_count(raw.get("visible_elements")),
+        # The names the page was asked about, never whatever keys came back.
+        counts={Fixed(k): _count(counts.get(k)) for k in _PAGE_COUNTS},
+        largest_visible=largest,
+        anything_visible=largest is not None,
+    )
     for key, js in (("page_errors", "__ppErrorCount"),
                     ("page_rejections", "__ppRejectCount")):
         try:
-            state[key] = _count(page.evaluate("() => window.%s || 0" % js))
+            state[Fixed(key)] = _count(page.evaluate("() => window.%s || 0" % js))
         except Exception:
             pass
     return state
@@ -513,8 +522,7 @@ def postmortem(page, node_selector: str = "", saved_bytes: int = 0,
     "989 bytes" tells a maintainer nothing. "the block it kept measured
     nought by nought while the page behind it was locked" is two bugs at
     once."""
-    out = {"saved_bytes": _count(saved_bytes),
-           "expected_at_least": _count(expected_bytes)}
+    out = _fixed_fields(saved_bytes=_count(saved_bytes), expected_at_least=_count(expected_bytes))
     if not node_selector or playwright_only(node_selector):
         return out
     try:
@@ -538,14 +546,14 @@ def postmortem(page, node_selector: str = "", saved_bytes: int = 0,
                       on_screen: true};
             }""", node_selector)
     except Exception as e:
-        out["evaluation"] = error_kind(e)
+        out[Fixed("evaluation")] = error_kind(e)
         return out
     if isinstance(raw, dict):
         kept = _node(raw)
-        kept["scroll_height"] = _count(raw.get("scroll_height"))
-        out["kept"] = kept
+        kept[Fixed("scroll_height")] = _count(raw.get("scroll_height"))
+        out[Fixed("kept")] = kept
     else:
-        out["kept"] = None
+        out[Fixed("kept")] = None
     return out
 
 
@@ -557,9 +565,9 @@ def parser_counts(candidates: int = 0, accepted: int = 0,
     the lines would, and says it without any of them. A parser that
     insisted on a currency sign against a till that prints none reads as
     twelve candidates, nothing accepted, twelve with no currency sign."""
-    out = {"candidates": _count(candidates), "accepted": _count(accepted)}
+    out = _fixed_fields(candidates=_count(candidates), accepted=_count(accepted))
     if isinstance(rejected, dict):
-        out["rejected"] = {
+        out[Fixed("rejected")] = {
             re.sub(r"[^a-z0-9 ]+", " ", str(k).lower()).strip()[:40]: _count(v)
             for k, v in list(rejected.items())[:12]}
     return out
@@ -645,7 +653,7 @@ def write_failure(diagnostics_dir, command: str, step: str, reason: str = "",
     Returns the path, or None if even this could not be done, which is
     not a reason to fail a run that was failing anyway."""
     from pathlib import Path
-    from .words import Fixed, shape_tree, words_for
+    from .words import shape_tree, words_for
     try:
         version = str(version or "").strip()
         report = {
@@ -683,7 +691,9 @@ def write_failure(diagnostics_dir, command: str, step: str, reason: str = "",
             report["page"] = page_state(page)
             report["selectors"] = census(page, selectors)
         if isinstance(extra, dict):
-            report["extra"] = _only_safe(extra)
+            # The keys the summary reads by name are the code's own.
+            report["extra"] = _only_safe({Fixed(k) if k in _READ_EXTRA_KEYS else k: v
+                                          for k, v in extra.items()})
         if identity is not None:
             # A document that was saved and then refused is the one
             # failure that leaves a plausible file behind, so the reason
@@ -725,11 +735,11 @@ def write_failure(diagnostics_dir, command: str, step: str, reason: str = "",
                 stem, report["command"], time.strftime("%Y%m%d-%H%M%S")))
         out.parent.mkdir(parents=True, exist_ok=True)
         from .storage import atomic_write_text
-        # Every field above is built from the lists already. This is the
-        # one rule over all of them on the way out, so a selector's name,
-        # a request's path, a key in an answer or a word an app handed over
-        # leaves as itself only when it is on the word list.
-        report = shape_tree(report, words_for(provider), full_list=True)
+        # Extra can mix app field names with keys an app shaped from the
+        # page. Keep its key handling and mask the owner's name in values.
+        words = words_for(provider)
+        report = {k: shape_tree(v, words, depth=1, full_list=True, mask_owner_keys=k != "extra")
+                  for k, v in report.items()}
         if updating:
             report["first_failure"] = run_file._first
         atomic_write_text(out, json.dumps(report, indent=2))
@@ -743,7 +753,7 @@ def write_failure(diagnostics_dir, command: str, step: str, reason: str = "",
         say("")
         for line in (told(out) if callable(told) else (
                 "  This run wrote a file about what went wrong:",
-                "    %s" % out,
+                report_path_line(out),
                 "  It holds counts and states and no text from your account, so",
                 "  there is nothing in it from your statements or receipts.")):
             say(line)
@@ -767,17 +777,22 @@ def _only_safe(value, depth: int = 0):
         return round(float(value), 3)
     if isinstance(value, str):
         # Only a word an app could have written in its own source.
-        return value[:60] if _STEP_RE.match(value.lower().strip()) else None
+        if not _STEP_RE.match(value.lower().strip()):
+            return None
+        shortened = value[:60]
+        return Fixed(shortened) if isinstance(value, Fixed) else shortened
     if isinstance(value, dict):
         out = {}
         for k, v in list(value.items())[:20]:
             raw = str(k)
-            if not re.fullmatch(r"[a-z][a-z0-9_ ]*", raw):
-                # Not a key of ours, so perhaps a page's, "Custom Cash",
-                # which snake case would make look like one (#103).
+            if not isinstance(k, Fixed) and not re.fullmatch(r"[a-z][a-z0-9_ ]*", raw):
+                # A page's "Custom Cash" could look like one of our
+                # keys after conversion to snake case (#103).
                 from .words import shape_label
                 raw = shape_label(raw)
             key = re.sub(r"[^a-z0-9_]+", "_", raw.lower())[:40]
+            if isinstance(k, Fixed):
+                key = Fixed(key)
             # Kept as null rather than dropped, so a reader can see that
             # a field was offered and refused instead of wondering where
             # it went.
@@ -950,13 +965,14 @@ def write_survey(diagnostics_dir, page=None, selectors=None, provider="",
     """
     if stopped is not None:
         extra = dict(extra or {})
-        extra["stopped"] = {"step": getattr(stopped, "step", ""),
-                            "reason": getattr(stopped, "reason", ""),
-                            "facts": dict(getattr(stopped, "facts", None) or {})}
+        extra.pop("stopped", None)
+        extra[Fixed("stopped")] = _fixed_fields(step=getattr(stopped, "step", ""),
+                                               reason=getattr(stopped, "reason", ""),
+                                               facts=dict(getattr(stopped, "facts", None) or {}))
 
     def told(out):
         return ("  Diagnose wrote a survey that is safe to send:",
-                "    %s" % out,
+                report_path_line(out),
                 "  It holds counts and states and no text from your account.",
                 "  Read it through, then attach it to this provider's issue.",
                 "  The detailed file beside it can go with it. A screenshot,",
@@ -967,7 +983,6 @@ def write_survey(diagnostics_dir, page=None, selectors=None, provider="",
         reason="", page=page, selectors=selectors, provider=provider,
         journal=journal, requests=requests, extra=extra, say=say,
         kind="paperpull-survey", stem="survey", note=SURVEY_NOTE, told=told)
-    from .run_reporting import nothing_read
     from .words import read_nothing_in
     if read_nothing_in(diagnostics_dir):
         raise nothing_read()

@@ -42,7 +42,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "core"))
 
 from paperpull_core import words as W  # noqa: E402
-from paperpull_core.redact import set_private_words  # noqa: E402
+from paperpull_core.redact import mask_owner, set_private_words  # noqa: E402
 
 # Invented, letters and digits, the kind of value masking let through. Each
 # part is looked for on its own.
@@ -346,6 +346,8 @@ class Scope:
                 return getattr(W, alias.name)
             if node.module == "paperpull_core" and alias.name == "words":
                 return W
+            if node.module == "paperpull_core.redact" and alias.name == "mask_owner":
+                return mask_owner
             if (node.module or "").startswith("paperpull_core"):
                 value = getattr(importlib.import_module(node.module), alias.name, None)
                 if isinstance(value, (str, int, float, bool)):
