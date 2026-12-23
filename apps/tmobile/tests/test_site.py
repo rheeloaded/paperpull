@@ -31,6 +31,9 @@ class _Btn:
     def inner_text(self, **kw):
         return self.label
 
+    def is_enabled(self):
+        return True
+
     def scroll_into_view_if_needed(self, **kw):
         pass
 
@@ -166,15 +169,24 @@ def test_expansion_waits_for_the_page_to_draw_after_a_press():
     page.wait_for_timeout.assert_called_once_with(1500)
 
 
-def test_show_more_reaches_older_bills_after_a_batch_without_detailed_bills(monkeypatch):
+@pytest.mark.parametrize("stays_visible", [False, True])
+def test_show_more_reaches_older_bills_after_a_batch_without_detailed_bills(monkeypatch, stays_visible):
     pager = _Btn("Show more")
-    pager.is_visible = lambda: len(pager.clicks) < 2
+    pager.is_visible = lambda: stays_visible or len(pager.clicks) < 2
+    pager.is_enabled = lambda: len(pager.clicks) < 2
+
+    def click():
+        if not pager.is_enabled():
+            raise TimeoutError
+        pager.clicks.append(1)
+
+    pager.click = click
     page = _Page(btn=pager)
     page.wait_for_timeout = lambda ms: None
     bills = [_Btn("Aug 12, 2026 Download detailed bill PDF"),
              _Btn("Jun 12, 2026 Download detailed bill PDF")]
     details = _Btn()
-    details.count = lambda: 1 if pager.is_visible() else 2
+    details.count = lambda: 1 if pager.is_enabled() else 2
     details.nth = bills.__getitem__
     monkeypatch.setattr(site, "_detailed_buttons", lambda page: details)
 

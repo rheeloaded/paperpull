@@ -694,6 +694,8 @@ def collect_download_docs(page, *, unread=None) -> List[dict]:
     try:
         wait_for_rows(page)
         pages = get_pagination_pages(page)
+        if not pages:
+            return []
         page_count = len(pages)
         first = pages[0]
         shown = _current_page(page) if page_count > 1 else first

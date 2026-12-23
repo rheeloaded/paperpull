@@ -19,6 +19,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- Stripe keeps saving later invoices when a refused invoice leaves the list
+  and accepts an empty final page. Wells Fargo uses limited download slots
+  for the account's statements when they replace older records. AT&T accepts
+  redirected bill history, T-Mobile finishes when Show more is disabled,
+  and PG&E accepts a bill history picker with no numbered pages.
 - Stripe keeps saving later invoices when an invoice download and the tax
   settings page are refused. T-Mobile reaches older bills past batches without
   detailed bills. PG&E keeps a fully read history complete if it cannot return

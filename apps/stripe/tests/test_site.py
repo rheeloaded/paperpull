@@ -177,6 +177,19 @@ def test_discovery_keeps_what_each_page_received_and_pages_to_the_end():
     assert page.listeners == []
 
 
+def test_an_empty_final_page_completes_the_invoice_list():
+    invoices = [{"id": "inv_1", "periodEndExclusive": 1927670400}]
+    page = _Page(_lists(invoices, [], has_more=True), {
+        site.cursor_url(INV_API, "inv_1"): {
+            "status": 200, "url": INV_API, "json": {"data": [], "has_more": False},
+        },
+    })
+    unread = []
+    docs = site.collect_download_docs(page, unread=unread)
+    assert [doc.document_id for doc in docs] == ["inv_1"]
+    assert not unread
+
+
 def test_an_empty_account_lists_nothing_and_says_so_in_diagnose():
     page = _Page(_lists([], []))
     assert site.collect_download_docs(page) == []

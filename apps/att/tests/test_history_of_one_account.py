@@ -233,6 +233,34 @@ def test_a_billing_center_bill_cannot_complete_an_unopened_history(monkeypatch):
     assert unread
 
 
+def test_a_redirect_to_a_readable_history_response_finishes_the_list(monkeypatch):
+    from unittest.mock import Mock
+
+    url = "https://www.att.com/msapi/webbillexpms/v1/billandpaymenthistory"
+    redirect = Mock(url=url, status=302)
+    redirect.json.side_effect = ValueError
+    response = Mock(url=url + "?history=full", status=200)
+    response.json.return_value = _answer(None, ["07/22/2026", "06/22/2026"])
+    page = Mock(url=site.HISTORY_URL)
+    listeners = {}
+    page.on.side_effect = listeners.__setitem__
+
+    def goto(*args, **kwargs):
+        listeners["response"](redirect)
+        listeners["response"](response)
+
+    page.goto.side_effect = goto
+    monkeypatch.setattr(site, "dismiss_overlay", lambda page: None)
+    monkeypatch.setattr(site, "looks_signed_out", lambda page: False)
+    monkeypatch.setattr(site, "current_account_label", lambda page: "Wireless")
+
+    unread = []
+    docs = site.collect_download_docs(page, unread=unread)
+    assert [doc.date_text for doc in docs] == ["2026-07-22", "2026-06-22"]
+    assert not unread
+    redirect.json.assert_not_called()
+
+
 def test_an_empty_history_response_finishes_the_list(tmp_path, monkeypatch):
     from unittest.mock import Mock
 

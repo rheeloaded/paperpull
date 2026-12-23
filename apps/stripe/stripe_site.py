@@ -431,7 +431,7 @@ def all_rows(page, cap: Captured, *, unread=None) -> List[dict]:
         if not isinstance(data, list):
             break
         more = [x for x in data if isinstance(x, dict)]
-        if not more:
+        if not more and (data or next_body.get("has_more") is not False):
             break
         rows.extend(more)
         body = next_body
@@ -692,12 +692,9 @@ def download_bill(page, dl_dir, iso_date: str, out_path, href: str = "",
         # this document's own, so it fails alone and never stops every
         # later run at the same document. It is not asked for a second time.
         unread = []
-        listed = refused.list_again(lambda: list_documents(page, unread=unread), SessionExpired, ListStopped)
-        if unread == [_TAX_PAGE_REFUSED] and any(
-                d["kind"] == "invoice" and (d["id"] == document_id or d["link"] == link)
-                for d in listed):
-            unread.clear()
-        if unread:
+        refused.list_again(lambda: list_documents(page, unread=unread), SessionExpired, ListStopped)
+        # With only the tax page refused, the re-read found at least one invoice.
+        if unread and unread != [_TAX_PAGE_REFUSED]:
             raise ListStopped(unread[0])
         log.info("one document was refused while its list still read")
         return False

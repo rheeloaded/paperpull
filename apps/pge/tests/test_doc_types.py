@@ -507,6 +507,15 @@ def test_a_page_number_in_the_picker_does_not_replace_a_visit_to_its_bills():
     assert {r["date_text"] for r in docs} == {site.parse_date(day) for days in PAGES for day in days}
 
 
+def test_a_picker_with_no_numbered_pages_finishes_with_an_empty_list():
+    page = _History([[]])
+    page.picker.pages = ["Select", "Previous", "Next"]
+
+    unread = []
+    assert site.collect_download_docs(page, unread=unread) == []
+    assert not unread
+
+
 def test_a_failed_return_to_page_one_leaves_a_list_already_read_whole(monkeypatch):
     page = _History(PAGES)
     page.picker.value = 3

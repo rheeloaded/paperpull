@@ -507,10 +507,11 @@ class App:
         for r in docs:
             n_new += self._record_rawdoc(r, site.BILLING_URL)
         listed = [d for d in getattr(self, "_listed", []) if d.account]
+        expansion_stopped = getattr(docs, "expansion_stopped", False)
+        # An exact match can replace a record even after a partial read.
         # A listing of some accounts cannot say whose a record of no
         # account was, so none is dropped while only_accounts is set (#221).
-        expansion_stopped = getattr(docs, "expansion_stopped", False)
-        dropped = 0 if only or expansion_stopped else drop_unaccounted(
+        dropped = 0 if only else drop_unaccounted(
             self.discovery.data, listed, lambda rec: self._already_done(Document.from_dict(rec)))
         if dropped:
             log.info("%d documents listed before with no account are each account's own now",

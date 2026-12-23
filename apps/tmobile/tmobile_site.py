@@ -301,7 +301,7 @@ def expand_all(page) -> bool:
         for role in ("button", "link"):
             try:
                 loc = page.get_by_role(role, name=pat)
-                if loc.count() > 0 and loc.first.is_visible():
+                if loc.count() > 0 and loc.first.is_visible() and loc.first.is_enabled():
                     label = loc.first.inner_text(timeout=1000) or ""
                     if not FORBIDDEN_CONTROL_RE.search(label):
                         if attempt == 30:

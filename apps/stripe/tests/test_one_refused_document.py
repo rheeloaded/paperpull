@@ -379,8 +379,11 @@ def test_run_all_saves_invoices_when_the_tax_page_itself_is_forbidden(tmp_path):
     assert all(Path(r["pdf_path"]).read_bytes() == PDF for r in app.progress.data.values())
 
 
-def test_a_refused_tax_page_does_not_stop_later_invoices_after_one_is_refused(tmp_path):
+@pytest.mark.parametrize("still_listed", [True, False])
+def test_a_refused_tax_page_does_not_stop_later_invoices_after_one_is_refused(tmp_path, still_listed):
     page = ForbiddenTax(refused={"https://files.stripe.com/f2"}, how=403)
+    if not still_listed:
+        page.refuse_now = lambda: setattr(page, "rows", [ROWS[0], ROWS[2]])
     app, ended, said = run_with(tmp_path, page)
     assert ended is None, said
     states = {r["document_id"]: r["state"] for r in app.progress.data.values()}

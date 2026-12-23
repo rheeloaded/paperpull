@@ -118,6 +118,7 @@ from paperpull_core.controls import safe_selects as _safe_selects
 # lives in core because seventeen apps each had their own copy and
 # they drifted into three different versions.
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
+from paperpull_core.redirects import REDIRECTS
 from paperpull_core.urls import is_safe_url as _host_allows
 from paperpull_core.api_census import shape_of as _shape
 from paperpull_core.dates import last_day as _last_day
@@ -785,7 +786,7 @@ def goto_history(page, capture: Optional[list] = None, *, unread=None) -> bool:
     def on_response(res):
         if capture is None or not is_history_answer(res.url):
             return
-        if res.status == 204:
+        if res.status == 204 or res.status in REDIRECTS:
             return
         if res.status >= 400 and unread is not None:
             unread.append("the bill history request failed")
