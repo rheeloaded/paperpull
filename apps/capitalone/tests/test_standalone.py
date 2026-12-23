@@ -22,19 +22,20 @@ def test_the_document_search_logs_no_name_from_a_refusal(tmp_path, monkeypatch, 
     assert "June" not in caplog.text and "Price" not in caplog.text
 
 
-def test_the_document_search_logs_the_refusal_as_written_without_an_owner(
+def test_the_document_search_logs_a_refusal_by_its_status_and_size_alone(
         tmp_path, monkeypatch, caplog):
     config = tmp_path / "config.json"
     config.write_text("{}", encoding="utf-8")
     docs.load_config(config)
-    message = "Access denied. Please contact customer support."
+    message = "Access denied. Email: holder@example.test. Account: 123456789."
     monkeypatch.setattr(site, "_fetch_json", lambda *_: {
         "status": 403, "body": None, "text": message})
 
     with caplog.at_level("INFO", logger=site.log.name):
         assert site.search_documents(None, ["STATEMENT"]) == []
 
-    assert f"document search answered 403 {message!r}" in caplog.text
+    assert f"document search answered 403, {len(message)} characters" in caplog.text
+    assert "holder@example.test" not in caplog.text and "123456789" not in caplog.text
 
 
 @pytest.mark.parametrize("request_kind, owner, name", [

@@ -368,8 +368,10 @@ def search_documents(page, categories: List[str],
                        "fromDate": from_iso, "toDate": to_iso})
     body = res.get("body")
     if res.get("status") != 200 or not isinstance(body, dict):
-        log.info("document search answered %s %r", res.get("status"),
-                 mask_owner(res.get("text") or "")[:120])
+        # The answer's own words can name the holder, an address or an
+        # account, so only its status and size are told.
+        log.info("document search answered %s, %d characters", res.get("status"),
+                 len(res.get("text") or ""))
         return []
     return [d for d in (body.get("documents") or []) if isinstance(d, dict)]
 
