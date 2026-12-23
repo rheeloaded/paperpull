@@ -19,6 +19,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- CHECK24 Resume skips a missing short-route travel PDF even if a deep-route
+  PDF has matching details. Short-route documents keep their dates and refresh
+  their links when the activity address changes.
 - CHECK24 keeps travel documents available from the short route when the deep
   route repeats them or gives an expired link. It asks you to sign in again
   if the short route refuses access during a download.

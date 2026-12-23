@@ -53,15 +53,16 @@ What the recording does not show, and how each is handled:
 
 How documents are told apart. A document is known by a hash of its
 contract's key and its own row's type, name, description and datetime_changed.
-When travel PDFs share those details, a unique row on the short route keeps
-its id. The other PDFs also use the PDF's id from its address, whose other
-parts can change between visits.
+A unique row on the short travel route keeps its id. Other travel rows also
+use the PDF's id from its address, whose other parts can change between visits.
 A row is only ever taken from the answer the contract's page asked for at
 its own address, and its PDF only from that page's own host. Identical
 documents on different routes to one contract are taken once, with the
-short route's address. Repeated rows are passed over and counted, but a
-repeat on the deep route leaves a unique short-route row usable. Different
-rows that give one address are passed over and counted.
+short route's details and address. A different description is allowed
+when both routes give the same address. Repeated rows are passed over and
+counted, but a repeat on the deep route leaves a unique short-route row
+usable. Other conflicting rows that give one address are passed over and
+counted.
 
 SAFETY. A portal of contracts, where a press can cancel a contract, switch a
 tariff or a provider, take out a new contract, change how one is paid, or
@@ -1142,9 +1143,9 @@ def _document_id(contract: str, row: dict) -> str:
 
 def _rows_of(body, contract: str, activity: dict) -> Optional[list]:
     """The documents of one contract's answer, or None when the answer is not
-    the known kind. Each is (id, address, the document as it is listed), and
-    ("", address, None) for a row that cannot be taken, since another row
-    with its address cannot be told from it."""
+    the known kind. Each gives the id, address, listed document and fields
+    to compare when descriptions differ. A row that cannot be taken still
+    gives its address, since another row with that address could be its PDF."""
     if not isinstance(body, dict) or body.get("success") is not True or not isinstance(
             body.get("data"), list):
         return None
@@ -1165,7 +1166,7 @@ def _rows_of(body, contract: str, activity: dict) -> Optional[list]:
         title = _line(row.get("name")) or _line(row.get("description"))
         if not title:
             _count("rows", "no_name")
-            out.append(("", address, None))
+            out.append(("", address, None, ()))
             continue
         date = _day(row.get("datetime_changed"))
         _count("dates", "from_the_document" if date else "document_date_not_read")
@@ -1174,11 +1175,13 @@ def _rows_of(body, contract: str, activity: dict) -> Optional[list]:
             _count("dates", "from_the_activity" if date else "activity_date_not_read")
         if not date:
             _count("rows", "no_date")
-            out.append(("", address, None))
+            out.append(("", address, None, ()))
             continue
+        details = tuple(str(row[k]) if row.get(k) is not None else ""
+                        for k in ("type", "name", "datetime_changed"))
         out.append((_document_id(contract, row), address, {
             "title": title, "date": date, "category": "", "account": _account(activity, contract),
-            "hints": [_line(row.get("description")), _line(row.get("type"))]}))
+            "hints": [_line(row.get("description")), _line(row.get("type"))]}, details))
     return out
 
 
@@ -1382,42 +1385,44 @@ def _keep_told_apart(found: list, links: dict) -> list:
     document gives, including unreadable rows that give an address."""
     # Only a deep travel route has a route key different from its contract key.
     travel = {contract for contract, routes in links.items() if any(route != contract for route in routes)}
+    short_at = {(route, address, details): base for route, rows in found if route in travel
+                for base, address, _, _, details in rows if base}
     read, repeated, addresses = [], {}, {}
-    pdfs, short_ids = {}, {}
+    short_counts = {}
     for route, rows in found:
         seen = set()
-        for base, address, document, row in rows:
+        for base, address, document, row, details in rows:
             ident = base
+            address_id = base
             if ident and row.contract in travel:
                 pdf = DOCUMENT_PATH_RE.fullmatch(_path(address))["pdf"]
                 ident = hashlib.sha256((ident + "\x1f" + pdf).encode("ascii")).hexdigest()[:32]
-                pdfs.setdefault(base, set()).add(ident)
                 if route == row.contract:
-                    short_ids.setdefault(base, []).append(ident)
+                    short_counts[base] = short_counts.get(base, 0) + 1
+                else:
+                    # The same signed address can carry another description on the deep route.
+                    address_id = short_at.get((row.contract, address, details), base)
             if ident in seen:
                 repeated.setdefault(ident, set()).add(route)
             seen.add(ident)
-            addresses.setdefault(address, set()).add(ident)
-            read.append((route, base, ident, address, document, row))
+            addresses.setdefault(address, set()).add(address_id)
+            read.append((route, base, ident, address, document, row, address_id))
     kept = {}
-    for route, base, ident, address, document, row in read:
+    for route, base, ident, address, document, row, address_id in read:
         if document is None:
             continue            # counted where it was read
         if ident in repeated and (route != row.contract or route in repeated[ident]):
             _count("rows", "same_rows")
-        elif len(addresses[address]) > 1:
+            continue
+        if len(addresses[address]) > 1:
             _count("rows", "address_shared")
-        else:
-            # A short-route row that already had an id keeps it when the
-            # deep route gives another PDF the same details.
-            if len(pdfs.get(base, ())) > 1 and short_ids.get(base) != [ident]:
-                base = ident
-            if ident in kept:
-                if route != row.contract or address == kept[ident][1]:
-                    continue
-                # Keep the listed details and use the short route's address.
-                base, _, document, _ = kept[ident]
-            kept[ident] = (base, address, document, row._replace(identity=ident))
+            continue
+        if route != row.contract and (address_id != base or ident in kept):
+            continue
+        # A deep row must never inherit a saved short-route id.
+        if row.contract in travel and (route != row.contract or short_counts[base] != 1):
+            base = ident
+        kept[ident] = (base, address, document, row._replace(identity=ident))
     return list(kept.values())
 
 
@@ -1476,8 +1481,9 @@ def list_documents(page) -> List[dict]:
                         ident == e.get("orderId") for e in extra) else "not_named_by_the_activity")
                 links.setdefault(contract, {})[route] = link, activity.get("date")
                 read_at = time.monotonic()
-                _ADDRESSES.setdefault(contract, set()).update(a for _, a, _ in rows)
-                found.append((route, [(i, a, d, _Row(a, contract, read_at)) for i, a, d in rows]))
+                _ADDRESSES.setdefault(contract, set()).update(a for _, a, _, _ in rows)
+                found.append((route, [(i, a, d, _Row(a, contract, read_at), details)
+                                      for i, a, d, details in rows]))
             if tab.opened:
                 tab.tab.wait_for_timeout(PAUSE_MS)
     skipped = _facts.get("skipped", {})
@@ -1526,10 +1532,9 @@ def _read_contract_again(page, contract: str, document_id: str) -> list:
         kept = facts()
         try:
             routes = {}
-            for activity in _read_activities(tab):
-                if not isinstance(activity, dict):
-                    continue
-                link = _link_of(activity)
+            current = sorted({_link_of(activity) for activity in _read_activities(tab)
+                              if isinstance(activity, dict)})
+            for link in current:
                 route = _route_of(contract_of(link))
                 if route in known and (route not in routes or link == known[route][0]):
                     routes[route] = link, known[route][1]
@@ -1548,7 +1553,8 @@ def _read_contract_again(page, contract: str, document_id: str) -> list:
                         continue
                     break
                 read_at = time.monotonic()
-                found.append((route, [(i, a, d, _Row(a, contract, read_at)) for i, a, d in rows]))
+                found.append((route, [(i, a, d, _Row(a, contract, read_at), details)
+                                      for i, a, d, details in rows]))
             candidates = _keep_told_apart(found, {contract: known})
             whole = not _facts.get("not_whole") and not any(
                 _facts.get("rows", {}).get(k) for k in _ROWS_LEFT)
@@ -1572,7 +1578,7 @@ def _read_contract_again(page, contract: str, document_id: str) -> list:
         _count("downloads", "contract_" + why)
         raise _stop("A contract's page did not show its documents when it was opened again.",
                     "contract_not_read_again")
-    _ADDRESSES[contract].update(a for _, rows in found for _, a, _, _ in rows)
+    _ADDRESSES[contract].update(a for _, rows in found for _, a, _, _, _ in rows)
     # A PDF keeps the id it was listed under even if a matching row is gone.
     ids = {row.identity: ident for ident, row in _ROWS.items() if row.contract == contract}
     if whole and len(fresh) == len(candidates):

@@ -1462,7 +1462,10 @@ def test_short_and_deep_travel_links_to_one_contract_keep_its_document(monkeypat
     assert site._refused_load(short, asked=site._route_of(site.contract_of(deep))) == "another_contract"
 
     page, _ = mock_activity_pages(monkeypatch, activities[:1], {deep: [document_row]})
-    assert site.collect_documents(page) == [row]
+    deep_row, = site.collect_documents(page)
+    # A deep route alone may answer with a different PDF with the same details.
+    assert deep_row["document_id"] != row["document_id"]
+    assert dict(deep_row, document_id=row["document_id"]) == row
 
 
 @pytest.mark.parametrize("extra_pdf", [False, True])
@@ -1488,6 +1491,77 @@ def test_travel_keeps_the_short_routes_id_for_resume(monkeypatch, tmp_path, extr
     fetch.assert_called_once_with(page, host + address(11))
     assert visited == [REAL_ACTIVITIES_URL, deep, short] and site.list_is_whole()
     assert len(site.shown()) == 1 + extra_pdf
+
+
+@pytest.mark.parametrize("short_listed", [False, True])
+def test_resume_does_not_take_a_deep_travel_pdf_for_a_missing_short_one(
+        monkeypatch, tmp_path, short_listed):
+    host = "https://zzzzzzzzz.check24.de"
+    short = host + "/zz/" + contract_id(1)
+    deep = host + "/zz/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    activities = [activity(1, link=link, key="travel", label="Reise") for link in (short, deep)]
+    page, _ = mock_activity_pages(monkeypatch, activities, {
+        short: [document(11)], deep: [document(12)]})
+    saved_short, saved_deep = site.collect_documents(page)
+
+    page, _ = mock_activity_pages(monkeypatch, activities if short_listed else activities[1:],
+                                  {short: [], deep: [document(12, sign=99)]})
+    site.reset()
+    fetch = Mock(return_value=_pdf(300))
+    monkeypatch.setattr(site, "_fetch", fetch)
+    assert take(page, tmp_path, saved_short) == site.NOT_LISTED
+    fetch.assert_not_called()
+    assert not (tmp_path / "one.pdf").exists()
+    assert take(page, tmp_path, saved_deep) is True
+    fetch.assert_called_once_with(page, host + address(12, 99))
+
+
+@pytest.mark.parametrize("deep_first", [False, True])
+def test_a_deep_description_does_not_hide_the_short_row_at_the_same_address(monkeypatch, deep_first):
+    host = "https://zzzzzzzzz.check24.de"
+    short = host + "/zz/" + contract_id(1)
+    deep = host + "/zz/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    routes = [deep, short] if deep_first else [short, deep]
+    activities = [activity(1, link=link, key="travel", label="Reise") for link in routes]
+    page, _ = mock_activity_pages(monkeypatch, [activity(1, link=short, key="travel", label="Reise")],
+                                  {short: [document(11, text="Rechnung")]})
+    expected = site.collect_documents(page)
+
+    page, _ = mock_activity_pages(monkeypatch, activities, {
+        short: [document(11, text="Rechnung")], deep: [document(11, text="Unterlagen")]})
+    assert site.collect_documents(page) == expected
+    assert site.list_is_whole()
+
+
+def test_a_deep_first_travel_list_uses_the_short_activity_date(monkeypatch):
+    host = "https://zzzzzzzzz.check24.de"
+    short = host + "/zz/" + contract_id(1)
+    deep = host + "/zz/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    activities = [activity(1, link=deep, key="travel", label="Reise", date="2026-05-01"),
+                  activity(1, link=short, key="travel", label="Reise")]
+    page, _ = mock_activity_pages(monkeypatch, activities, {
+        short: [document(11, day=None)], deep: [document(11, day=None, sign=88)]})
+    row, = site.collect_documents(page, keep=lambda day: day.startswith("2026-02-"))
+    assert row["date"] == "2026-02-01"
+
+
+def test_refresh_uses_the_first_sorted_short_link_when_the_original_is_gone(monkeypatch, tmp_path):
+    host = "https://zzzzzzzzz.check24.de"
+    short = host + "/zz/" + contract_id(1) + "?zzzzzzzz="
+    page, _ = mock_activity_pages(monkeypatch, [activity(1, link=short + "3")],
+                                  {short + "3": [document(11)]})
+    saved, = site.collect_documents(page)
+
+    usable, refused = short + "1", short + "2"
+    page, visited = mock_activity_pages(monkeypatch, [
+        activity(1, link=refused), activity(1, link=usable)],
+        {usable: [document(11, sign=99)], refused: []}, statuses={refused: 403})
+    monkeypatch.setattr(site, "FRESH_SECONDS", -1)
+    fetch = Mock(return_value=PDF)
+    monkeypatch.setattr(site, "_fetch", fetch)
+    assert take(page, tmp_path, saved) is True
+    assert visited == [REAL_ACTIVITIES_URL, usable]
+    fetch.assert_called_once_with(page, host + address(11, 99))
 
 
 @pytest.mark.parametrize("deep_first", [False, True])
