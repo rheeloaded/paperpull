@@ -495,10 +495,13 @@ _DIALOG_JS = "(sel) => {" + _DIALOG_SHAPE_JS + r"""
     const box = d.getBoundingClientRect();
     return overWindow(box) || coversList(d, box);
   })) return true;
-  // A photoTAN approval or scan can ask for no input and sit beside the
+  // An approval or photoTAN scan can ask for no input and sit beside the
   // list. Match the prompt in the browser and return only yes or no.
   return panels.some(d => {
-    const text = (d.innerText || '').replace(/\s+/g, ' ');
+    const text = (d.innerText || '').replace(/\s+/g, ' ').replace(/\u2011/g, '-');
+    if (d.getAttribute('aria-label')?.trim().toLowerCase() === 'freigabe'
+        && /\bbitte\s+freigeben\b/i.test(text))
+      return true;
     if (/\bphoto[\s-]*tan\b/i.test(text)
         && /\b(?:scannen\s+sie|scan\s+(?:the|this))\b/i.test(text))
       return true;
@@ -620,12 +623,9 @@ _ROWS_JS = (r"""(sel) => {
     const titleCell = link ? link.closest('td,th') : null;
     const text = Array.from(row.cells).filter(c => c !== titleCell && shown(c))
       .map(cellText).join('\n');
-    // The shown words of the title's own cell outside the title link, a
-    // "Neu" badge beside the title among them.
-    const beside = titleCell ? outsidePanels(titleCell, link) : '';
-    // For this phrase, check for a space lost between its two words.
-    const splitUnread = !!titleCell && /\bnichtgelesen\b/i.test(beside)
-      && /\bnicht\s+gelesen\b/i.test(outsidePanels(titleCell, link, ' '));
+    // Separate the shown words beside the title even when inline badges
+    // touch. The title link itself is read as rendered.
+    const beside = titleCell ? outsidePanels(titleCell, link, ' ') : '';
     const dates = Array.from(new Set(text.match(/\b\d{2}\.\d{2}\.\d{4}\b/g) || []));
     const menus = own(%(menu)s);
     // Every label, title and image text in the row, a status icon's
@@ -718,9 +718,14 @@ _ROWS_JS = (r"""(sel) => {
       if (!action) return true;
       const mark = text.toLowerCase();
       if (titleMarks.includes(mark)) return false;
-      // A span may hold the start of "Neukunden" in the title's label.
-      if (mark !== 'neu' || el.nextSibling?.nodeType !== Node.TEXT_NODE) return true;
-      const tail = el.nextSibling.data.match(/^[a-zäöüß]+/i)?.[0];
+      // A span may hold the start of "Neukunden" in the title's label,
+      // with the rest in a text node or another span.
+      if (mark !== 'neu') return true;
+      const next = el.nextSibling;
+      let continuation = '';
+      if (next?.nodeType === Node.TEXT_NODE) continuation = next.data;
+      if (next?.nodeType === Node.ELEMENT_NODE) continuation = outsidePanels(next);
+      const tail = continuation.match(/^[a-zäöüß]+/i)?.[0];
       return !(tail && said.toLowerCase().includes(mark + tail.toLowerCase()));
     });
     // Words the page's style writes before or after what the row shows,
@@ -733,12 +738,14 @@ _ROWS_JS = (r"""(sel) => {
       })).join(' ');
     const isShown = shown(row);
     if (isShown && !tables.includes(row.closest('table'))) tables.push(row.closest('table'));
+    const unread = /ungelesen|unread|unseen|\b(neu|new)\b|nicht\s+gelesen|\bnot\s+(yet\s+)?read\b/i;
     return {index, shown: isShown, links: links.length,
             title: link ? (link.innerText || '').replace(/\s+/g, ' ').trim() : '',
             dates, menus: menus.length,
             // A word for unread in a label, or written in a cell beside
-            // the title, a status cell's "Ungelesen" among them.
-            marked: badge || splitUnread || /ungelesen|unread|unseen|\b(neu|new)\b|nicht\s+gelesen|\bnot\s+(yet\s+)?read\b/i.test(words + ' ' + text + ' ' + beside + ' ' + inside + ' ' + drawn) || inTitle ||
+            // the title. Also read a status word split across elements.
+            marked: badge || unread.test(words + ' ' + text + ' ' + beside + ' ' + inside + ' ' + drawn)
+              || (!!titleCell && unread.test(outsidePanels(titleCell, link))) || inTitle ||
               /ungelesen|unread|unseen|(^|[\s_-])(new|neu)([\s_-]|$)/i.test(classes),
             titleHref, addresses, turnedOff, panel: !!panel, labels,
             // The heaviest the title is drawn, its words in a strong or a

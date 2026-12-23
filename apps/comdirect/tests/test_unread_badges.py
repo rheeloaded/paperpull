@@ -24,15 +24,19 @@ const element = (tagName, childNodes = []) => ({
   getAttribute: () => null,
 });
 const span = data => element('SPAN', [text(data)]);
-const title = example === 'title' ? 'Neukunden-Information' : 'Finanzreport';
+const splitTitle = example === 'title' || example === 'title-spans';
+const title = splitTitle ? 'Neukunden-Information' : 'Finanzreport';
 const prefix = span('Neu');
-const tail = text('kunden-Information');
+const tail = example === 'title-spans' ? span('kunden-Information') : text('kunden-Information');
 prefix.nextSibling = tail;
-const link = element('A', example === 'title' ? [prefix, tail] : [text(title)]);
-prefix.closest = q => q.split(', ').includes('a') ? link : null;
+const link = element('A', splitTitle ? [prefix, tail] : [text(title)]);
+const titleParts = splitTitle ? link.childNodes.filter(n => n.nodeType === 1) : [];
+for (const part of titleParts)
+  part.closest = q => q.split(', ').includes('a') ? link : null;
 link.getAttribute = name => name === 'aria-label' ? 'Dokument: ' + title : null;
-link.querySelectorAll = q => q === '*' && example === 'title' ? [prefix] : [];
-const badges = example === 'badge' ? [span('Nicht'), span('gelesen')] : [];
+link.querySelectorAll = q => q === '*' ? titleParts : [];
+const badges = example.startsWith('badge') ? [span('Nicht'), span('gelesen')] : [];
+if (example === 'badge-after-pdf') badges.unshift(span('PDF'));
 const cell = element('TD', [link, ...badges]);
 const row = element('TR', [cell]);
 const table = {...element('TABLE'), tBodies: [{rows: [row]}]};
@@ -55,7 +59,9 @@ console.log(JSON.stringify(read(selector).rows[0]));
 """
 
 
-@pytest.mark.parametrize("example, unread", [("badge", True), ("title", False)])
+@pytest.mark.parametrize("example, unread", [
+    ("badge", True), ("title", False), ("badge-after-pdf", True), ("title-spans", False),
+])
 def test_split_badge_and_title_unread_state(example, unread):
     node, _ = compute_driver_executable()
     result = subprocess.run([node, "-e", HARNESS, site.ROWS, site.TITLE_LINK, example],
