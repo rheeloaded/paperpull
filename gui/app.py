@@ -5621,9 +5621,9 @@ def _sign_in_port(meta: dict, account: str) -> Optional[int]:
 #
 # Open sign-in window used to end with the person coming back here to press
 # Get new. Once the window is open, the page asks here to be told when the
-# person has signed in, and starts that run itself. The address and title of
-# the window's tabs are all that is looked at, from its own debugging port on
-# this computer, and neither goes further than this file (core signin_watch).
+# person has signed in and the app's page is ready, and starts that run
+# itself. The checks use the browser's own debugging port on this computer
+# (core signin_watch).
 #
 # What to watch comes from the sign-in itself, kept here per account until the
 # wait has used it. A wrong "signed in" costs one run, which finds nobody
@@ -5642,7 +5642,7 @@ _SIGN_IN_PLANS: dict = {}
 @app.get("/api/sign-in/wait", dependencies=[Depends(_same_origin_only), Depends(_terms_first)])
 def api_sign_in_wait(app: str, account: str = "primary"):
     """A stream that ends by saying how the wait for this account's sign-in
-    came out, as signed_in, timed_out, no_window, run_started, replaced by
+    came out, as signed_in, timed_out, no_window, cannot_check, run_started, replaced by
     another sign-in of the account since, or cannot_tell for a sign-in the
     panel has no way to watch."""
     apps = discover_apps()
@@ -5665,8 +5665,10 @@ def api_sign_in_wait(app: str, account: str = "primary"):
                 not await to_thread.run_sync(_port_is_only_its_own, meta, account):
             yield _event("cannot_tell", "ended")
             return
-        yield _event("", "waiting")
-        watch = signin_watch.Watch(plan)
+        ready_page = plan.get("ready")
+        instruction = ready_page.get("instruction", "After signing in, open the documents page.") if ready_page else ""
+        yield _event(instruction, "waiting")
+        watch = signin_watch.Watch(plan, meta["python"])
         silent = 0
         deadline = time.monotonic() + SIGN_IN_WAIT_SECONDS
         while time.monotonic() < deadline:
@@ -5684,20 +5686,31 @@ def api_sign_in_wait(app: str, account: str = "primary"):
             if _ubuntu() and not await to_thread.run_sync(_ubuntu_cdp, meta, account, port):
                 yield _event("no_window", "ended")
                 return
-            tabs = await to_thread.run_sync(signin_watch.read_tabs, port)
-            if tabs is None:
+            try:
+                async with asyncio.timeout(deadline - time.monotonic()):
+                    ready = await asyncio.to_thread(watch.poll, port)
+            except TimeoutError:
+                break
+            except signin_watch.ReadyProbeFailed:
+                yield _event("cannot_check", "ended")
+                return
+            if time.monotonic() >= deadline:
+                break
+            if ready is None:
                 # The browser was closed. Asked again first, as a browser
                 # busy starting a page can be slow to answer.
                 silent += 1
                 if silent >= 3:
                     yield _event("no_window", "ended")
                     return
-            elif watch.look(tabs):
-                silent = 0
+            elif ready:
                 # Taken with nothing awaited since it was asked, so of two
                 # waits for one sign-in only one is told.
                 if _SIGN_IN_PLANS.get(key) is not plan:
                     yield _event("replaced", "ended")
+                    return
+                if _RUNS.get(key, {}).get("action") not in (None, "login"):
+                    yield _event("run_started", "ended")
                     return
                 _SIGN_IN_PLANS.pop(key, None)
                 yield _event("signed_in", "ended")
@@ -5707,7 +5720,7 @@ def api_sign_in_wait(app: str, account: str = "primary"):
             # Said each look, so a page that went away, Stop waiting pressed
             # or the tab closed, ends this too, not ten minutes later.
             yield _event("", "waiting")
-            await async_sleep(SIGN_IN_LOOK_EVERY)
+            await async_sleep(min(SIGN_IN_LOOK_EVERY, max(0, deadline - time.monotonic())))
         yield _event("timed_out", "ended")
 
     return StreamingResponse(stream(), media_type="text/event-stream",

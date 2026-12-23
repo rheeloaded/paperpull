@@ -173,8 +173,9 @@ NEEDS = ("paperpull_core", "playwright", "pypdf")
 
 
 def venv_python(venv: Path) -> Path | None:
-    """The interpreter inside a venv, on either layout, or None."""
-    for rel in ("Scripts/python.exe", "bin/python", "bin/python3"):
+    """The interpreter inside a venv for this platform, or None."""
+    paths = ("Scripts/python.exe",) if sys.platform == "win32" else ("bin/python", "bin/python3")
+    for rel in paths:
         cand = venv / rel
         if cand.exists():
             return cand

@@ -1374,6 +1374,9 @@ function waitForSignIn() {
                 started: RUN.startedAt, say: RUN.outcome.say};
   SIGNIN_WAIT = wait;
   RUN.outcome.say = 'Sign in to ' + RUN.provider + ' in the window that opened and leave it open.';
+  es.addEventListener('waiting', e => {
+    if (SIGNIN_WAIT === wait && e.data) { wait.instruction = e.data; renderAll(); }
+  });
   es.addEventListener('ended', e => {
     if (SIGNIN_WAIT === wait) signInWaitEnded(wait, e.data);
   });
@@ -1407,6 +1410,8 @@ function signInWaitEnded(wait, how) {
         opened: false, rerun: false, signin: true});
     }
     notice('The sign-in window for ' + wait.provider + ' was closed, so PaperPull stopped waiting.', 'warn', '', true);
+  } else if (how === 'cannot_check') {
+    notice('PaperPull could not check the documents page. ' + wait.instruction + ' Then press ' + words + '.', 'warn', '', true);
   }
   renderAll();
 }
@@ -1691,8 +1696,12 @@ function renderRun() {
       '<a class="btn btn-s" href="#/">All accounts</a></div></div>';
     if (SIGNIN_WAIT && SIGNIN_WAIT.app === RUN.app && SIGNIN_WAIT.account === RUN.account) {
       const next = RERUN[SIGNIN_WAIT.then.action][0];
-      html += '<div class="keepopen" id="r-waiting" role="status"><span class="spinner sm" aria-hidden="true"></span><p><b>Waiting for you to sign in.</b> ' +
-        esc(next) + ' starts by itself once you have, so there is no need to come back here.</p>' +
+      const instruction = SIGNIN_WAIT.instruction;
+      const waiting = instruction
+        ? esc(instruction) + ' ' + esc(next) + ' starts automatically once the page is ready.'
+        : '<b>Waiting for you to sign in.</b> ' + esc(next) + ' starts by itself once you have, so there is no need to come back here.';
+      html += '<div class="keepopen" id="r-waiting" role="status"><span class="spinner sm" aria-hidden="true"></span><p>' +
+        waiting + '</p>' +
         '<button type="button" class="btn btn-s" data-do="stop-sign-in-wait">Stop waiting</button></div>';
     }
     if ((RUN.saved || []).length) {

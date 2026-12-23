@@ -8,7 +8,11 @@ signed in is held in core/tests/test_signin_watch.py.
 """
 import asyncio
 import json
+import subprocess
 import sys
+import time
+from http.client import IncompleteRead
+from io import StringIO
 from pathlib import Path
 
 import pytest
@@ -135,6 +139,10 @@ def test_a_marked_line_is_kept_and_an_unmarked_one_is_not():
     assert run_result.sign_in_plan("PAPERPULL_SIGN_IN_PLAN " + json.dumps(PLAN), mark) is None
     assert run_result.sign_in_plan(good, "ab" * 16) is None
     assert run_result.sign_in_plan("PAPERPULL_SIGN_IN_PLAN %s {}" % mark, mark) is None
+    missing_selector = dict(PLAN, ready={"url": "https://bank.example/docs"})
+    assert run_result.sign_in_plan("PAPERPULL_SIGN_IN_PLAN %s %s" % (mark, json.dumps(missing_selector)), mark) is None
+    tab_only = dict(PLAN, ready={"url": "https://bank.example/docs", "selector": None})
+    assert run_result.sign_in_plan("PAPERPULL_SIGN_IN_PLAN %s %s" % (mark, json.dumps(tab_only)), mark) == tab_only
 
 
 def test_the_window_is_watched_until_the_sign_in_is_done(install, tabs):
@@ -144,6 +152,133 @@ def test_the_window_is_watched_until_the_sign_in_is_done(install, tabs):
     events = _wait()
     assert events[0][0] == "waiting" and events[-1] == ("ended", "signed_in")
     assert (APP, "primary") not in app_module._SIGN_IN_PLANS, "one wait for one press of the button"
+
+
+def test_a_run_waits_for_the_page_named_by_its_app(install, tabs, monkeypatch):
+    from paperpull_core import signin_watch
+
+    ready = {"url": "https://bank.example/docs", "selector": "table tr:visible",
+             "dialog_selectors": ["table tr", '[role="combobox"]']}
+    mark = run_result.new_mark()
+    line = "PAPERPULL_SIGN_IN_PLAN %s %s" % (mark, json.dumps(dict(PLAN, ready=ready)))
+    app_module._SIGN_IN_PLANS[(APP, "primary")] = run_result.sign_in_plan(line, mark)
+
+    looks = signin_watch.SETTLED_LOOKS
+    tabs.extend([_on("https://bank.example/accounts")] * looks
+                + [_on("https://bank.example/docs?step=1")] * looks
+                + [_on("https://bank.example/docs?step=2"), None])
+    checked = []
+
+    def shows_page(port, check, python):
+        checked.append((port, check, len(tabs)))
+        return len(checked) == 2
+
+    monkeypatch.setattr(signin_watch, "_probe_ready_page", shows_page)
+    events = _events(_collect(app_module.api_sign_in_wait(APP, "primary")))
+    assert events == ([("waiting", "After signing in, open the documents page.")]
+                      + [("waiting", "")] * (2 * looks) + [("ended", "signed_in")])
+    assert checked == [(9238, ready, 2), (9238, ready, 1)]
+
+
+def test_the_ready_probe_runs_with_the_apps_python(install, tabs, monkeypatch):
+    python = install / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.touch()
+    meta = app_module.discover_apps()[APP]
+    meta["python"] = app_module._python_for(install)
+    app_module._SIGN_IN_PLANS[(APP, "primary")] = dict(
+        PLAN, ready={"url": "https://bank.example/docs", "selector": "table tr"})
+    tabs.append(_on("https://bank.example/docs"))
+    called = []
+
+    def run(cmd, **options):
+        called.append(cmd[0])
+        return subprocess.CompletedProcess(cmd, 0 if cmd[0] == str(python) else 1)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert _wait()[-1] == ("ended", "signed_in")
+    assert called == [str(python)]
+
+
+def test_the_wait_shows_the_apps_ready_page_instruction(install, tabs):
+    ready = {"url": "https://bank.example/docs", "selector": "table tr",
+             "instruction": "After signing in, open the PostBox (Postfach)."}
+    script = STANDIN.replace('sys.modules["bank_site"] = site',
+                             'from playwright.sync_api import BrowserType\n'
+                             'BrowserType.connect_over_cdp = lambda self, url, *, no_defaults: None\n'
+                             'site.RUN_READY = %r\nsys.modules["bank_site"] = site' % ready)
+    (install / "bank_docs.py").write_text(script % {"core": str(CORE)}, encoding="utf-8")
+    events = _events(_collect(app_module._start_run(APP, "primary", "login", ())))
+    assert ("done", "0") in events
+    tabs.append(None)
+    assert _wait()[0] == ("waiting", ready["instruction"])
+
+
+def test_the_wait_ends_if_the_ready_probe_fails(install, tabs, monkeypatch):
+    from paperpull_core import browser, signin_watch
+
+    def broken(*args, **kwargs):
+        raise TypeError("Unexpected probe error")
+
+    monkeypatch.setattr(browser, "open_local", broken)
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1))
+    monkeypatch.setattr(signin_watch, "SETTLED_LOOKS", 1)
+    app_module._SIGN_IN_PLANS[(APP, "primary")] = dict(
+        PLAN, ready={"url": "https://bank.example/docs", "selector": "table tr"})
+    tabs.extend([_on("https://bank.example/docs"), None])
+    assert _wait()[-1] == ("ended", "cannot_check")
+
+
+def test_a_truncated_browser_version_reply_leaves_the_wait_open(install, tabs, monkeypatch):
+    from paperpull_core import browser, signin_watch
+
+    async def in_order(fn, *args):
+        return fn(*args)
+
+    class TruncatedReply(StringIO):
+        def read(self, *args):
+            raise IncompleteRead(b'{', 100)
+
+    replies = iter([TruncatedReply(), StringIO('{"webSocketDebuggerUrl":"ws://127.0.0.1:9238/browser"}')])
+
+    def version(url, timeout):
+        assert url == "http://127.0.0.1:9238/json/version"
+        return next(replies)
+
+    def run(cmd, **options):
+        if cmd[1] == "-e":
+            return subprocess.CompletedProcess(cmd, 0)
+        # Give the panel the exit status the actual probe would return.
+        try:
+            result = signin_watch._shows_ready_page(9238, ready)
+        except IncompleteRead:
+            return subprocess.CompletedProcess(cmd, 1)
+        return subprocess.CompletedProcess(cmd, 0 if result else signin_watch._NOT_READY)
+
+    monkeypatch.setattr(browser, "open_local", version)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(app_module.to_thread, "run_sync", in_order)
+    monkeypatch.setattr(asyncio, "to_thread", in_order)
+    monkeypatch.setattr(signin_watch, "SETTLED_LOOKS", 1)
+    ready = {"url": "https://bank.example/docs", "selector": "table tr"}
+    app_module._SIGN_IN_PLANS[(APP, "primary")] = dict(PLAN, ready=ready)
+    tabs.extend([_on(ready["url"])] * 2 + [None])
+    events = _wait()
+    assert events[-2:] == [("waiting", ""), ("ended", "signed_in")]
+    assert (APP, "primary") not in app_module._SIGN_IN_PLANS
+
+
+def test_the_deadline_ends_a_wait_during_a_slow_probe(install, monkeypatch):
+    from paperpull_core import signin_watch
+
+    def slow_poll(watch, port):
+        time.sleep(0.4)
+        return True
+
+    app_module._SIGN_IN_PLANS[(APP, "primary")] = dict(PLAN)
+    monkeypatch.setattr(app_module, "SIGN_IN_WAIT_SECONDS", 0.1)
+    monkeypatch.setattr(signin_watch.Watch, "poll", slow_poll)
+    assert _wait() == [("waiting", ""), ("ended", "timed_out")]
 
 
 def test_no_plan_means_nothing_can_be_told(install, tabs):
@@ -163,10 +298,23 @@ def test_a_window_that_closes_ends_the_wait(install, tabs):
     assert _wait() == [("waiting", ""), ("ended", "no_window")]
 
 
-def test_a_run_someone_pressed_ends_the_wait(install, tabs):
+def test_a_run_someone_pressed_ends_the_wait(install, tabs, monkeypatch):
+    from paperpull_core import signin_watch
+
+    key = (APP, "primary")
     app_module._SIGN_IN_PLANS[(APP, "primary")] = dict(PLAN)
     tabs.append(_on("https://bank.example/login", "Sign in"))
-    app_module._RUNS[(APP, "primary")] = {"action": "all", "started": ""}
+    app_module._RUNS[key] = {"action": "all", "started": ""}
+    assert _wait() == [("waiting", ""), ("ended", "run_started")]
+
+    # A run can also start while the browser is being checked.
+    app_module._RUNS.pop(key)
+
+    def poll(watch, port):
+        app_module._RUNS[key] = {"action": "all", "started": ""}
+        return True
+
+    monkeypatch.setattr(signin_watch.Watch, "poll", poll, raising=False)
     assert _wait() == [("waiting", ""), ("ended", "run_started")]
 
 
@@ -314,6 +462,18 @@ def test_a_sign_in_that_opened_starts_a_wait_and_then_get_new(panel):
     asked = panel.evaluate("() => asked")
     assert asked == [["all", {"scope": {"year": "", "start": "", "end": ""}, "stay": False}]]
     assert panel.evaluate("() => SIGNIN_WAIT") is None and panel.evaluate("() => opened[0].closed")
+
+
+def test_the_wait_names_the_postbox_outside_technical_details(panel):
+    instruction = "After signing in, open the PostBox (Postfach)."
+    shown = panel.evaluate("""instruction => {
+        VIEW = 'run';
+        loginDone();
+        opened[0].fire('waiting', instruction);
+        return $('r-waiting').textContent;
+    }""", instruction)
+    assert instruction in shown
+    assert "starts automatically once the page is ready" in shown
 
 
 def test_the_run_the_page_was_going_to_offer_is_the_one_that_starts(panel):
