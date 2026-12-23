@@ -1094,9 +1094,9 @@ def test_a_stop_out_of_a_download_stops_the_loop_at_once(name, stop, tmp_path, m
         element = MagicMock()
         element.evaluate.return_value = False
 
-        def observe_filter(*args, required):
+        def observe_filter(*args, required, scroll):
             return dict(identity=identity, origin=1, page_url=page.url,
-                        element=element, filtered=True)
+                        element=element, filtered=True), raw
 
         for attr, value in {
             "_accounts": lambda *a: [""],

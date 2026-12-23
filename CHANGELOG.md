@@ -23,6 +23,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **ING reads settled default lists and older archive documents after filtering
+  (#403).** Saved documents no longer block the next download, and security
+  prompts still pause a run that mixes filtered and default lists.
 - **PayPal no longer skips the later of two reports with the same dates
   (#384).** A report made before its period ended can hold less than one made
   after, and both carry the same dates. When two ready reports share their

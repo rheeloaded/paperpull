@@ -56,7 +56,7 @@ class Bank:
         return (("Own","Child"),int(bool(tab)))
     def matches(self,page,tab,source):
         return self.active==(source,tab)
-    def refresh(self,page,tab,source,*,required):
+    def refresh(self,page,tab,source,*,required,scroll):
         self.identity(page,tab,source)
         self.filters.append(self.active); self.history.append(("filter",self.active))
         if self.fail_activate==self.active and self.filters.count(self.active)>1:
@@ -67,7 +67,7 @@ class Bank:
         element = MagicMock()
         element.evaluate.return_value = False
         return dict(identity=self.identity(page,tab,source), origin=self.origin,
-                    page_url=self.url, element=element, filtered=True)
+                    page_url=self.url, element=element, filtered=True), self.look(page, scroll)
     def look(self,page,scroll):
         rows=[]
         for r in self.lists[self.active]:
@@ -166,6 +166,30 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.bank.fetches,["c1"])
         self.assertEqual(len(list(self.out.rglob("*.pdf"))),1)
         self.assertIsNone(site._guarded_batch)
+    def test_default_archive_checks_session_after_filtered_postbox(self):
+        def refresh(page, tab, source, *, required, scroll):
+            if source == "postbox":
+                return self.bank.refresh(page, tab, source, required=required, scroll=scroll)
+            assert not required
+            return dict(identity=self.bank.identity(page, tab, source), origin=self.bank.origin,
+                        page_url=self.bank.url, element=None, filtered=False), self.bank.look(page, scroll)
+
+        def challenge(page):
+            if set(page.fetches) == {"c1", "p2", "p1"}:
+                return "Possible rate limiting detected"
+            return None
+
+        with patch.object(site, "_manual_refresh", refresh), \
+                patch.object(site, "detect_security_challenge", challenge), \
+                patch.object(docs.browser_launcher, "ask_or_none", return_value=None) as ask:
+            with self.assertRaises(SystemExit) as stop:
+                self.run_app("--all", "--yes")
+        self.assertEqual(stop.exception.code, 0)
+        ask.assert_called_once()
+        self.assertEqual(self.bank.fetches, ["c1", "p2", "p1"])
+        self.assertEqual(self.bank.active, ("postbox", ""))
+        self.assertEqual(len(list(self.out.rglob("*.pdf"))), 3)
+
     def test_discover_only_no_downloads(self):
         self.assertEqual(self.run_app("--discover"),0)
         self.assertEqual(len(self.bank.filters),4)
@@ -279,25 +303,24 @@ class SiteTests(unittest.TestCase):
 
 
 class ViewTests(unittest.TestCase):
-    def test_only_exact_read_transition_with_fresh_links(self):
+    def test_only_exact_read_transition_between_filtered_views(self):
         row=("kind","subject","22.12.2026","2026-12-22",True,"","sig",0,1,1)
         read=row[:4]+(False,)+row[5:]
-        before=((row,), (("old",),))
-        after=((read,), (("new",),))
+        before=((row,), {("sig",0):"old"})
+        after=((read,), {("sig",0):"new"})
         site._check_new_view(before,after,0)
         for old,new,allowed in (
                 (before,after,None),
-                (after,((row,), (("newer",),)),0),
-                (before,((read,), (("old",),)),0),
-                (before,((read[:5]+("unread",)+read[6:],), (("new",),)),0),
-                (before,((read[:1]+("other",)+read[2:],), (("new",),)),0),
-                (before,((read,row), (("new",),("new2",))),0)):
+                (after,((row,), before[1]),0),
+                (before,((read[:5]+("unread",)+read[6:],), after[1]),0),
+                (before,((read[:1]+("other",)+read[2:],), after[1]),0),
+                (before,((read,row), after[1]),0)):
             with self.assertRaises(site.ListStopped): site._check_new_view(old,new,allowed)
     def test_pending_permission_not_set_for_excluded_or_other_view(self):
         page=MagicMock(); key=site._view_key(page,"postbox","",CONF)
         row={"source":"postbox","tab":"","sig":"sig","rank":0,"group":1}
         meta=("kind","subject","22.12.2026","2026-12-22",True,"","sig",0,1,1)
-        view={"sample":((meta,), (("link",),))}
+        view={"sample":((meta,), {("sig",0):"link"})}
         with patch.object(site,"_guarded_batch",{"active":key,"view":view}):
             site._note_downloaded_row(page,row,dict(CONF,include_unread=False))
             site._note_downloaded_row(page,dict(row,tab="Child"),CONF)

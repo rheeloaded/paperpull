@@ -140,7 +140,10 @@ def bank(monkeypatch):
     made = Site()
     state = {"version": 0}
     # These tests exercise account traversal with the default range.
-    monkeypatch.setattr(site, "_manual_refresh", lambda *args, **kwargs: None)
+    def read_default(page, tab, source, *, required, scroll):
+        return None, site._look(page, scroll)
+
+    monkeypatch.setattr(site, "_manual_refresh", read_default)
     with pw_api.sync_playwright() as driver:
         browser = driver.chromium.launch(headless=True, args=ARGS)
         context = browser.new_context(service_workers="block")

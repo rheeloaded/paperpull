@@ -1543,15 +1543,18 @@ def _is_manual_filter_response(response, source: str) -> bool:
 
 
 def _list_element(page):
-    for selector in (*_PARTS["rowSelectors"], _PARTS["wrapper"]):
+    header = _PARTS["header"]
+    rows = [f"{selector}:not({header}, {header} *)" for selector in _PARTS["rowSelectors"]]
+    # An empty list has only its body to replace. The header can stay in place.
+    for selector in (*rows, ".ibbr-table-body", _PARTS["wrapper"]):
         first = page.locator(selector).first
         if first.count():
             return first.element_handle(timeout=5000)
     return None
 
 
-def _manual_refresh(page, tab: str, source: str, *, required: bool) -> dict:
-    """Observe the holder's filter and bind the replaced list to its response."""
+def _manual_refresh(page, tab: str, source: str, *, required: bool, scroll: bool) -> tuple:
+    """Read the settled list after waiting for the holder's filter."""
     from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
     identity = _manual_identity(page, tab, source)
@@ -1586,10 +1589,13 @@ def _manual_refresh(page, tab: str, source: str, *, required: bool) -> dict:
             except PlaywrightTimeout:
                 if required or started:
                     raise
-                # Check the default view again after reading it, in case a
-                # late filter replaces the table after this wait expires.
+                # The default list can replace its own rows while loading.
+                # Keep watching for a late filter request while the rows settle.
+                seen = _look(page, scroll)
+                if started:
+                    raise ListStopped("the filter changed during the manual read")
                 return dict(identity=identity, origin=origin, page_url=address,
-                            element=previous, filtered=False)
+                            element=None, filtered=False), seen
             # The response event only tells us the headers arrived.
             deadline = _time.monotonic() + 15
             while response.request not in finished:
@@ -1606,7 +1612,7 @@ def _manual_refresh(page, tab: str, source: str, *, required: bool) -> dict:
                 raise ListStopped(f"the filtered {where} list could not be identified")
             view = dict(identity=identity, origin=origin, page_url=page.url, element=element, filtered=True)
             _check_manual_view(page, source, tab, view)
-            return view
+            return view, _look(page, scroll)
         finally:
             page.remove_listener("requestfinished", done)
             page.remove_listener("request", note)
@@ -1659,7 +1665,7 @@ def _view_sample(area: dict) -> tuple:
     metadata = tuple((r["kind"], r["subject"], r["date_text"], r["date"],
                       r["unread"], r["skip"], r["sig"], r["rank"], r["group"],
                       len(r["hrefs"])) for r in candidates)
-    links = tuple(tuple(r["hrefs"]) for r in area["rows"])
+    links = {(r["sig"], r["rank"]): r["hrefs"][0] for r in area["rows"]}
     return metadata, links
 
 
@@ -1673,9 +1679,6 @@ def _check_new_view(before: tuple, after: tuple, read_row: Optional[int] = None)
             expected = expected[:read_row] + (row[:4] + (False,) + row[5:],) + expected[read_row + 1:]
         if expected != after[0]:
             raise ListStopped("the filtered list changed. Run Discover again before downloading")
-    if len(before[1]) != len(after[1]) or any(
-            old == new for old, new in zip(before[1], after[1])):
-        raise ListStopped("the manual response did not produce new download links for the filtered list")
 
 
 def _check_manual_view(page, source, tab, view):
@@ -1744,14 +1747,17 @@ def activate_guarded_download_area(page, source, tab, config):
 
 
 def guarded_download_page(config):
-    """The very tab confirmed for a grouped batch."""
+    """The tab with a confirmed manual view for this download group."""
     batch = _guarded_batch
     if batch is None:
         return None
     if batch["active"] is None or batch["key"] != _listing_key(config):
         raise ListStopped("no active guarded download list")
     page, source, tab, _ = batch["active"]
-    _assert_current_view(page, source, tab, config)
+    view = batch["view"]
+    if view is None:
+        return None
+    _check_manual_view(page, source, tab, view)
     return page
 
 
@@ -1793,8 +1799,11 @@ def _read_area(page, source: str, config: Optional[dict] = None, navigate: bool 
         if key in batch["snapshots"]:
             previous = batch["view"]
             _check_manual_view(page, source, tab, previous)
-            view = _manual_refresh(page, tab, source, required=True) if previous["used"] else previous
-            area = _checked_area(_look(page, scroll), source, config, opened=True)
+            if previous["used"]:
+                view, seen = _manual_refresh(page, tab, source, required=True, scroll=scroll)
+            else:
+                view, seen = previous, _look(page, scroll)
+            area = _checked_area(seen, source, config, opened=True)
             _check_manual_view(page, source, tab, view)
             sample = _view_sample(area)
             if previous["used"]:
@@ -1805,6 +1814,7 @@ def _read_area(page, source: str, config: Optional[dict] = None, navigate: bool 
             view.update(sample=sample, used=True)
             batch["view"] = view
             return area
+    seen = None
     if navigate:
         required = batch is not None and key in batch["snapshots"]
         if just_opened and not tab:
@@ -1815,12 +1825,13 @@ def _read_area(page, source: str, config: Optional[dict] = None, navigate: bool 
                 opened = _open_area(page, source, again=True)
             _enter_account(page, source, tab)
         if manual and not tabs_not_read():
-            view = _manual_refresh(page, tab, source, required=required)
+            view, seen = _manual_refresh(page, tab, source, required=required, scroll=scroll)
     elif looks_signed_out(page):
         raise SessionExpired("ING shows its sign-in page")
     elif _list_area(page.url or "") != source:
         raise ListStopped("the page on screen is not the Postbox")
-    seen = _look(page, scroll)
+    if seen is None:
+        seen = _look(page, scroll)
     if view is not None:
         _check_manual_view(page, source, tab, view)
     filtered = view is not None and view["filtered"]
@@ -2176,8 +2187,10 @@ def _fresh_href(page, row: dict, config: Optional[dict]) -> str:
     its row by its place in the list as the server holds it, so
     a link read from a page minutes old, with a document come or gone since,
     can lead to its neighbor's PDF."""
-    source = row["source"]
-    area = _read_area(page, source, config, again=True, tab=row.get("tab") or "")
+    source, tab = row["source"], row.get("tab") or ""
+    previous = _active_manual_view(page, source, tab, config)
+    old_links = previous["sample"][1] if previous is not None and previous["used"] else {}
+    area = _read_area(page, source, config, again=True, tab=tab)
     alike = [c for c in area["candidates"] if c["sig"] == row["sig"]]
     if not alike:
         raise RuntimeError("the Postbox no longer lists this document")
@@ -2186,7 +2199,10 @@ def _fresh_href(page, row: dict, config: Optional[dict]) -> str:
     mine = alike[row["rank"]]
     if mine["skip"]:
         raise RuntimeError(_SKIP_SAID[mine["skip"]])
-    return mine["hrefs"][0]
+    href = mine["hrefs"][0]
+    if href == old_links.get((mine["sig"], mine["rank"])):
+        raise ListStopped("the manual response did not produce a new download link for this document")
+    return href
 
 
 # Fetches one document from inside the Postbox page, with the browser's own

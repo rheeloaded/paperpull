@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import ing_site as site
 from paperpull_core import intake
-from supervised_page import SupervisedPage, Element
+from supervised_page import SupervisedPage, Element, Request
 
 POSTBOX = "https://banking.ing.de/app/postbox/postbox"
 ARCHIVE = "https://banking.ing.de/app/postbox/postbox_archiv"
@@ -363,7 +363,8 @@ def test_a_matched_filter_body_that_never_finishes_stops_the_read(monkeypatch):
     assert page.gotos == page.fetched == []
 
 
-def test_a_filter_that_replaces_the_list_after_the_wait_is_not_read_as_default(monkeypatch):
+@pytest.mark.parametrize("late_filter", [False, True], ids=["default", "late-filter"])
+def test_a_replaced_default_list_is_read_unless_the_holder_filtered_it(monkeypatch, late_filter):
     page = Page(areas={"postbox": look(row())})
     page.apply_filter = False
     look_at_rows = site._look
@@ -371,12 +372,54 @@ def test_a_filter_that_replaces_the_list_after_the_wait_is_not_read_as_default(m
     def replace_during_read(page, scroll):
         page.table_epoch += 1
         page.version += 1
+        page.areas["postbox"] = look(row("settled"))
+        if late_filter:
+            page.maximum_address = page.url
+            if "request" in page.listeners:
+                page.listeners["request"](Request(page.url, page.main_frame))
         return look_at_rows(page, scroll)
 
     monkeypatch.setattr(site, "_look", replace_during_read)
-    with pytest.raises(site.ListStopped, match="changed during the manual read"):
-        site._read_area(page, "postbox", just_opened=True, manual=True)
-    assert page.fetched == []
+    if late_filter:
+        with pytest.raises(site.ListStopped, match="changed during the manual read"):
+            site._read_area(page, "postbox", just_opened=True, manual=True)
+    else:
+        area = site._read_area(page, "postbox", just_opened=True, manual=True)
+        assert [r["hrefs"] for r in area["rows"]] == [[link("settled")]]
+        assert "manual_sample" not in area
+    assert page.listeners == {}
+    assert page.gotos == page.fetched == []
+
+
+def test_filter_replaces_an_empty_archive_body_below_a_persistent_header(monkeypatch):
+    def archive(page):
+        if page.maximum_address != page.url:
+            return look(empty=True)
+        return look(row(date="31.01.2020", base=ARCHIVE))
+
+    page = Page(url=ARCHIVE, areas={"archive": archive})
+    # Like the empty archive in the browser fixture, only the body is replaced.
+    persistent = _Count(1, page)
+    monkeypatch.setattr(persistent, "element_handle",
+                        lambda timeout: SimpleNamespace(evaluate=lambda _: False))
+    body = _Count(1, page)
+
+    def locator(selector):
+        if selector in (".ibbr-table-wrapper-postbox, .ibbr-table-body",
+                        ".ibbr-table-wrapper-postbox .ibbr-table-row", ".ibbr-table-row"):
+            return persistent
+        if selector == ".ibbr-table-body":
+            return body
+        if selector.startswith(".ibbr-table-body .ibbr-table-row") and page.maximum_address:
+            return body
+        return _Count(0, page)
+
+    monkeypatch.setattr(page, "locator", locator)
+    area = site._read_area(page, "archive", just_opened=True, manual=True)
+    assert [r["date"] for r in area["rows"]] == ["2020-01-31"]
+    assert "manual_sample" in area
+    assert page.manual_filters == [("archive", "")]
+    assert page.gotos == page.fetched == []
 
 
 def test_each_list_is_opened_by_its_own_address_with_no_session_id():
@@ -682,6 +725,43 @@ def test_each_document_reads_its_link_from_its_list_opened_afresh(tmp_path):
     assert page.gotos == [POSTBOX]
     assert len(page.manual_filters) == 2
     assert page.fetched == [f"{POSTBOX}?4-1.-rows-0-download"]
+
+
+@pytest.mark.parametrize("second_link", ["fresh", "unchanged", "already requested"])
+def test_only_the_next_document_needs_a_new_filtered_link(tmp_path, second_link):
+    first, second_before, second_after = (link(name) for name in ("a", "b", "c"))
+    page = Page(files={href: file_answer(pdf(name))
+                       for href, name in ((first, "a"), (second_after, "b"))})
+
+    def listing(page):
+        href = second_before
+        if page.fetched:
+            href = {"fresh": second_after, "unchanged": second_before,
+                    "already requested": first}[second_link]
+        return look(row(hrefs=[first]), row(hrefs=[href], subject="Kontoauszug 2/2026"))
+
+    page.areas["postbox"] = listing
+    config = {"read_archive": False}
+    site._all_rows(page, config, fresh=True)
+    with site.guarded_download_batch(page, config):
+        site.activate_guarded_download_area(page, "postbox", "", config)
+        site.download_document(page, "Kontoauszug 1/2026", "2026-01-31", tmp_path / "a.pdf",
+                               category=site.ACCOUNT, number_rows=numbered, config=config)
+        output = tmp_path / "b.pdf"
+        if second_link == "fresh":
+            site.download_document(page, "Kontoauszug 2/2026", "2026-01-31", output,
+                                   category=site.ACCOUNT, number_rows=numbered, config=config)
+            assert page.fetched == [first, second_after]
+            assert output.read_bytes() == pdf("b")
+        else:
+            match = "new download link" if second_link == "unchanged" else "already requested"
+            with pytest.raises(site.ListStopped, match=match):
+                site.download_document(page, "Kontoauszug 2/2026", "2026-01-31", output,
+                                       category=site.ACCOUNT, number_rows=numbered, config=config)
+            assert page.fetched == [first] and not output.exists()
+        assert (tmp_path / "a.pdf").read_bytes() == pdf("a")
+    assert len(page.manual_filters) == 3
+    assert page.gotos == [POSTBOX, POSTBOX]
 
 
 def test_a_filtered_download_does_not_request_the_account_callback_again(tmp_path):
