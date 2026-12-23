@@ -134,6 +134,12 @@ CUT_KEY = ("moves a record off a key cut before 0.34.0, and --minimal carries wh
 # And these decide no download for another reason, or read only what a moved
 # record holds, some of it another way.
 WALKS_DECIDE_NOTHING = {
+    "ing": {
+        "ing_docs.App._reserved_home_folders":
+            "keeps older home folders from being assigned to a child; the child tab "
+            "is recovered from its @ key when minimal history omitted the field. "
+            "A minimal history move has no index or old files",
+    },
     "robinhood": {
         "robinhood_docs.migrate_html_titles":
             "moves a record titled with the control's words Download HTML under the cleaned "

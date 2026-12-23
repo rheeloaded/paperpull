@@ -384,7 +384,8 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
          flat: Iterable[Path] = (),
          moved_to: Optional[Callable[[Path, dict], Optional[Path]]] = None,
          recorded: Optional[_RecordedNames] = None,
-         prefer_flat: bool = False) -> List[Change]:
+         prefer_flat: bool = False,
+         destination_ok: Optional[Callable[[Path, str, Path, dict], bool]] = None) -> List[Change]:
     """What every file would be called, without touching anything.
 
     `build_name` is handed a ledger row and returns the name that row
@@ -423,6 +424,8 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
 
     `recorded` gives the names held by the account's records in each
     folder (recorded_names). Without it, the rows supply those names.
+    `destination_ok` can refuse a fallback location for an app that requires
+    a particular folder, even when the generic filename rules would allow it.
     """
     homes = _Homes(folders, flat, prefer_flat=prefer_flat)
     inside = homes.real
@@ -432,6 +435,7 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
     if recorded is None:
         rows = list(rows)
         recorded = recorded_names(rows, {}, path_key=path_key)
+    on_disk_names = {}                # a folder -> the names already on disk
     for row in rows:
         raw = (row.get(path_key) or "").strip()
         old_name = (row.get(name_key) or "").strip()
@@ -485,7 +489,19 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
         # limit the download kept to.
         try:
             where = filing_folder(home, whole, max_path_length)
+            if destination_ok is not None and not destination_ok(home, whole, where, row):
+                changes.append(Change(row, old_path, old_name,
+                                      reason="its account folder could not be used"))
+                continue
+            # Test access before any name is promised in this folder.
+            folder_key = recorded.folder_key(where)
+            if folder_key not in on_disk_names:
+                on_disk_names[folder_key] = _names_on_disk(where)
             new_name = fitted_name(home, whole, max_path_length)
+        except OSError as e:
+            changes.append(Change(row, old_path, old_name,
+                                  reason="its destination could not be read (%s)" % type(e).__name__))
+            continue
         except ValueError:
             changes.append(Change(row, old_path, old_name,
                                   reason="its folder is too deep for any name to fit "
@@ -515,7 +531,6 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
         sources.add(str(source))
         owners.setdefault(_name_key(source.name), recorded.moving_owners(row, source))
     claimed = {}                      # a folder -> the names given out in it
-    on_disk_names = {}                # a folder -> the names already on disk
     planned = {}                      # a file (_file_key) -> the change planned for it
 
     for slot, row, old_path, new_name, whole, home, where in wanted:
@@ -594,9 +609,14 @@ def describe(changes: Iterable[Change], say=print, limit: int = 0,
     documents folder (#102), each with where it is and where it goes."""
     changes = list(changes)
     moving = [c for c in changes if c.renaming]
+    blocked = sum(1 for c in changes if c.reason == "its account folder could not be used"
+                  or (c.reason or "").startswith("its destination could not be read"))
     if not moving:
-        say("Every document is in the documents folder already." if documents
-            else "Every file is already named the way this app names them.")
+        if blocked:
+            say("No files would be moved." if documents else "No files would be renamed.")
+        else:
+            say("Every document is in the documents folder already." if documents
+                else "Every file is already named the way this app names them.")
     else:
         say("%d file(s) would be %s." % (len(moving), "moved" if documents else "renamed"))
         elsewhere = sum(1 for c in moving if c.moves)
@@ -620,6 +640,8 @@ def describe(changes: Iterable[Change], say=print, limit: int = 0,
     if left:
         say("%d row(s) of the index name something other than a PDF in this app's "
             "folders, so they are left alone." % left)
+    if blocked:
+        say("%d file(s) were left alone because their destination folder could not be used." % blocked)
 
 
 # A rename refused because another program has the file open, as a virus
@@ -1625,7 +1647,10 @@ _AS_SAVED = ("order_number", "document_id")
 def run_for(app, apply_changes: bool = False, say=print,
             told_apart: Optional[Callable[[dict], str]] = None,
             told_apart_before: Iterable[Callable[[dict], str]] = (),
-            as_saved: Iterable[str] = ()) -> Result:
+            as_saved: Iterable[str] = (),
+            naming_record: Optional[Callable[[dict, Optional[dict]], Optional[dict]]] = None,
+            rename_home: Optional[Callable[[Path, dict], Optional[Path]]] = None,
+            destination_ok: Optional[Callable[[Path, str, Path, dict], bool]] = None) -> Result:
     """Rename this app's files to the names it would give them today.
 
     One function rather than forty-eight, because the ledger is the same
@@ -1657,7 +1682,10 @@ def run_for(app, apply_changes: bool = False, say=print,
     wrote them, as Ally names a statement from what its PDF says. Rename
     reads those from the record as it was written down when the file was
     saved, since the listing's record over it still holds what the list
-    said.
+    said. A provider with mandatory account folders can supply a transient
+    `naming_record` view, a `rename_home` filing root and a `destination_ok`
+    guard. The naming view and filing root apply only to Rename; the guard
+    also applies to the documents-folder Move.
     """
     as_saved = tuple(as_saved)
     # Every app holds its index as self.index_csv, and a receipt app holds
@@ -1708,6 +1736,8 @@ def run_for(app, apply_changes: bool = False, say=print,
         # rename that left them out would name a file differently from a
         # download under the very same pattern.
         record = current.record_for(row)
+        if naming_record is not None and not documents:
+            record = naming_record(row, record)
         if record is None:
             return ""          # whose file it is cannot be told, so it keeps its name
         # Which document the file holds, as it was when the file was saved.
@@ -1765,6 +1795,8 @@ def run_for(app, apply_changes: bool = False, say=print,
         """The folder a row's file is filed in under `name`, as plan and a
         download file it (storage.filing_folder)."""
         home, name = homes.placed(Path((row.get("PDF Full Path") or "").strip()), name)
+        if rename_home is not None and not documents:
+            home = rename_home(home, row) or home
         return filing_folder(home, name, limit)
 
     # Moving documents into the documents folder (#102). Each file keeps its
@@ -1956,12 +1988,15 @@ def run_for(app, apply_changes: bool = False, say=print,
 
     changes = plan(planned_rows, name_for, folders=folders, flat=flat,
                    distinguisher=distinguisher, max_path_length=limit,
-                   moved_to=moved_to if documents else None,
+                   moved_to=moved_to if documents else rename_home,
+                   destination_ok=destination_ok,
                    recorded=recorded_names(
                        (row for _csv, rows in ledgers for row in rows),
                        getattr(app.progress, "data", None) or {}),
                    prefer_flat=prefer_flat)
     describe(changes, say=say, limit=0 if apply_changes else 20, documents=documents)
+    blocked = sum(1 for c in changes if c.reason == "its account folder could not be used"
+                  or (c.reason or "").startswith("its destination could not be read"))
 
     if not apply_changes:
         if any(c.renaming for c in changes):
@@ -1969,7 +2004,7 @@ def run_for(app, apply_changes: bool = False, say=print,
             say("Nothing has been changed. Run this again with --apply to do it.")
         return Result()
     if not any(c.renaming and c.new_path for c in changes):
-        return Result()
+        return Result(failed=blocked)
 
     # The ledgers are written after the files move, so each has to be one
     # that can be written before any file moves. Excel holds a CSV it has
@@ -2011,6 +2046,7 @@ def run_for(app, apply_changes: bool = False, say=print,
                        Path(app.paths.root).name))
                 raise SystemExit(1)
     result = apply(changes, say=say)
+    result.failed += blocked
     result.spellings = spellings
     # A file left under a temporary name while its own name holds another
     # file is in the mapping too, with nothing renamed perhaps.
