@@ -1512,17 +1512,20 @@ def _manual_view_matches(page, tab: str, source: str = "postbox") -> bool:
     return _manual_identity(page, tab, source, allow_other_view=True) is not None
 
 
-def _is_manual_filter_request(request, source: str) -> bool:
-    """Recognize the mapped form without retaining or printing its body."""
+def _manual_filter_request_is_max(request, source: str) -> Optional[bool]:
+    """Whether the mapped form asks for the full list, or None for other requests."""
     try:
         if (source not in _AREAS or request.method != "POST" or request.resource_type != "xhr"
                 or _list_area(request.url) != source or not _safe_download(request.url)
                 or request.redirected_from is not None):
-            return False
+            return None
         data = request.post_data or ""
         if len(data) > 4096:
-            return False
-        return parse_qs(data, keep_blank_values=True, strict_parsing=True) == {
+            return None
+        fields = parse_qs(data, keep_blank_values=True, strict_parsing=True)
+        if fields.get("erweiterterFilter:filtern") != ["1"]:
+            return None
+        return fields == {
             "betreff": [""],
             "erweiterterFilter:zeitraum:zeitraum": ["MONATE120"],
             "erweiterterFilter:kontenFilter": ["0"],
@@ -1530,7 +1533,7 @@ def _is_manual_filter_request(request, source: str) -> bool:
             "erweiterterFilter:filtern": ["1"],
         }
     except Exception:
-        return False
+        return None
 
 
 def _is_manual_filter_response(response, source: str) -> bool:
@@ -1563,11 +1566,16 @@ def _manual_refresh(page, tab: str, source: str, *, required: bool, scroll: bool
     seconds = 120 if required else 10
     try:
         previous = _list_element(page)
+        submitted = False
         started, finished = set(), set()
 
         def note(request):
-            if _is_manual_filter_request(request, source) and request.frame == page.main_frame:
-                started.add(request)
+            nonlocal submitted
+            is_max = _manual_filter_request_is_max(request, source)
+            if is_max is not None and request.frame == page.main_frame:
+                submitted = True
+                if is_max:
+                    started.add(request)
 
         def done(request):
             if request in started:
@@ -1590,12 +1598,12 @@ def _manual_refresh(page, tab: str, source: str, *, required: bool, scroll: bool
                 if required or started:
                     raise
                 # The default list can replace its own rows while loading.
-                # Keep watching for a late filter request while the rows settle.
+                # A filter submission makes replacement a reason to stop.
                 seen = _look(page, scroll)
                 if started:
                     raise ListStopped("the filter changed during the manual read")
                 return dict(identity=identity, origin=origin, page_url=address,
-                            element=None, filtered=False), seen
+                            element=previous if submitted else None, filtered=False), seen
             # The response event only tells us the headers arrived.
             deadline = _time.monotonic() + 15
             while response.request not in finished:

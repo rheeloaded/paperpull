@@ -23,7 +23,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import pytest
 from pypdf import PdfWriter
@@ -34,7 +34,7 @@ import storage  # noqa: F401  binds this provider's AppSpec
 import ing_docs as docs
 import ing_site as site
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from supervised_page import SupervisedPage, Element
+from supervised_page import SupervisedPage, Element, FORM, Request, Response
 from paperpull_core import intake
 from paperpull_core import storage as core_storage
 from paperpull_core.models import State
@@ -346,6 +346,29 @@ def test_discover_lists_both_and_fetches_nothing(home):
     assert len(home.store("discovery.json")) == 2
     assert home.listed_whole()
     assert "Discovery complete. Documents known: 2" in said
+
+
+def test_discover_stops_when_a_statements_only_filter_replaces_the_rows(home, monkeypatch):
+    bank = home.bank
+    bank.lists["postbox"] = [statement("P1"), tax("P2")]
+    bank.apply_filter = False
+    observe = bank.expect_response
+
+    @contextmanager
+    def observe_filtered_rows(predicate, timeout):
+        with observe(predicate, timeout) as pending:
+            yield pending
+            request = Request(bank.url, bank.main_frame)
+            request.post_data = urlencode(dict(FORM, **{"erweiterterFilter:dokumentArten": "1"}))
+            bank.listeners["request"](request)
+            assert not predicate(Response(request))
+            bank.listeners["requestfinished"](request)
+            bank.table_epoch += 1
+            bank.version += 1
+            bank.lists["postbox"] = [statement("P1"), statement("P3", year=2020)]
+
+    monkeypatch.setattr(bank, "expect_response", observe_filtered_rows)
+    assert "the account, filter or browser document changed during the manual read" in discover_stops(home)
 
 
 def test_a_second_run_takes_nothing_again_though_its_list_comes_in_another_order(home):

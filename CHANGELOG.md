@@ -23,6 +23,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **ING Discover stops when a partial filter replaces the list (#403).**
+  Run Discover again and apply the full ten-year filter when prompted.
 - **ING reads settled default lists and older archive documents after filtering
   (#403).** Saved documents no longer block the next download, and security
   prompts still pause a run that mixes filtered and default lists.
