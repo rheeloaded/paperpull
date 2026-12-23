@@ -23,6 +23,24 @@ if [ ! -x "$PY" ]; then
     fi
 fi
 
+# Print a command for a new terminal, using the Python that opened sign-in.
+next_command() {
+    local folder root
+    folder="$(pwd -P)"
+    root="${folder%/*/*}"
+    # The dispatcher can pick an app's Python by existence alone even when
+    # sign-in chose shared Python.
+    if [ "$folder" = "$root/apps/$1" ] && [ -f "$root/paperpull.py" ] &&
+            [[ "$PY" = .venv/bin/python || ( ! -e .venv/bin/python && ! -e .venv/bin/python3 ) ]]; then
+        printf '%q %q --root %q %s %s' "$folder/$PY" "$root/paperpull.py" "$root/apps" "$1" "$2"
+    else
+        printf 'cd %q && %q %q --%s' "$folder" "$PY" "$3" "$2"
+    fi
+    if [ -n "$CFG" ]; then
+        printf ' --config %q' "${CFG#--config }"
+    fi
+}
+
 echo '============================================================'
 echo 'Apple Card Documents - sign in'
 echo '============================================================'
@@ -30,6 +48,6 @@ echo 'Your own Edge or Chrome will open, with a separate profile. Then:'
 echo '1. Sign in to card.apple.com (do all the 2FA / device approval yourself)'
 echo '2. Stay on card.apple.com once you are in'
 echo '3. LEAVE THAT BROWSER WINDOW OPEN - do not close it'
-echo '4. Then press Record in the panel, or run:  ./paperpull applecard record'
+printf '%s\n' '4. Then press Record in the panel, or run:' "  $(next_command applecard record 'applecard_docs.py')"
 
 "$PY" applecard_docs.py --open-browser $CFG

@@ -58,6 +58,13 @@ All notable changes to PaperPull are recorded here. Versioning follows
 - Rocket Mortgage Record steps requires a sign-out control and accepts
   document pages with a sign-in address in a query parameter. Diagnose
   leaves response bodies unread.
+- macOS sign-in launchers print a follow-up command you can run from any folder,
+  even if you opened a symlinked app folder. It uses the same Python as sign-in
+  when the app's own Python lacks execute permission or the checkout still has
+  a Windows environment.
+- The panel waits for you to finish TAN verification and open comdirect's
+  PostBox. On newer installs it also waits for documents to show, leaves browser
+  prompts for you during the check, and retries brief connection failures (#336).
 
 - **PayPal keeps your statement records and files when it cannot check the
   reports list (#346, #307).** Resume goes back to page one when only Next is

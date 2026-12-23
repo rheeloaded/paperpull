@@ -108,8 +108,10 @@ but your own is left, take `ing-accounts.json` out of the output folder.
 Discover says how many documents each account had, by its place, never
 its name.
 
-Your own account's documents are filed and named exactly as before. Each
-other account's go into a folder named after its tab inside the folder of
+By default your own account's documents are filed and named exactly as
+before. Set `home_account_folder` to a folder name to file them under that
+name inside the folder of their kind, without changing their record keys.
+Each other account's go into a folder named after its tab inside the folder of
 their kind, such as `Kontoauszuege\Mia Muster\`, and the account is part of
 each record's key, so two accounts' documents are never taken for one.
 Rename and a documents folder keep them in that folder. When the folder
@@ -158,6 +160,22 @@ card, never the whole number and never the subject.
   Post-Box list rather than read one account alone, since the app then
   knows the page shows more than one account. Turn it on again, or ask on
   the ING issue.
+- `home_account_folder`, an optional single, safe local folder name (empty
+  by default), for example `"Alex Muster"`. It must not be another account's
+  folder, including an earlier home account folder still holding documents
+  when a new child tab appears. Folder aliases to another account are refused on Download, Rename and
+  Move. Named folders containing PDFs whose account cannot be established
+  are left alone, including folders made by filename patterns.
+  It changes where new files of the home account are saved, not the
+  browser profile, account identity or the memory of successful downloads.
+  Existing files stay where they are until you use Rename: back up the
+  output folder, preview with `--rename`, then use `--rename --apply` if
+  the preview is correct. Rename updates the index and recorded file paths
+  together; it does not download the files again. Manual Review stays flat.
+  An empty string restores the original naming for future downloads and
+  for the next Rename. A file known only from the index that cannot be
+  assigned safely to an account stays in its existing folder. Rename leaves
+  files in place if their required destination cannot be used.
 - `pilot_count`, how many documents a pilot downloads, 5 by default.
 - `delay_min_seconds` and `delay_max_seconds`, the pause between documents.
 
