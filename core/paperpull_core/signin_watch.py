@@ -2,15 +2,17 @@
 
 Pressing Open sign-in window used to leave the person to come back to the
 panel and press Get new. The panel now watches the sign-in window and starts
-the run itself once the person has got past the sign-in pages.
+the run itself once the person has got past the sign-in pages and reached
+any page the app requires.
 
 WHAT IS LOOKED AT
 
 The address and the title of each tab, as the browser's own debugging port
-on this computer lists them (/json/list). Nothing more. No page is opened,
-read or touched, no password field is looked for, and nothing goes to the
-provider's site. Neither the address nor the title is written anywhere or
-sent to the page, which hears only the answer.
+on this computer lists them (/json/list). An app can also name a page and
+a selector in RUN_READY. Its url is fixed and has no query. Once a tab
+settles at that address, the probe counts matches and can count them as
+zero while a dialog is shown. No page is opened, no control is pressed,
+and nothing is sent to the provider. The panel page hears only the answer.
 
 Every app can say whether it is looking at a sign-in page, in its own
 looks_signed_out, but that asks the page for a password field, which is
@@ -47,10 +49,13 @@ Open sign-in window ever starts another wait.
 """
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
+import subprocess
 import sys
+from http.client import IncompleteRead
 from typing import Iterable, List, Optional
 from urllib.parse import urlsplit
 
@@ -64,6 +69,7 @@ PLAN_PREFIX = "PAPERPULL_SIGN_IN_PLAN "
 # How many looks in a row a tab has to stay at one address. The panel looks
 # every two seconds or so.
 SETTLED_LOOKS = 3
+READY_PROBE_SECONDS = 4
 
 # What a tab is, on the provider's site.
 SIGNING_IN, STARTED_HERE, AN_ACCOUNT_PAGE, SOMEWHERE_ELSE = (
@@ -87,7 +93,8 @@ _TITLE_WORDS = re.compile(
     r"|security (?:code|check)|one[- ]?time|passcode|authenticat|confirm your identity"
     r"|confirm it.s you|verify it.s you|challenge|captcha|forgot|reset your password|create (?:an )?account"
     r"|enroll|session (?:has )?expired|timed out|access denied|just a moment|attention required"
-    r"|are you (?:a robot|human)|pardon our interruption")
+    r"|are you (?:a robot|human)|pardon our interruption"
+    r"|\btan[- ](?:eingeben|eingabe)\b|\b(?:phototan|pushtan|freigabe)\b")
 
 
 def _parts(url):
@@ -119,14 +126,12 @@ def _is_sign_in_address(url: str, markers: Iterable[str]) -> bool:
     return any(m and m.lower() in low for m in markers) or bool(_ADDRESS_WORDS.search(low))
 
 
-def plan_for(start: str, urls: dict, markers: Iterable[str]) -> Optional[dict]:
+def plan_for(start: str, urls: dict, markers: Iterable[str], ready: Optional[dict] = None) -> Optional[dict]:
     """What to watch for one provider, or None when this rule cannot tell.
 
     start is the address the window opened at, urls the app's URLS and
-    markers its LOGIN_URL_MARKERS. Whether a provider can be told is
-    answered from those alone: its window opened on a page that is a
-    sign-in page by its address, or it names an account page of its own
-    somewhere other than where the window opened."""
+    markers its LOGIN_URL_MARKERS. Without RUN_READY, the window must have
+    opened at a sign-in address or the app must name an account page."""
     if _parts(start) is None or not isinstance(urls, dict):
         return None
     markers = [str(m).lower() for m in markers if isinstance(m, str) and m]
@@ -135,6 +140,10 @@ def plan_for(start: str, urls: dict, markers: Iterable[str]) -> Optional[dict]:
     hosts_of_others = {_parts(v)[0] for v in others.values()}
     start_host = _parts(start)[0]
     inside = [v for v in others.values() if not _is_sign_in_address(v, markers)]
+    if ready is not None:
+        if _parts(ready["url"]) is None:
+            return None
+        inside.append(ready["url"])
     home = urls.get("home")
     if isinstance(home, str) and _parts(home) and (_parts(home)[1] or _parts(home)[0] in hosts_of_others) \
             and not _is_sign_in_address(home, markers):
@@ -148,10 +157,21 @@ def plan_for(start: str, urls: dict, markers: Iterable[str]) -> Optional[dict]:
     # A root page says nothing, since every site has one.
     deep = [v for v in inside if _parts(v)[1] or _parts(v)[2]]
     dedicated = _is_sign_in_address(start, markers)
-    if not (dedicated or hosts or deep):
+    if not (dedicated or hosts or deep or ready):
         return None
-    return {"start": start, "markers": markers, "inside": sorted(set(inside)), "hosts": hosts,
+    plan = {"start": start, "markers": markers, "inside": sorted(set(inside)), "hosts": hosts,
             "dedicated": dedicated, "start_is_inside": any(_same_page(start, v) for v in deep)}
+    if ready is not None:
+        plan["ready"] = ready
+    return plan
+
+
+def _ready_address(url: str, address: str) -> bool:
+    """The app's exact page, allowing the tab's query and fragment to vary."""
+    try:
+        return urlsplit(url)._replace(query="", fragment="") == urlsplit(address)
+    except ValueError:
+        return False
 
 
 def _place(url: str, title: str, plan: dict) -> Optional[str]:
@@ -168,6 +188,9 @@ def _place(url: str, title: str, plan: dict) -> Optional[str]:
         return SIGNING_IN
     if not (title or "").strip():
         return None
+    ready = plan.get("ready")
+    if ready:
+        return AN_ACCOUNT_PAGE if _ready_address(url, ready["url"]) else None
     if _same_page(url, plan["start"]):
         return STARTED_HERE
     if host in plan["hosts"]:
@@ -182,10 +205,12 @@ def _place(url: str, title: str, plan: dict) -> Optional[str]:
 
 class Watch:
     """One wait for one sign-in. look() is given the tabs each time, and
-    says True once the person has got past the sign-in pages."""
+    says True once a tab has settled on an eligible address. poll() also
+    checks what the app needs that page to show."""
 
-    def __init__(self, plan: dict):
+    def __init__(self, plan: dict, python: str = sys.executable):
         self.plan = plan
+        self.python = python
         # A window that opened on a sign-in page has already been on one.
         self.saw_sign_in = bool(plan.get("dedicated"))
         self._last = None
@@ -213,6 +238,176 @@ class Watch:
             self._last, self._held = here, 0
         self._held += 1
         return self._held >= SETTLED_LOOKS
+
+    def poll(self, port) -> Optional[bool]:
+        """True when the run can start, or None when the browser did not answer.
+
+        Raise ReadyProbeFailed when the page check could not run.
+        """
+        tabs = read_tabs(port)
+        if tabs is None:
+            return None
+        ready = self.plan.get("ready")
+        return self.look(tabs) and (ready is None or ready["selector"] is None
+                                    or _probe_ready_page(port, ready, self.python))
+
+
+class ReadyProbeFailed(RuntimeError):
+    """The check could not run. Browser and page details stay in the probe."""
+
+
+_NOT_READY = 3
+_PROBE = (
+    "import json, sys\n"
+    "core, port, ready = json.load(sys.stdin)\n"
+    "sys.path.insert(0, core)\n"
+    "from paperpull_core.signin_watch import _shows_ready_page, _NOT_READY\n"
+    "sys.exit(0 if _shows_ready_page(port, ready) else _NOT_READY)\n"
+)
+
+# A shown dialog blocks the list unless its label points to its own row's menu.
+ROW_DIALOG_SHOWN_JS = r"""([rows, menu]) => Array.from(document.body.querySelectorAll(
+    '[role="dialog"], [role="alertdialog"], dialog[open]')).some(d => {
+  const row = d.closest(rows);
+  const ids = (d.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
+  const own = !!row && d.getAttribute('role') === 'dialog' && d.tagName !== 'DIALOG'
+    && Array.from(row.querySelectorAll(menu)).some(b => b.id && ids.includes(b.id));
+  return !own && !!(d.offsetWidth || d.offsetHeight || d.getClientRects().length)
+    && getComputedStyle(d).visibility !== 'hidden';
+})"""
+
+_COUNT_CLEAR_ROWS_JS = ("(rows, selectors) => rows.length && (("
+                        + ROW_DIALOG_SHOWN_JS + ")(selectors) ? 0 : rows.length)")
+
+# Use the driver's WebSocket client without creating any Playwright pages.
+# Enabling the Page domain and installing Playwright's handlers can dismiss
+# a native prompt. The session only reads the main frame in an isolated world.
+_READ_READY_CDP_JS = r"""
+const [endpoint, ready, addressWords, titleWords, countClearRows, notReady] =
+  JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const socket = new WebSocket(endpoint);
+socket.addEventListener('error', () => process.exit(notReady));
+socket.addEventListener('close', () => process.exit(notReady));
+setTimeout(() => process.exit(notReady), 3000);
+
+let id = 0;
+function send(method, params = {}, sessionId) {
+  return new Promise((resolve, reject) => {
+    const request = ++id;
+    function reply(event) {
+      const message = JSON.parse(event.data);
+      if (message.id !== request) return;
+      socket.removeEventListener('message', reply);
+      if (message.error) reject(message.error);
+      else resolve(message.result);
+    }
+    socket.addEventListener('message', reply);
+    socket.send(JSON.stringify({id: request, method, params, sessionId}));
+  });
+}
+
+function canRead({url, title}) {
+  if (!/^https?:/.test(url)) return false;
+  const address = new URL(url);
+  address.search = address.hash = '';
+  return address.href === ready.url && !new RegExp(addressWords, 'i').test(url) &&
+    title.trim() && !new RegExp(titleWords, 'i').test(title);
+}
+
+async function showsRows(target) {
+  const {sessionId} = await send('Target.attachToTarget', {targetId: target.targetId, flatten: true});
+  const {frameTree} = await send('Page.getFrameTree', {}, sessionId);
+  const {executionContextId} = await send('Page.createIsolatedWorld',
+    {frameId: frameTree.frame.id, worldName: 'paperpull-sign-in-watch'}, sessionId);
+  // Let the renderer run a page task before reading. While a native prompt
+  // blocks the page, the probe waits for the person or runs out of time.
+  const expression = `new Promise(resolve => setTimeout(resolve, 0)).then(() => {
+    const title = document.title;
+    if (location.href !== ${JSON.stringify(target.url)} || !title.trim() ||
+        new RegExp(${JSON.stringify(titleWords)}, 'i').test(title)) return false;
+    const rows = Array.from(document.querySelectorAll(${JSON.stringify(ready.selector.replace(/:visible$/, ''))}));
+    const visible = ${ready.selector.endsWith(':visible')} ? rows.filter(row => {
+      const box = row.getBoundingClientRect();
+      return box.width > 0 && box.height > 0 && getComputedStyle(row).visibility === 'visible';
+    }) : rows;
+    const selectors = ${JSON.stringify(ready.dialog_selectors || null)};
+    return selectors ? !!(${countClearRows})(visible, selectors) : visible.length > 0;
+  })`;
+  const {result, exceptionDetails} = await send('Runtime.evaluate',
+    {expression, contextId: executionContextId, awaitPromise: true, returnByValue: true}, sessionId);
+  if (exceptionDetails) throw new Error('Could not count rows');
+  return result.value === true;
+}
+
+socket.addEventListener('open', async () => {
+  try {
+    const {browserContextIds} = await send('Target.getBrowserContexts');
+    const {targetInfos} = await send('Target.getTargets');
+    for (const target of targetInfos) {
+      if (target.type !== 'page' || target.subtype || browserContextIds.includes(target.browserContextId)
+          || !canRead(target)) continue;
+      if (!await showsRows(target)) continue;
+      const {targetInfo} = await send('Target.getTargetInfo', {targetId: target.targetId});
+      if (targetInfo.url === target.url && canRead(targetInfo)) process.exit(0);
+    }
+    process.exit(notReady);
+  } catch (error) {
+    // The tab or its document can disappear between any two replies.
+    const gone = /no (?:target|session|frame)|session with given id not found|target closed/i;
+    const navigated = /context.*(?:destroyed|with specified id)|cannot find.*context|inspected target navigated/i;
+    process.exit(gone.test(error.message) || navigated.test(error.message) ? notReady : 1);
+  }
+});
+"""
+
+
+def _probe_ready_page(port, ready: dict, python: str) -> bool:
+    # A stalled renderer can leave the probe waiting for a reply or for
+    # shutdown. End the probe process if it runs out of time.
+    core = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    try:
+        probe = subprocess.run(
+            [python, "-P", "-c", _PROBE], input=json.dumps([core, port, ready]).encode("utf-8"),
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=READY_PROBE_SECONDS,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired:
+        return False
+    except OSError:
+        raise ReadyProbeFailed("Could not check the documents page.") from None
+    if probe.returncode not in (0, _NOT_READY):
+        raise ReadyProbeFailed("Could not check the documents page.")
+    return probe.returncode == 0
+
+
+def _shows_ready_page(port, ready: dict) -> bool:
+    """Count matches on the app's page through the local debugging port."""
+    from playwright._impl._driver import compute_driver_executable
+    from .browser import open_local
+
+    host = "127.0.0.1:%d" % port
+    # Get the browser's socket directly, without an HTTP proxy.
+    try:
+        with open_local("http://%s/json/version" % host, timeout=3) as response:
+            version = whole_json(json.load(response))
+        address = version.get("webSocketDebuggerUrl") if isinstance(version, dict) else None
+        endpoint = urlsplit(address if isinstance(address, str) else "")
+    except (IncompleteRead, OSError, ValueError):
+        return False
+    if endpoint.scheme != "ws" or endpoint.netloc != host:
+        return False
+
+    node, _ = compute_driver_executable()
+    # The socket stays on loopback even when Node is set to use a proxy.
+    probe = subprocess.run(
+        [node, "-e", _READ_READY_CDP_JS],
+        input=json.dumps([endpoint.geturl(), ready, _ADDRESS_WORDS.pattern, _TITLE_WORDS.pattern,
+                          _COUNT_CLEAR_ROWS_JS, _NOT_READY]).encode("utf-8"),
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        env=dict(os.environ, NODE_OPTIONS="", NODE_USE_ENV_PROXY="0"),
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if probe.returncode not in (0, _NOT_READY):
+        raise ReadyProbeFailed("Could not check the documents page.")
+    return probe.returncode == 0
 
 
 def read_tabs(port) -> Optional[List[dict]]:
@@ -255,7 +450,15 @@ def announce(start: str) -> None:
         # step after its sign-in is a recording, which the person starts.
         if getattr(site, "NOT_MAPPED", ""):
             return
-        plan = plan_for(start, site.URLS, getattr(site, "LOGIN_URL_MARKERS", ()) or ())
+        ready = getattr(site, "RUN_READY", None)
+        if ready is not None:
+            from playwright.sync_api import BrowserType
+
+            # The page probe uses the WebSocket client shipped with the
+            # newer driver. On older installs still require the app's page.
+            if "no_defaults" not in inspect.signature(BrowserType.connect_over_cdp).parameters:
+                ready = {"url": ready["url"], "selector": None, "instruction": ready.get("instruction")}
+        plan = plan_for(start, site.URLS, getattr(site, "LOGIN_URL_MARKERS", ()) or (), ready)
         if plan is not None:
             print(marked(PLAN_PREFIX, plan), flush=True)
     except Exception:

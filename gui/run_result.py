@@ -120,7 +120,26 @@ def sign_in_plan(line, mark):
         return None
     if not all(isinstance(data.get(k), bool) for k in ("dedicated", "start_is_inside")):
         return None
-    return {k: data[k] for k in ("start", "markers", "inside", "hosts", "dedicated", "start_is_inside")}
+    plan = {k: data[k] for k in ("start", "markers", "inside", "hosts", "dedicated", "start_is_inside")}
+    if "ready" in data:
+        ready = data["ready"]
+        if not isinstance(ready, dict) or not isinstance(ready.get("url"), str) or not ready["url"]:
+            return None
+        # Older installs send a null selector and still require the ready page.
+        if "selector" not in ready or not (ready["selector"] is None
+                                          or (isinstance(ready["selector"], str) and ready["selector"])):
+            return None
+        plan["ready"] = {k: ready[k] for k in ("url", "selector")}
+        if "dialog_selectors" in ready:
+            selectors = ready["dialog_selectors"]
+            if not isinstance(selectors, list) or len(selectors) != 2 or not all(
+                    isinstance(s, str) and s.strip() for s in selectors):
+                return None
+            plan["ready"]["dialog_selectors"] = selectors
+        instruction = ready.get("instruction")
+        if isinstance(instruction, str) and instruction.strip():
+            plan["ready"]["instruction"] = instruction.strip()
+    return plan
 
 
 def exported(line, mark):
