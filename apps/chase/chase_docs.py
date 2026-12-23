@@ -1013,7 +1013,7 @@ class App:
         info = {"timestamp": now_iso()}
         try:
             found = site.goto_documents(page)
-            info["documents_page_found"] = found
+            info[Fixed("documents_page_found")] = found
             info["url"] = page.url
             info["title"] = page.title()
             info["signed_out"] = site.looks_signed_out(page)

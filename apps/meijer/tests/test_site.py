@@ -111,6 +111,10 @@ def test_receipt_lines_give_items_without_the_totals():
 
 
 def test_the_diagnose_file_masks_numbers_emails_and_handles_and_keeps_json_shapes():
+    # An earlier test's owner, "Dana Example", would otherwise mask the email's domain.
+    from paperpull_core.redact import set_owner_words
+    set_owner_words("")
+    site.set_private_words([])
     assert site.mask_text("Store 123, card 4242, pat@example.com, Sep 13, 2026") == "Store ###, card ####, <email>, Sep ##, ####"
     assert site.mask_href("/shopping/orders/12345678/receipt.pdf?x=1") == "/shopping/orders/<id>/receipt.pdf?..."
     assert site.json_shape({"orders": [{"id": 1, "total": 2.5, "items": [{"upc": "1"}]}], "page": 1}) == \

@@ -122,6 +122,40 @@ def test_the_checkout_here_meets_the_fault_without_the_guard(tmp_path):
     assert "'one' == 'two'" in out, out
 
 
+def test_owner_words_from_a_module_fixture_survive_each_test(tmp_path):
+    checkout = _checkout(tmp_path)
+    _write(checkout, "core/tests/test_owner.py", f'''
+        import sys
+
+        import pytest
+
+        sys.path.insert(0, {str(REPO / "core")!r})
+        from paperpull_core.redact import set_private_words
+        from paperpull_core.words import shape_label
+
+
+        @pytest.fixture(scope="module", autouse=True)
+        def owner():
+            set_private_words(["May Turner"])
+            yield
+            set_private_words([])
+
+
+        def test_the_module_owner_is_private():
+            assert shape_label("May") == "aaa"
+            set_private_words(["April Turner"])
+            assert shape_label("April") == "aaaaa"
+
+
+        def test_the_module_owner_is_private_again():
+            assert shape_label("May") == "aaa"
+            assert shape_label("April") == "April"
+        ''')
+    code, out = _pytest(checkout, "core/tests/test_owner.py")
+    assert code == 0, out
+    assert "2 passed" in out, out
+
+
 # Where pytest was started, what it was given, and the suites the refusal
 # names, in the order it names them.
 REFUSED = [

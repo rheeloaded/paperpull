@@ -10,7 +10,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from paperpull_core import storage
+from paperpull_core import failure, pressing, storage
+from paperpull_core.redact import private_words, redact, set_private_words
 from paperpull_core.spec import (AppSpec, CsvSpec, DOCUMENT, Folder,
                                  INFRASTRUCTURE_FOLDERS, RECEIPT)
 
@@ -448,6 +449,62 @@ def test_the_owner_asked_for_by_a_run_started_elsewhere_with_a_config_in_a_folde
     saved = json.loads((people / "config.biz.json").read_text(encoding="utf-8"))
     assert saved["owner"] == "Dana Example"
     assert sorted(p.name for p in people.iterdir()) == ["config.biz.json"]
+
+
+def test_loading_an_owner_keeps_the_name_out_of_diagnostics_before_diagnose(
+        tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"owner": "June Price"}), encoding="utf-8")
+    previous = private_words()
+    try:
+        set_private_words(["August"])
+        storage.load_config(config)
+        report = failure.write_failure(tmp_path, "run", "read the list",
+                                       extra={"label": "june price"}, say=lambda *_: None)
+        assert json.loads(Path(report).read_text(encoding="utf-8"))["extra"]["label"] == "aaaa aaaaa"
+        assert redact("June PRICE") == "[name] [name]"
+        assert private_words() == ["June", "Price"]
+        config.write_text("{}", encoding="utf-8")
+        storage.load_config(config)
+        assert private_words() == []
+    finally:
+        set_private_words(previous)
+
+
+@pytest.mark.parametrize("owner, label, held, shaped", [
+    ("May-Day", "May-Day", ["May", "Day"], "aaa-aaa"),
+    ("Dr. O'Neil, Jr.", "O'Neil", ["Neil"], "a'aaaa"),
+    ("Mayfield Turner", "mayfield", ["Mayfield", "Turner"], "aaaaaaaa"),
+    ("D’Re Turner", "D’Re", ["Re", "Turner"], "a’aa"),
+])
+def test_a_covering_control_cannot_name_the_owner(tmp_path, owner, label, held, shaped):
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"owner": owner}), encoding="utf-8")
+    storage.load_config(config)
+    cover = pressing.described({"widget": {"tag": "div", "label": label}, "same": True},
+                               {"neil"})
+    said = " ".join(pressing.covering_lines("the Download link", cover))
+    assert 'labeled "%s"' % shaped in said
+    assert private_words() == held
+
+
+def test_an_owner_just_typed_joins_words_already_read(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr("builtins.input", lambda *_: "June Price")
+    config = tmp_path / "config.json"
+    config.write_text("{}", encoding="utf-8")
+    previous = private_words()
+    try:
+        cfg = storage.load_config(config)
+        set_private_words(["August"])
+        storage.ensure_owner(cfg, config)
+        assert set(private_words()) == {"August", "June", "Price"}
+        assert json.loads(config.read_text(encoding="utf-8"))["owner"] == "June Price"
+        assert "June Price" not in capsys.readouterr().out
+    finally:
+        set_private_words(previous)
 
 
 # --- a run started elsewhere records what a run in its folder records (#166) ---
