@@ -17,6 +17,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   opens Rocket Mortgage's site, presses nothing and lists or downloads
   nothing yet.
 
+- **ING can read ten years of Postbox documents (#403).** Apply ING's
+  maximum-period filter yourself when prompted, or leave it alone to
+  download from the default range.
+
 ### Fixed
 
 - **PayPal no longer skips the later of two reports with the same dates

@@ -16,6 +16,7 @@ bytes and never by its name.
 Whether ING's Postbox looks or answers like this is checked only on an
 account (README). Every subject and date here is invented.
 """
+from contextlib import contextmanager
 import base64
 import io
 import json
@@ -132,8 +133,6 @@ class Bank(SupervisedPage):
         self.init_supervised()
 
     def goto(self, url, **_):
-        if self.cdp is not None:
-            return self.guarded_goto(url)
         self.gotos.append(url)
         self.version += 1
         self.url = url
@@ -279,8 +278,7 @@ class Home:
         said = " ".join(self.capsys.readouterr().out.split())
         assert self.bank.acted == []
         # Only the two lists are ever opened, by their own addresses.
-        assert set(self.bank.gotos) - set(self.bank.guarded_gotos) <= {POSTBOX, ARCHIVE}
-        assert set(self.bank.guarded_gotos) <= set(self.bank.manual_gets)
+        assert set(self.bank.gotos) <= {POSTBOX, ARCHIVE}
         return code, said
 
     def run_all(self, *flags):
@@ -443,6 +441,13 @@ class BankOfPlaces(Bank):
         if area:
             self.shown[area] = list(self.lists[area])
         return response
+
+    @contextmanager
+    def expect_response(self, predicate, timeout):
+        with super().expect_response(predicate, timeout) as pending:
+            yield pending
+        area = site._list_area(self.url)
+        self.shown[area] = list(self.lists[area])
 
     def _rows(self):
         area = site._list_area(self.url)
@@ -692,15 +697,9 @@ def test_a_document_answered_as_signed_out_while_the_list_still_reads_fails_alon
     assert ("Could not capture this document. Nothing was saved, and the next run "
             "tries it again.") in said
     assert "signed out" not in said
-    # Discover opens both lists, each document opens the Postbox for its
-    # link, and the refused one opens it once more after the refusal.
-    # Discovery and activation open their plain lists. Every per-document
-    # refresh (and the recheck of the refusal) uses the one manually
-    # confirmed exact GET address, never an old document link.
-    assert home.bank.gotos[:3] == [POSTBOX, ARCHIVE, POSTBOX]
-    assert len(home.bank.guarded_gotos) == 4
-    assert home.bank.gotos[3:] == home.bank.guarded_gotos
-    assert home.bank.guarded_gotos == home.bank.manual_gets * 4
+    assert home.bank.gotos == [POSTBOX, ARCHIVE, POSTBOX]
+    assert [area for area, _ in home.bank.manual_filters] == [
+        "postbox", "archive", "postbox", "postbox", "postbox", "postbox"]
     assert home.bank.stale == []
     del home.bank.answer_with["P2"]
     code, _said = home.run_all()
@@ -711,6 +710,7 @@ def test_a_document_answered_as_signed_out_while_the_list_still_reads_fails_alon
 
 @pytest.mark.parametrize("answer", ["sign-in", 401, 403])
 def test_a_document_answered_as_signed_out_and_a_list_signed_out_after_it_stops_the_run(home, answer):
+    home.bank.apply_filter = False
     home.bank.lists["postbox"] = [statement("P1", 1), statement("P2", 2), statement("P3", 3)]
     home.bank.answer_with["P2"] = answer
     home.bank.at_fetch["P2"] = lambda bank: setattr(bank, "signs_out_at", POSTBOX)
@@ -777,6 +777,7 @@ def test_a_document_refused_and_a_list_that_does_not_answer_after_it_leaves_the_
     empty list. Neither an empty list nor one that does not come says the
     session ended, so the run stops with the list unread and the refused
     document left as it was for the next run that lists."""
+    home.bank.apply_filter = False
     home.bank.lists["postbox"] = [statement("P1", 1), statement("P2", 2), statement("P3", 3)]
     home.bank.answer_with["P2"] = 403
     home.bank.at_fetch["P2"] = NOT_ANSWERED[after]

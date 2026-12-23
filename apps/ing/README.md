@@ -39,22 +39,18 @@ matches wins.
 | Mitteilung, Information, Schreiben, Brief | `Mitteilungen` | `Message` |
 | anything else | `Sonstige Dokumente` | `Other Document` |
 
-The app never clicks, types or submits anything in the Postbox (an account
-tab is followed by its link, see below). For each list the holder applies
-the verified maximum-period filter, with empty search and all document
-types and accounts. When the verified account is already on screen the
-app can keep that view; otherwise it opens the list and follows its tab.
-It waits for the rows to settle, scrolls the list so rows that load on
-scrolling appear, and reads them. Each PDF is fetched with a GET from inside
-the signed-in page, so the session cookies never leave the browser. The
-holder first confirms a full GET of each download group's filtered view,
-which the app then reloads before reading each fresh link. The app checks
-that the list's metadata and row order remain the same. A successful fetch
-may mark that row as read; when unread documents are included, only that
-one change is accepted in the next verified GET. A list that cannot be
-verified stops the run, rather than take a neighboring document. A ZIP
-holding one PDF is unpacked, and anything else in a ZIP is kept for manual
-review.
+The app never clicks, types or submits anything in the Postbox. It opens
+each list by its own address and follows verified account tab links. It
+waits for rows to settle, scrolls the list so rows that load on scrolling
+appear, and reads them. You can apply ING's maximum-period filter yourself
+when prompted. The app checks the response and reads the table it puts on
+screen. Each filtered download lookup uses a fresh response from you
+applying the filter, with no reload. It checks that the list's metadata and
+row order remain the same. A successful fetch may mark that row as read.
+When unread documents are included, only that change is accepted in the
+next response. Each PDF is fetched with a GET from inside the signed-in
+page, so the session cookies stay in the browser. A ZIP holding one PDF is
+unpacked, and anything else in a ZIP is kept for manual review.
 
 A list is read whole or not at all. A run stops, and says which list and
 why, when a list is still loading, has a further page or a "show more"
@@ -73,11 +69,9 @@ own address, as the app normally opens each one, is under the default
 filter, with no search. @MelleD saw the widest period on their account
 (#203), but another account showed a shorter period. The default read
 cannot establish that older documents outside that default are absent.
-The supervised maximum-period read waits for the holder
-to apply that filter before interpreting the list, including its empty
-notice. Read as it stands, as
-Diagnose reads it, the notice is not taken for an empty list. The same words
-anywhere else on the page, a count, or "keine neuen Nachrichten" (no new
+A matched maximum-period response can also establish an empty list.
+Diagnose reads the page as it stands, where the notice alone is
+insufficient. The same words anywhere else on the page, a count, or "keine neuen Nachrichten" (no new
 messages, which is not no messages) are not taken for the notice.
 
 **Several accounts (#169).** When one sign-in holds several accounts, your
@@ -144,23 +138,19 @@ card, never the whole number and never the subject.
 - `include_unread`, `true` by default, so rows the Postbox marks unread are
   downloaded too. A contributor observed that downloading a newly unread
   document can mark it as read on ING. The app accepts this one expected
-  change only for the row it just fetched, in the next verified GET.
+  change only for the row it just saved, in the next filtered response.
   Set this to `false` to leave unread rows alone.
 - `read_archive`, `true` by default. `false` reads the Postbox only.
-- The ING Postbox is read using its maximum offered period (10 years).
-  PaperPull's existing date settings (`--year`, `--start-date`, `--end-date`,
-  `default_start_date`) determine which documents are recorded and downloaded.
-  No additional period setting is needed. When asked, clear search, choose all
-  accounts and document types, select the maximum period and press Filter
-  anwenden yourself. Do this for each list during Discover. Before a download
-  group, apply the filter again when asked, then press Ctrl+F5 yourself in the
-  same list (cancel any form resubmission prompt). The app checks the list and
-  reuses only that exact confirmed GET within that group, refreshing links
-  before each PDF. It does not submit the filter or reuse a GET after switching
-  accounts. Resume reads the lists again. Leave the bank tab alone except when
-  asked; changes, unknown responses and unverified views stop the run. Use the
-  supervised CLI where the prompts are visible; panel integration has not yet
-  been verified.
+- For ten years of documents, use the CLI so you can see the prompts.
+  When prompted during discovery, clear search, choose all accounts and
+  document types, select the maximum period and press Filter anwenden
+  yourself within ten seconds. Leave it alone to use ING's default range.
+  For each filtered download and any retry, apply the filter when asked.
+  You have up to two minutes for each of those prompts. Leave the bank tab
+  alone between prompts. PaperPull uses the resulting table directly and
+  stops if it cannot verify the list. Your existing date settings
+  (`--year`, `--start-date`, `--end-date`, `default_start_date`) still
+  determine which documents are recorded and downloaded.
 - `read_marked_account_row`, `false` by default. Turn it on only if your
   Post-Box shows more than one row of links above the documents and you
   have checked that the row with your selected account is the account
@@ -169,9 +159,9 @@ card, never the whole number and never the subject.
   the other rows over. It still refuses when no row, or more than one row,
   shows a selected account, when a row was not read whole, or when a row
   only filters the list. Anything but `true` counts as `false`. With
-  ambiguous account rows the supervised maximum-period run stops without
-  recording a partial list, even on the first run. If you have verified
-  the marked row is your account switcher, turn the setting on; otherwise
+  ambiguous account rows on the first run, PaperPull reads the default
+  range for the account the Postbox opens on. If you have verified the
+  marked row is your account switcher, turn the setting on. Otherwise
   use Diagnose and ask on the ING issue.
 - `pilot_count`, how many documents a pilot downloads, 5 by default.
 - `delay_min_seconds` and `delay_max_seconds`, the pause between documents.
@@ -230,17 +220,15 @@ It does not cover every account, document type or layout.
 - Account tabs (#169) were mapped from one account's recordings, which do
   not show how ING marks the selected tab. The app reads a mark in aria or
   a class word such as active or selected, or the one tab whose classes are
-  the others' and more. When none of these tells, the supervised
-  maximum-period run stops without recording a partial account listing.
-  This differs from the earlier home-only fallback. Diagnose counts
-  the tab bars, tabs and marked tabs it finds, and boxes of links it did
-  not read as tabs, numbers only.
+  the others' and more. When none of these tells on the first run,
+  PaperPull reads the default range for the account the Postbox opens on.
+  Diagnose counts the tab bars, tabs and marked tabs it finds, and boxes
+  of links it did not read as tabs, numbers only.
 - A tab renamed in ING is a new folder, and its documents are downloaded
   again into it. When the tab the Postbox opens on is renamed, the run
   stops. Take `ing-accounts.json` out of the output folder to go on.
-- ING's default period can be shorter than ten years; the supervised read
-  requests the maximum period manually. Documents outside the available
-  period are not read.
+- ING's default period can be shorter than ten years. Use the maximum
+  period filter to include the older documents ING offers.
 - A list with paging or a "show more" button stops the run, since nothing is
   pressed. A download link inside a menu is not followed.
 - A link that ING sends on to another host fails.

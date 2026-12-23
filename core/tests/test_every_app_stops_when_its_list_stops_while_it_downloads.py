@@ -1091,20 +1091,21 @@ def test_a_stop_out_of_a_download_stops_the_loop_at_once(name, stop, tmp_path, m
                              hrefs=[page.url + "-download-" + str(i)])
                         for i, d in enumerate(docs)]}
 
-        def confirm(page, source, tab, config, area, identity):
-            return area, dict(address=page.url, identity=identity,
-                              sample=mod.site._view_sample(area), origin=1,
-                              page_url=page.url)
+        element = MagicMock()
+        element.evaluate.return_value = False
+
+        def observe_filter(*args, required):
+            return dict(identity=identity, origin=1, page_url=page.url,
+                        element=element, filtered=True)
 
         for attr, value in {
             "_accounts": lambda *a: [""],
             "_manual_view_matches": lambda *a: True,
-            "_manual_refresh": lambda *a: identity,
+            "_manual_refresh": observe_filter,
             "_manual_identity": lambda *a: identity,
             "_document_origin": lambda *a: 1,
             "_filter_is_max": lambda *a: True,
             "_look": lambda *a: raw,
-            "_confirm_manual_get": confirm,
         }.items():
             monkeypatch.setattr(mod.site, attr, value)
         rows = mod.site.collect_documents(page, config=app.config)

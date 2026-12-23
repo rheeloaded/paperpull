@@ -589,7 +589,7 @@ class App:
                 self.write_failure("read the documents list", "the list stopped partway",
                                    tabs=facts)
             raise SystemExit(1)
-        if site.tabs_not_read():
+        if site.tabs_not_read() and site.manual_views_read():
             self.list_changed(site.ListStopped("the account tabs could not be read whole"))
         log.info("ING: %d document(s) in the Postbox", len(raw))
         # A document with no date the app can read has no key, so it is
@@ -745,7 +745,7 @@ class App:
             site.ensure_statements(page)
 
     def process(self, docs: List[Document], dry_run: bool = False):
-        if dry_run:
+        if dry_run or not site.manual_views_read():
             return self._process_documents(docs, dry_run)
         try:
             page = self._on_its_site()
@@ -809,7 +809,7 @@ class App:
             except Exception:
                 pass
             try:
-                page = site.guarded_download_page(self.config)
+                page = site.guarded_download_page(self.config) or self._on_its_site()
                 self.download_one(page, doc, filename)
             except KeyboardInterrupt:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
@@ -861,6 +861,11 @@ class App:
         PDF is fetched by the download link the Postbox shows for that row
         now. Nothing is pressed.
         """
+        confirmed = site.guarded_download_page(self.config)
+        if confirmed is None:
+            self.check_session(page)
+        elif confirmed is not page:
+            raise site.ListStopped("the confirmed download tab changed")
         folder = self.paths.folder_for(doc.category)
         # The last of the document id, used only if the name is taken (#49,
         # #43). ING's Postbox shows no id that lasts, so document_id is empty
@@ -885,8 +890,9 @@ class App:
         # Each PDF is fetched from inside the Postbox page, by the link its
         # row shows. Nothing is clicked. The document is looked up again by
         # kind, account and date first.
-        if site.guarded_download_page(self.config) is not page:
-            raise site.ListStopped("the confirmed download tab changed")
+        if confirmed is None and not site.ensure_statements(page):
+            self.check_session(page)
+            site.ensure_statements(page)
         # How many documents alike the app knows, this one among them, so a
         # row found by its number alone is taken only when the listing shows
         # as many (site.resolve_item).
@@ -1074,14 +1080,12 @@ class App:
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
-        # Resume revalidates the live lists before any download. Dry runs
-        # retain the core's existing listing-only Resume behavior.
-        if not self.args.dry_run:
-            # GET approvals and full-list numbering are bound to this run.
-            # Resume must never use a previous run's URLs or partial listing.
+        docs, waiting = listing.resume_batch(self)
+        if docs and not self.args.dry_run:
+            # A pending download may need the holder's filter again.
             listing.before_resume(self)
             self.cmd_discover(quiet=True)
-        docs, waiting = listing.resume_batch(self)
+            docs, waiting = listing.resume_batch(self)
         listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting)
 
 

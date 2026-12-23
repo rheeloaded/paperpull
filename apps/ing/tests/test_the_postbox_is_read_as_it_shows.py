@@ -9,6 +9,7 @@ import inspect
 import re
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import pytest
@@ -82,8 +83,6 @@ class Page(SupervisedPage):
         self.init_supervised()
 
     def goto(self, url, **_):
-        if self.cdp is not None:
-            return self.guarded_goto(url)
         self.gotos.append(url)
         self.version += 1
         self.url = self.lands.get(url, url)
@@ -149,7 +148,7 @@ def numbered(rows):
 def fetch_one(page, out, title="Kontoauszug 1/2026", date="2026-01-31", occurrence=0,
               twins=1, config=None):
     config = {"read_archive": False} if config is None else config
-    site._all_rows(page, config)
+    site._all_rows(page, config, fresh="rows" not in site._listing)
     with site.guarded_download_batch(page, config):
         row = site.resolve_item(page, title, date, "", occurrence, category=site.ACCOUNT,
                                 number_rows=numbered, twins=twins, config=config)
@@ -337,13 +336,47 @@ def test_the_notice_on_a_list_as_it_stands_is_not_taken_for_an_empty_list(naviga
     page = Page(url=POSTBOX + ";jsessionid=0?3", areas={"postbox": EMPTY})
     if navigate:
         # Only the verified maximum-period refresh can establish emptiness.
-        assert site._read_area(page, "postbox", {}, navigate=True)["rows"] == []
+        assert site._read_area(page, "postbox", {}, navigate=True, again=True, manual=True)["rows"] == []
         assert len(page.manual_filters) == 1
-        assert page.manual_gets == [] and page.fetched == []
+        assert page.fetched == []
     else:
         with pytest.raises(site.NotShownEmpty, match="only right after this app opens it"):
             site._read_area(page, "postbox", {}, navigate=False)
         assert page.gotos == [] and page.manual_filters == []
+
+
+def test_a_matched_filter_body_that_never_finishes_stops_the_read(monkeypatch):
+    page = Page(areas={"postbox": look(row())})
+    page.finish_filter = False
+    elapsed = 0
+
+    def wait(ms):
+        nonlocal elapsed
+        elapsed += ms
+        assert elapsed <= 15000
+
+    monkeypatch.setattr(page, "wait_for_timeout", wait)
+    monkeypatch.setattr(site, "_time", SimpleNamespace(monotonic=lambda: elapsed / 1000))
+    with pytest.raises(site.ListStopped, match="manually filtered list did not finish loading"):
+        site._read_area(page, "postbox", just_opened=True, manual=True)
+    assert page.listeners == {}
+    assert page.gotos == page.fetched == []
+
+
+def test_a_filter_that_replaces_the_list_after_the_wait_is_not_read_as_default(monkeypatch):
+    page = Page(areas={"postbox": look(row())})
+    page.apply_filter = False
+    look_at_rows = site._look
+
+    def replace_during_read(page, scroll):
+        page.table_epoch += 1
+        page.version += 1
+        return look_at_rows(page, scroll)
+
+    monkeypatch.setattr(site, "_look", replace_during_read)
+    with pytest.raises(site.ListStopped, match="changed during the manual read"):
+        site._read_area(page, "postbox", just_opened=True, manual=True)
+    assert page.fetched == []
 
 
 def test_each_list_is_opened_by_its_own_address_with_no_session_id():
@@ -365,11 +398,11 @@ def test_rows_alike_are_told_apart_only_by_their_place():
 
 def test_reading_a_list_without_a_known_home_opens_its_plain_address_each_time():
     page = Page(url=OBLIGO, areas={"postbox": look(row())})
-    site._read_area(page, "postbox", {})
-    site._read_area(page, "postbox", {})
+    site._read_area(page, "postbox", {}, again=True, manual=True)
+    site._read_area(page, "postbox", {}, again=True, manual=True)
     assert page.gotos == [POSTBOX, POSTBOX]
     assert len(page.manual_filters) == 2
-    assert page.manual_gets == [] and page.fetched == []
+    assert page.fetched == []
 
 
 def test_an_address_that_lands_elsewhere_stops_and_a_sign_in_page_ends_the_session():
@@ -634,9 +667,8 @@ def test_a_link_that_answers_with_a_page_is_read_again_from_the_list_opened_afre
     # afresh before its link is read, the second after the first answered
     # with a page.
     assert page.fetched == [f"{POSTBOX}?4-1.-rows-0-download", f"{POSTBOX}?5-1.-rows-0-download"]
-    assert len(page.guarded_gotos) == 2
-    assert page.guarded_gotos == page.manual_gets * 2
-    assert len(page.manual_filters) == 2
+    assert page.gotos == [POSTBOX, POSTBOX]
+    assert len(page.manual_filters) == 3
 
 
 def test_each_document_reads_its_link_from_its_list_opened_afresh(tmp_path):
@@ -644,11 +676,26 @@ def test_each_document_reads_its_link_from_its_list_opened_afresh(tmp_path):
     # its row by a place in the list that has moved since.
     page = Page(url=POSTBOX, areas={"postbox": versioned})
     page.files[f"{POSTBOX}?4-1.-rows-0-download"] = file_answer(pdf("d1"))
-    site._all_rows(page, {"read_archive": False})
+    site._all_rows(page, {"read_archive": False}, fresh=True)
     page.gotos.clear()
     assert fetch_one(page, tmp_path / "doc.pdf")
-    assert page.guarded_gotos == page.manual_gets and len(page.guarded_gotos) == 1
+    assert page.gotos == [POSTBOX]
+    assert len(page.manual_filters) == 2
     assert page.fetched == [f"{POSTBOX}?4-1.-rows-0-download"]
+
+
+def test_a_filtered_download_does_not_request_the_account_callback_again(tmp_path):
+    callback = POSTBOX + "?account-callback"
+    page = Page(url=OBLIGO, areas={"postbox": look(row("d1"))},
+                files={link("d1"): file_answer(pdf("d1"))})
+    page.lands[POSTBOX] = callback
+
+    assert fetch_one(page, tmp_path / "doc.pdf")
+
+    assert len(page.manual_filters) == 2
+    assert page.url == callback
+    assert page.gotos == [POSTBOX, POSTBOX]
+    assert len(page.fetched) == 1 and page.fetched[0] != callback
 
 
 def test_a_document_that_twice_answers_with_a_page_fails_and_saves_nothing(tmp_path):
@@ -676,22 +723,22 @@ def test_documents_alike_are_each_saved_from_their_own_row(tmp_path):
 def test_a_list_showing_another_number_of_documents_alike_is_not_guessed_at(tmp_path):
     page = Page(areas={"postbox": look(row("a"), row("b"))},
                 files={link("a"): file_answer(pdf("a")), link("b"): file_answer(pdf("b"))})
-    site._all_rows(page, {"read_archive": False})
+    site._all_rows(page, {"read_archive": False}, fresh=True)
     page.areas["postbox"] = look(row("a"), row("b"), row("c"))
     with pytest.raises(site.ListStopped, match="filtered list changed"):
         fetch_one(page, tmp_path / "doc.pdf", twins=2)
-    assert page.fetched == [] and page.manual_gets == []
+    assert page.fetched == []
     assert not (tmp_path / "doc.pdf").exists()
 
 
 def test_a_document_marked_unread_since_the_listing_is_left_alone(tmp_path):
     page = Page(areas={"postbox": look(row("d1"))}, files={link("d1"): file_answer(pdf("d1"))})
-    site._all_rows(page, {"read_archive": False, "include_unread": False})
+    site._all_rows(page, {"read_archive": False, "include_unread": False}, fresh=True)
     page.areas["postbox"] = look(row("d1", unread=True))
     with pytest.raises(site.ListStopped, match="filtered list changed"):
         fetch_one(page, tmp_path / "doc.pdf",
                   config={"read_archive": False, "include_unread": False})
-    assert page.fetched == [] and page.manual_gets == []
+    assert page.fetched == []
     assert not (tmp_path / "doc.pdf").exists()
 
 
@@ -701,7 +748,7 @@ def test_a_document_marked_unread_since_the_listing_is_left_alone(tmp_path):
 ])
 def test_a_document_the_list_does_not_show_is_not_fetched(tmp_path, title, since):
     page = Page(areas={"postbox": look(row("d1"))}, files={link("d1"): file_answer(pdf("d1"))})
-    site._all_rows(page, {"read_archive": False})
+    site._all_rows(page, {"read_archive": False}, fresh=True)
     if since:
         page.areas["postbox"] = since
     if since:
@@ -710,7 +757,7 @@ def test_a_document_the_list_does_not_show_is_not_fetched(tmp_path, title, since
     else:
         with pytest.raises(RuntimeError, match="no longer lists"):
             fetch_one(page, tmp_path / "doc.pdf", title=title)
-    assert page.fetched == [] and page.manual_gets == []
+    assert page.fetched == []
     assert not (tmp_path / "doc.pdf").exists()
 
 
