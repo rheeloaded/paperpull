@@ -26,12 +26,14 @@ from paperpull_core import doc_types, receipt_pdf
 from paperpull_core import browser as browser_launcher
 import capitalone_site as site
 from paperpull_core.models import State
+from paperpull_core.redact import mask_owner
 from paperpull_core.keys import account_component as _account_component
 from paperpull_core.keys import told_apart as _told_apart
 from paperpull_core.keys import places as _places
 from paperpull_core.keys import twins as _twins
 from paperpull_core.keys import migrate_account_keys as _migrate_account_keys
-from paperpull_core.words import shape_label, shape_tree, words_for, write_shaped
+from paperpull_core.words import (Fixed, _fixed_fields, shape_label, shape_tree,
+                                  words_for, write_shaped)
 from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, JsonStore, Paths,
                      atomic_write_text, build_pdf_filename, load_config,
                      now_iso, sanitize_component, unique_path)
@@ -478,7 +480,7 @@ class App:
             if accounts:
                 print(f"\n  Accounts seen ({len(accounts)}):")
                 for name, n in sorted(accounts.items(), key=lambda kv: -kv[1]):
-                    print(f"    {n:4}  {name}")
+                    print(f"    {n:4}  {mask_owner(name)}")
             if self.stats["skipped_out_of_scope"]:
                 print(f"  Skipped as out of scope: {self.stats['skipped_out_of_scope']}")
         return n_new
@@ -529,14 +531,16 @@ class App:
     def process(self, docs: List[Document], dry_run: bool = False):
         for i, doc in enumerate(docs, 1):
             print(f"\n[{i}/{len(docs)}] {doc.date or '(no date)'}  "
-                  f"{doc.category}  {doc.summary}")
+                  f"{doc.category}  {mask_owner(doc.summary)}")
             if self._already_done(doc):
                 print("  Already downloaded and verified - skipping.")
                 self.stats["skipped_completed"] += 1
                 continue
             filename = build_pdf_filename(doc.date, doc.summary, "", record=doc)
             if dry_run:
-                print(f"  DRY RUN - would save: {filename}")
+                shown = f"{filename}"
+                print("  DRY RUN - would save:",
+                      shown if self.config.get("owner_in_filename") else mask_owner(shown))
                 continue
             # Which document the run is on, so a failure file says how far
             # it got and whether it ever reached a second one.
@@ -620,7 +624,7 @@ class App:
                 print(f"  !! {opened.reason}. Marked for manual review.")
                 return
             out_path = opened.pdf
-            log.info("Opened the ZIP for %s", doc.title)
+            log.info("Opened the ZIP for %s", mask_owner(doc.title))
 
         doc.pdf_path, doc.pdf_filename = str(out_path), out_path.name
         self._record(doc, State.PDF_SAVED)
@@ -660,7 +664,12 @@ class App:
             self.stats["statements"] += 1
         else:
             self.stats["other"] += 1
-        print(f"  Saved: {out_path.name}")
+        print(f"  Saved: {self._shown_filename(out_path.name)}")
+
+    def _shown_filename(self, name: str) -> str:
+        if self.config.get("owner_in_filename"):
+            return name
+        return mask_owner(name)
 
 
     def _record(self, doc: Document, state: State, notes: str = ""):
@@ -719,16 +728,16 @@ class App:
             rec = self.progress.get(d.key) or {}
             state = rec.get("state", "?")
             print(f"\n  {rec.get('date', d.date)}  {rec.get('category', d.category)}")
-            print(f"    Title:  {rec.get('title', d.title)[:70]}")
+            print(f"    Title:  {mask_owner(rec.get('title', d.title))[:70]}")
             print(f"    State:  {state}   [{rec.get('confidence', '')}]")
-            print(f"    PDF:    {rec.get('pdf_filename', '(none)')}"
+            print(f"    PDF:    {self._shown_filename(rec.get('pdf_filename', '(none)'))}"
                   f"  ({rec.get('pdf_size', '?')} bytes, {rec.get('pdf_pages', '?')} pages)")
             # A Download again that saved nothing kept the saved copy's
             # record as it was, so it is said here (paperpull_core.saved_copy).
             if saved_copy.tried(self, d.key):
-                problems.append(f"{d.key}: {saved_copy.tried(self, d.key)}")
+                problems.append(f"{mask_owner(d.key)}: {saved_copy.tried(self, d.key)}")
             if state != State.COMPLETED.value:
-                problems.append(f"{d.key}: {state} - {rec.get('notes', '')}")
+                problems.append(f"{mask_owner(d.key)}: {state} - {rec.get('notes', '')}")
         print("\n" + "-" * 70)
         if problems:
             print("Needs attention:")
@@ -906,33 +915,33 @@ class App:
             samples = []
             by_account = {}
             for d in docs:
-                kinds[d["category"]] = kinds.get(d["category"], 0) + 1
+                category = d["category"]
+                kinds[category] = kinds.get(category, 0) + 1
                 label = site.redact_label(d["account"])
                 by_account[label] = by_account.get(label, 0) + 1
                 if len(samples) < 8:
-                    samples.append({"doc_type": d["doc_type"],
-                                    "title": d["title"][:80],
-                                    "category": d["category"],
-                                    "date": d["date"], "period": d["period"]})
+                    samples.append(_fixed_fields(
+                        doc_type=d["doc_type"], title=d["title"][:80],
+                        category=category, date=d["date"], period=d["period"]))
             info["documents_total"] = len(docs)
             info["documents_by_category"] = kinds
             info["documents_by_account"] = by_account
             info["samples"] = samples
 
             ui = site.read_page_ui(page) or {}
-            info["rendered"] = {
-                "headings": ui.get("headings"),
-                "rows_on_screen": len(ui.get("rows") or []),
-                "row_labels": [site.redact_label(r) for r in (ui.get("rows") or [])[:8]],
-            }
-            info["controls"] = [{"text": c[:60], "safe": site.is_safe_control(c)}
-                                for c in (ui.get("buttons") or [])[:60]]
+            info["rendered"] = _fixed_fields(
+                headings=ui.get("headings"), rows_on_screen=len(ui.get("rows") or []),
+                row_labels=[site.redact_label(r) for r in (ui.get("rows") or [])[:8]])
+            info["controls"] = [
+                _fixed_fields(text=c[:60], safe=site.is_safe_control(c))
+                for c in (ui.get("buttons") or [])[:60]]
             shared_folder.write_bytes(str(self.paths.diagnostics / "diagnose-documents.png"), page.screenshot(full_page=True))
         except Exception as e:
             info["error"] = type(e).__name__
         out = self.paths.diagnostics / "diagnose-documents.json"
+        info = _fixed_fields(**info)
         write_shaped(out, info, words)
-        print(f"Wrote {out}")
+        print(f"Wrote {mask_owner(str(out))}")
         print("  That is the detailed file, for repairing this provider. Any word")
         print("  in it that is not on PaperPull's fixed list is written as its")
         print("  shape, a for a letter and 9 for a digit, so it can be attached")
@@ -944,7 +953,8 @@ class App:
               f"{shape_tree(info.get('documents_by_category'), words)}")
         print(f"Accounts: {shape_tree(info.get('documents_by_account'), words)}")
         r = info.get("rendered") or {}
-        print(f"Rendered: headings={shape_tree(r.get('headings'), words)} "
+        headings = shape_tree({Fixed("headings"): r.get("headings")}, words)
+        print(f"Rendered: headings={headings.get('headings')} "
               f"rows on screen={shape_tree(r.get('rows_on_screen'), words)}")
         if info.get("error"):
             print(f"Error: {shape_label(info['error'], words)}")

@@ -25,6 +25,7 @@ from weakref import WeakValueDictionary
 
 from . import shared_folder
 from .characters import json_escaped, whole_characters, whole_json
+from .redact import set_owner_words, set_private_words
 from .run_reporting import on_one_line, one_line
 from .sheets import read_stored, read_stored_row, store_value
 from .spec import INFRASTRUCTURE_FOLDERS, RECEIPT
@@ -343,6 +344,8 @@ def load_config(path: Optional[Path] = None) -> dict:
     # read as that folder before anything judges or prints it (#166).
     home_written = None
     if isinstance(cfg, dict):
+        set_private_words([])
+        set_owner_words(cfg.get("owner"))
         for key in _NAMED_SETTINGS:
             if key in cfg:
                 read = with_home(cfg[key])
@@ -1311,6 +1314,7 @@ def ensure_owner(config: dict, config_path) -> dict:
     if not name:
         return config
     config["owner"] = name
+    set_owner_words(name)
     if _SPEC is not None:
         # The file load_config read for this name, which for a bare name
         # given to a run started in another folder is the app's own.
@@ -1330,7 +1334,7 @@ def ensure_owner(config: dict, config_path) -> dict:
             atomic_write_text(Path(config_path), json.dumps(existing, indent=2))
         else:
             Path(config_path).write_text(json.dumps(existing, indent=2), encoding="utf-8")
-        print(f"Saved. {name} is the name on these documents.\n")
+        print("Saved the account holder's name.\n")
     except Exception:
         pass
     return config

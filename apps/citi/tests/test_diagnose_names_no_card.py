@@ -13,6 +13,8 @@ import sys
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import citi_docs as docs  # noqa: E402
@@ -86,24 +88,34 @@ class _SignedInPage:
                 {"statementDate": "10/09/2026"}, {"statementDate": "09/09/2026"}]}]}}
 
 
-def test_the_detailed_file_and_what_diagnose_prints_name_no_card(tmp_path, capsys):
+@pytest.mark.parametrize("owner, directory", [("Dana Example", "out"),
+                                             ("Dana Example", "Dana Example"),
+                                             ("Statement Turner", "out")])
+def test_the_detailed_file_and_what_diagnose_prints_name_no_card(tmp_path, capsys, owner, directory):
     cfg = tmp_path / "config.json"
-    cfg.write_text(json.dumps({"owner": "Dana Example", "output_dir": str(tmp_path / "out"),
+    cfg.write_text(json.dumps({"owner": owner, "output_dir": str(tmp_path / directory),
                                "profile_dir": str(tmp_path / "profile")}), encoding="utf-8")
     with mock.patch.object(docs.App, "_setup_logging", lambda self: None):
         app = docs.App(docs.build_parser().parse_args(["--config", str(cfg)]))
     page = _SignedInPage()
     app.page = lambda: page
     app.cmd_diagnose()
-    written = (app.paths.diagnostics / "diagnose-documents.json").read_text(encoding="utf-8")
+    path = app.paths.diagnostics / "diagnose-documents.json"
+    assert path.is_relative_to(tmp_path / directory)
+    written = path.read_text(encoding="utf-8")
     info = json.loads(written)
     assert "error" not in info, info.get("error")
     # What the samples are for is still there, the kind and the date.
     assert info["samples"] and all(s["date"] == "9999-99-99" for s in info["samples"])
     assert all(s["category"] == "Statement" for s in info["samples"])
-    assert info["samples"][0]["text"] == "Citi aaaaaa aaaa statement October 9, 9999"
+    if owner == "Statement Turner":
+        assert info["samples"][0]["text"] == "Citi aaaaaa aaaa aaaaaaaaa October 9, 9999"
+    else:
+        assert info["samples"][0]["text"] == "Citi aaaaaa aaaa statement October 9, 9999"
     assert info["documents_recognized"][0]["account"] == "aaaaaa aaaa"
+    assert info["documents_recognized"][0]["kind"] == "statement"
     said = capsys.readouterr().out
+    assert f"Wrote {str(path).replace('Dana Example', '[name] [name]')}" in said
     for text in (written, said):
         low = text.lower()
         for word in NAME_WORDS:
