@@ -11,21 +11,21 @@ import storage
 
 
 @pytest.mark.parametrize("url", [
-    "https://www.rb-kirchweihtal.de/services_cloud/portal",
-    "https://www.rb-kirchweihtal.de/services_auth/auth-frontend/",
+    "https://www.bank.example/services_cloud/portal",
+    "https://www.bank.example/services_auth/auth-frontend/",
 ])
 def test_known_bank_addresses(url):
     assert site.is_safe_url(url)
 
 
 @pytest.mark.parametrize("url", [
-    "http://www.rb-kirchweihtal.de/services_cloud/portal",
-    "https://www.rb-kirchweihtal.de.evil.example/",
-    "https://other.rb-kirchweihtal.de/",
-    "https://www.rb-kirchweihtal.de@evil.example/",
-    "https://evil.example@www.rb-kirchweihtal.de/",
-    "https://www.rb-kirchweihtal.de:8443/",
-    "https://evil.example\\@www.rb-kirchweihtal.de/",
+    "http://www.bank.example/services_cloud/portal",
+    "https://www.bank.example.evil.example/",
+    "https://other.bank.example/",
+    "https://www.bank.example@evil.example/",
+    "https://evil.example@www.bank.example/",
+    "https://www.bank.example:8443/",
+    "https://evil.example\\@www.bank.example/",
     "https://www.other-bank.example/",
 ])
 def test_refuse_other_origins(url):
@@ -68,7 +68,7 @@ def test_configure_other_bank(address):
     site.configure(address)
     assert site.URLS["login"] == "https://www.example-bank.de/services_cloud/portal"
     assert site.is_safe_url("https://www.example-bank.de/services_auth/auth-frontend/")
-    assert not site.is_safe_url("https://www.rb-kirchweihtal.de/")
+    assert not site.is_safe_url("https://www.bank.example/")
     assert not site.is_safe_url("https://www.example-bank.de.evil.example/")
     assert not site.is_safe_url("https://sub.www.example-bank.de/")
 
@@ -82,13 +82,16 @@ def test_configure_other_bank(address):
 def test_bad_configuration_fails_closed(address):
     with pytest.raises(ValueError):
         site.configure(address)
-    assert not site.is_safe_url("https://www.rb-kirchweihtal.de/")
+    assert not site.is_safe_url("https://www.bank.example/")
     assert not site.URLS
 
 
 def test_server_config_accepts_only_reviewed_bank_domain():
     from paperpull_core.storage import on_provider_site
     domains = storage.SPEC.url_settings["base_url"]
-    assert on_provider_site("https://www.rb-kirchweihtal.de", domains)
+    assert len(domains) == 1
+    reviewed = "https://www." + domains[0]
+    assert on_provider_site(reviewed, domains)
+    assert not on_provider_site("https://www.bank.example", domains)
     assert not on_provider_site("https://www.example-bank.de", domains)
-    assert not on_provider_site("https://www.rb-kirchweihtal.de.evil.example", domains)
+    assert not on_provider_site(reviewed + ".evil.example", domains)

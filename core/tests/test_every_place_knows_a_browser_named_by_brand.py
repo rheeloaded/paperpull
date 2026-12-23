@@ -159,7 +159,10 @@ NEED_NOT = {
 SHIPPED = ("core/paperpull_core", "gui", "server", "tools")
 NOT_SHIPPED = {"tests", ".venv", "venv", "__pycache__", "node_modules"}
 HANDED_TO_THE_CORE = ("open_signin_browser(", "launch_own_browser(")
-APP_NEED_NOT = {"apps/target/target_receipts.py::cmd_login": "only prints the folder"}
+APP_NEED_NOT = {
+    "apps/target/target_receipts.py::cmd_login": "only prints the folder",
+    "apps/atruvia/atruvia_docs.py::__init__": "opt-in test confinement checks all core profile folders",
+}
 MODULE = "<module>"
 DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 

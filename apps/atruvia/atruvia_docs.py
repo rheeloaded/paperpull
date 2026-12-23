@@ -156,7 +156,8 @@ class App:
         test_root = os.environ.get("ATRUVIA_TEST_ROOT")
         if test_root:
             root = Path(test_root).resolve()
-            paths = [cfg_path, self.config.get("output_dir"), self.config.get("profile_dir"),
+            profiles = browser_launcher.profile_folders(self.config["profile_dir"])
+            paths = [cfg_path, self.config.get("output_dir"), *profiles,
                      self.config.get("documents_dir"), *(self.config.get("account_documents_dirs") or {}).values()]
             if any(p and not Path(p).resolve().is_relative_to(root) for p in paths):
                 raise SystemExit("Test data/profile path outside isolated test folder. Check the configuration.")
@@ -435,12 +436,6 @@ class App:
         rec = self.progress.get(doc.key)
         if not rec:
             return False
-        # Version 0.3 could mark a discarded duplicate as downloaded
-        # without ever saving its own file. Retry only that explicit marker;
-        # normal saved/deleted/imported documents remain completed.
-        if (not rec.get("pdf_path") and
-                "Verified duplicate PDF" in str(rec.get("notes", "")).split("; ")):
-            return False
         if rec.get("downloaded_ok"):
             return True
         state = rec.get("state")
@@ -541,34 +536,22 @@ class App:
             return
 
         doc.pdf_path, doc.pdf_filename = str(out_path), out_path.name
+        self._record(doc, State.PDF_SAVED)
         result = receipt_pdf.validate_pdf(out_path, self.config["min_pdf_bytes"])
         if not result.ok:
             self.stats["validation_failures"] += 1
             review_folder = self.paths.manual_review / doc.account_folder
             quarantine = out_path
             try:
-                move_review = getattr(shared_folder, "move_to_review", None)
-                if move_review is None and os.name != "nt":
-                    # The 0.81.0 tag's move_new can replace a taken name
-                    # on filesystems without exclusive rename or hardlinks.
-                    # Keep the invalid copy in place rather than risk that.
-                    raise OSError("Safe review move requires a newer core")
                 shared_folder.hold(review_folder)
                 review_folder.mkdir(parents=True, exist_ok=True)
                 target = unique_path(review_folder, out_path.name,
                                      self.config["max_path_length"])
-                if move_review is not None:
-                    quarantine = move_review(out_path, target,
-                                             self.config["max_path_length"],
-                                             filename=out_path.name)
-                else:
-                    # On the original 0.81.0 Windows core, move_new uses
-                    # Windows' exclusive rename without a replacing fallback.
-                    shared_folder.move_new(out_path, target)
-                    quarantine = target
-            except OSError as exc:
-                if isinstance(exc, getattr(shared_folder, "ReviewSourceChanged", ())):
-                    raise site.MailboxError("Review source changed; stopped before moving it.") from None
+                quarantine = shared_folder.move_to_review(
+                    out_path, target, self.config["max_path_length"], filename=out_path.name)
+            except shared_folder.ReviewSourceChanged:
+                raise site.MailboxError("Review source changed; stopped before moving it.") from None
+            except OSError:
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
             self._record(doc, State.NEEDS_MANUAL_REVIEW,
@@ -720,11 +703,17 @@ class App:
         scan = self.paths.backups / "atruvia-last-scan.json"
         try:
             previous = whole_json(json.loads(scan.read_text(encoding="utf-8")))
-            if previous.get("api_version") != 1 or not isinstance(previous.get("keys"),list):
+            if (previous.get("api_version") != 1 or not isinstance(previous.get("keys"), list)
+                    or not all(isinstance(key, str) and key.startswith("atruvia:")
+                               for key in previous["keys"])):
                 raise ValueError
             self._resume_keys = set(previous["keys"])
-        except (OSError,ValueError,TypeError,KeyError,AttributeError):
-            raise site.MailboxError("No compatible API scan yet; run Discover again.") from None
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            # A missing snapshot must not turn stale discovery into a finished
+            # run. Use the core's normal list-not-read result without downloads.
+            listing.started(self)
+            listing.resume(self, [], lambda left: None)
+            return
         docs, waiting = listing.resume_batch(self)
         listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting)
 
@@ -860,7 +849,7 @@ class App:
             # is followed or pressed (atruvia_site.survey).
             info["survey"] = site.survey(page)
             info["atruvia_selectors"] = selector_diagnostics(page)
-            info["visible_document_headers"] = page.locator('[data-automation-id$="_LIST_ITEM_HEADER"]:visible').count()
+            info["rows_collected"] = page.locator('[data-automation-id$="_LIST_ITEM_HEADER"]:visible').count()
             # No screenshot. Its pages show balances, and a PNG of one
             # would sit in Diagnostics where it is easy to attach to a bug
             # report by accident.
@@ -1018,18 +1007,18 @@ def main(argv=None):
         app.stats["failed"] += 1
         app.write_failure(exc.step, exc.reason, extra=exc.facts)
         return 2
-    except (site.MailboxError, site.SessionExpired) as exc:
-        print("Stopped: " + str(exc))
-        app.stats["failed"] += 1
-        app.write_failure("read mailbox or document", "mailbox structure or session not confirmed")
-        return 2
     except KeyboardInterrupt:
         print("\nStopped by user. Progress saved.")
         return 130
     except Exception as exc:
         print("Stopped: could not safely read the expected bank screen (" + type(exc).__name__ + ").")
         app.stats["failed"] += 1
-        app.write_failure("read mailbox or document", "unexpected screen or browser error")
+        if isinstance(exc, (site.MailboxError, site.SessionExpired)):
+            print("Check that you are signed in to the configured bank and that Postfach is open. "
+                  "If the list could not be read, run Discover again.")
+            app.write_failure("read mailbox or document", "mailbox structure or session not confirmed")
+        else:
+            app.write_failure("read mailbox or document", "screen or browser error")
         return 2
     finally:
         app.progress.save(leaving=True)

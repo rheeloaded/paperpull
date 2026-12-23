@@ -12,7 +12,7 @@ from paperpull_core.run_reporting import NOTHING_OPENED
 from paperpull_core.storage import on_provider_site
 from storage import SPEC
 
-BANK_A = "https://www.rb-kirchweihtal.de"
+BANK_A = "https://www.bank.example"
 BANK_B = "https://www.example-bank.de"
 SOURCE = Path(__file__).resolve().parents[1]
 ROW = dict(holder="123", holder_name="Test", item_id=json.dumps(["document", "123", "456"]),
@@ -69,26 +69,26 @@ def test_old_same_bank_ids_remain_usable(tmp_path, monkeypatch):
     (out / "progress.json").write_text(json.dumps({doc.key: doc.to_dict()}))
     app = run_app(cfg)
     assert app._already_done(doc)
-    assert app.progress.get(doc.key)["bank"] == "www.rb-kirchweihtal.de"
+    assert app.progress.get(doc.key)["bank"] == "www.bank.example"
     assert doc.key == "atruvia:" + doc.document_id
 
 
 def test_native_key_and_bank_must_agree(monkeypatch):
     doc = record_for(BANK_B, monkeypatch)
-    rec = dict(doc.to_dict(), bank="www.rb-kirchweihtal.de")
+    rec = dict(doc.to_dict(), bank="www.bank.example")
     with pytest.raises(SystemExit, match="inconsistent bank identity"):
-        check_history_bank({doc.key: rec}, "www.rb-kirchweihtal.de")
+        check_history_bank({doc.key: rec}, "www.bank.example")
 
 
 @pytest.mark.parametrize("record", [None, {}, {"bank": ""}, {"bank": "foreign.example"}])
 def test_unconfirmed_legacy_history_refused(record):
     with pytest.raises(SystemExit, match="another or unconfirmed bank"):
-        check_history_bank({"legacy:0": record}, "www.rb-kirchweihtal.de")
+        check_history_bank({"legacy:0": record}, "www.bank.example")
 
 
 def test_matching_legacy_bank_retained_without_claiming_native_id():
-    check_history_bank({"legacy:0": {"bank": "www.rb-kirchweihtal.de", "api_identity": False}},
-                       "www.rb-kirchweihtal.de")
+    check_history_bank({"legacy:0": {"bank": "www.bank.example", "api_identity": False}},
+                       "www.bank.example")
 
 
 def test_same_native_id_two_banks_never_same_document(monkeypatch, tmp_path):
@@ -112,8 +112,9 @@ def test_empty_example_refuses_before_creating_output(tmp_path):
 def test_workspace_bank_address_unchanged_under_server():
     assert SPEC.slug == "atruvia" and SPEC.provider == "Atruvia"
     domains = SPEC.url_settings["base_url"]
-    assert domains == ("rb-kirchweihtal.de",)
-    assert on_provider_site(BANK_A, domains)
+    assert len(domains) == 1
+    assert on_provider_site("https://www." + domains[0], domains)
+    assert not on_provider_site(BANK_A, domains)
     assert not on_provider_site(BANK_B, domains)
 
 

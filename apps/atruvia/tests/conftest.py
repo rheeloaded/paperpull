@@ -9,6 +9,6 @@ import atruvia_site
 
 @pytest.fixture(autouse=True)
 def configured_bank():
-    atruvia_site.configure("https://www.rb-kirchweihtal.de")
+    atruvia_site.configure("https://www.bank.example")
     yield
-    atruvia_site.configure("https://www.rb-kirchweihtal.de")
+    atruvia_site.configure("https://www.bank.example")

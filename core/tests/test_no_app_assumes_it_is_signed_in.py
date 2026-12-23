@@ -74,7 +74,10 @@ def site_of(app: Path):
         del sys.modules[name]
     sys.path.insert(0, str(app))
     try:
-        return importlib.import_module("%s_site" % app.name)
+        site = importlib.import_module("%s_site" % app.name)
+        if app.name == "atruvia":
+            site.configure("https://bank.example")
+        return site
     finally:
         sys.path.pop(0)
 

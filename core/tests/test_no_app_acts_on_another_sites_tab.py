@@ -266,6 +266,8 @@ def built(app: Path, tmp_path, monkeypatch):
     tmp_path.mkdir(parents=True, exist_ok=True)
     example = app / "config.example.json"
     config = json.loads(example.read_text(encoding="utf-8")) if example.exists() else {}
+    if app.name == "atruvia":
+        config["base_url"] = "https://bank.example"
     config.update({
         "owner": "Dana Example", "output_dir": str(tmp_path / "out"),
         "profile_dir": str(tmp_path / "profile"), "cdp_url": "http://127.0.0.1:9",

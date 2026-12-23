@@ -10,7 +10,7 @@ from paperpull_core.models import State
 from pypdf import PdfWriter
 
 class Page:
-    url = "https://www.rb-kirchweihtal.de/services_cloud/portal/webcomp/epostfach/postfach"
+    url = "https://www.bank.example/services_cloud/portal/webcomp/epostfach/postfach"
 
 def row(holder="one",native="id",day="2024-01-02", section="ARCHIV"):
     return {"holder":holder,"holder_name":"Test "+holder,"item_id":json.dumps(["document",holder,native]),
@@ -83,7 +83,7 @@ def test_bad_pdf_signed_out_on_relist_stops(monkeypatch,tmp_path):
 
 def make_app(tmp_path, monkeypatch, *args):
     config=json.loads((Path(__file__).parents[1]/"config.example.json").read_text())
-    config.update(base_url="https://www.rb-kirchweihtal.de",owner="Test",output_dir=str(tmp_path/"out"),profile_dir=str(tmp_path/"profile"),min_pdf_bytes=100,delay_min_seconds=0,delay_max_seconds=0)
+    config.update(base_url="https://www.bank.example",owner="Test",output_dir=str(tmp_path/"out"),profile_dir=str(tmp_path/"profile"),min_pdf_bytes=100,delay_min_seconds=0,delay_max_seconds=0)
     cfg=tmp_path/"config.json"; cfg.write_text(json.dumps(config))
     app=App(build_parser().parse_args(["--config",str(cfg),*args]))
     monkeypatch.setattr(app,"page",lambda:Page())
@@ -115,7 +115,27 @@ def test_discover_pilot_native_progress_and_holder_folders(tmp_path,monkeypatch)
 
 def test_resume_requires_api_scan(tmp_path,monkeypatch):
     app=make_app(tmp_path,monkeypatch,"--resume")
-    with pytest.raises(MailboxError,match="compatible API scan"):app.cmd_resume()
+    from paperpull_core.run_reporting import ListNotRead
+    with pytest.raises(ListNotRead):
+        app.cmd_resume()
+
+@pytest.mark.parametrize("snapshot", [None, {"api_version": 1, "keys": [123]}])
+def test_resume_missing_or_invalid_scan_never_takes_stale_discovery(tmp_path, monkeypatch, snapshot):
+    from paperpull_core.run_reporting import ListNotRead
+    app = make_app(tmp_path, monkeypatch, "--resume")
+    _listed_docs(app, monkeypatch, [row()])
+    scan = app.paths.backups / "atruvia-last-scan.json"
+    if snapshot is None:
+        scan.unlink()
+    else:
+        scan.write_text(json.dumps(snapshot), encoding="utf-8")
+    restarted = make_app(tmp_path, monkeypatch, "--resume")
+    monkeypatch.setattr(restarted, "process", lambda *a, **k: pytest.fail("stale batch used"))
+    with pytest.raises(ListNotRead):
+        restarted.cmd_resume()
+    assert json.loads(restarted.paths.last_listing.read_text())["complete"] is False
+    assert not restarted.progress.data
+
 
 def test_test_path_guard(tmp_path,monkeypatch):
     monkeypatch.setenv("ATRUVIA_TEST_ROOT",str(tmp_path/"isolated"))
@@ -147,7 +167,7 @@ def test_resume_selects_only_pending_new_identity(tmp_path,monkeypatch):
 def test_output_path_guard_for_config_inside_test_root(tmp_path,monkeypatch):
     root=tmp_path/"isolated";root.mkdir()
     cfg=json.loads((Path(__file__).parents[1]/"config.example.json").read_text())
-    cfg.update(base_url="https://www.rb-kirchweihtal.de",owner="Test",output_dir=str(tmp_path/"prod"),profile_dir=str(root/"profile"))
+    cfg.update(base_url="https://www.bank.example",owner="Test",output_dir=str(tmp_path/"prod"),profile_dir=str(root/"profile"))
     path=root/"config.json";path.write_text(json.dumps(cfg))
     monkeypatch.setenv("ATRUVIA_TEST_ROOT",str(root))
     with pytest.raises(SystemExit,match="outside isolated"):
@@ -335,6 +355,29 @@ def test_failed_repeat_keeps_saved_copy_paths(tmp_path, monkeypatch):
     assert first.is_file() and second.is_file()
 
 
+def test_repeat_invalid_copy_left_at_deleted_saved_path_is_not_completed(tmp_path, monkeypatch):
+    from paperpull_core import shared_folder
+
+    app = make_app(tmp_path, monkeypatch)
+    doc = _listed_docs(app, monkeypatch, [row()])[0]
+    saved = _download_fixture(app, doc, monkeypatch, _fixture_pdf(200))
+    saved.unlink()
+
+    app = make_app(tmp_path, monkeypatch, "--redownload")
+    doc = _listed_docs(app, monkeypatch, [row()])[0]
+
+    def refused(*a, **k):
+        raise OSError("test failure")
+
+    monkeypatch.setattr(shared_folder, "move_to_review", refused)
+    assert _download_fixture(app, doc, monkeypatch, b"not a valid PDF") == saved
+    rec = app.progress.get(doc.key)
+    assert rec["state"] == State.NEEDS_MANUAL_REVIEW.value
+    assert not rec["downloaded_ok"]
+    plain = make_app(tmp_path, monkeypatch)
+    assert not plain._already_done(Document.from_dict(plain.discovery.get(doc.key)))
+
+
 def test_manual_review_collision_preserves_occupied_target(tmp_path, monkeypatch):
     from paperpull_core import shared_folder
 
@@ -397,24 +440,8 @@ def test_manual_review_source_change_stops_instead_of_claiming_file(tmp_path, mo
     monkeypatch.setattr(shared_folder, "move_to_review", changed)
     with pytest.raises(MailboxError, match="Review source changed"):
         _download_fixture(app, doc, monkeypatch, b"not a valid PDF")
-    assert app.progress.get(doc.key) is None
-
-
-def test_legacy_core_without_safe_review_move_keeps_source(tmp_path, monkeypatch, capsys):
-    import os
-    from paperpull_core import shared_folder
-
-    if os.name == "nt":
-        pytest.skip("The legacy Windows core uses its exclusive rename")
-    monkeypatch.delattr(shared_folder, "move_to_review", raising=False)
-    monkeypatch.setattr(shared_folder, "move_new", lambda *a, **k: pytest.fail("unsafe legacy fallback"))
-    app = make_app(tmp_path, monkeypatch)
-    doc = _listed_docs(app, monkeypatch, [row()])[0]
-    saved = _download_fixture(app, doc, monkeypatch, b"not a valid PDF")
-    assert app.paths.manual_review not in saved.parents
-    assert saved.read_bytes() == b"not a valid PDF"
-    assert app.progress.get(doc.key)["state"] == State.NEEDS_MANUAL_REVIEW.value
-    assert "flagged for Manual Review in place" in capsys.readouterr().out
+    rec = app.progress.get(doc.key)
+    assert rec["state"] == State.PDF_SAVED.value and not rec["downloaded_ok"]
 
 
 def test_manual_review_server_link_out_stops_before_writing(tmp_path, monkeypatch):
@@ -436,4 +463,6 @@ def test_manual_review_server_link_out_stops_before_writing(tmp_path, monkeypatc
     with pytest.raises(shared_folder.LeadsOut):
         _download_fixture(app, doc, monkeypatch, b"not a valid PDF")
     assert not list(outside.iterdir())
-    assert app.progress.get(doc.key) is None
+    rec = app.progress.get(doc.key)
+    assert rec["state"] == State.PDF_SAVED.value and not rec["downloaded_ok"]
+    assert app.paths.manual_review not in Path(rec["pdf_path"]).parents

@@ -205,6 +205,8 @@ class Home:
         self.capsys = capsys
         example = app / "config.example.json"
         config = json.loads(example.read_text(encoding="utf-8")) if example.exists() else {}
+        if app.name == "atruvia":
+            config["base_url"] = "https://bank.example"
         config.update({
             "owner": "Dana Example", "output_dir": str(tmp_path / "out"),
             "profile_dir": str(tmp_path / "profile"), "cdp_url": "http://127.0.0.1:9",
@@ -260,6 +262,13 @@ class Home:
         kinds = self.config.get("document_types") or ["Statement"]
         doc = self.mod.Document(title="Monthly Statement", category=kinds[0],
                                 summary="Monthly Statement", date=date)
+        if self.app.name == "atruvia":
+            bank = "bank.example"
+            item = json.dumps(["document", "fixture-holder", "doc-" + date], separators=(",", ":"))
+            doc = self.mod.Document(title="Monthly Statement", category=kinds[0],
+                                    summary="Monthly Statement", date=date, account="Dana Example",
+                                    bank=bank, mailbox="fixture-holder", api_identity=True,
+                                    document_id=json.dumps([bank, item], separators=(",", ":")))
         if self.app.name == "verizonmobile":
             # Every bill its listing writes carries its id, and a record
             # with none is one a build before 0.62.0 left, which a run
@@ -267,6 +276,14 @@ class Home:
             # writes, with an invented account.
             doc.document_id = "bill-1111-00001-" + date
         return doc
+
+    def scan_keys(self, docs):
+        if self.app.name == "atruvia":
+            # A complete Atruvia API scan records the exact current batch.
+            app = self.mod.App(self.mod.build_parser().parse_args(["--config", str(self.cfg)]))
+            scan = app.paths.backups / "atruvia-last-scan.json"
+            scan.parent.mkdir(parents=True, exist_ok=True)
+            scan.write_text(json.dumps({"api_version": 1, "keys": list(docs)}), encoding="utf-8")
 
     def listed_before(self, done: bool, whole: bool = True):
         """What an earlier listing left, one document in discovery.json, done
@@ -282,6 +299,7 @@ class Home:
                                                     encoding="utf-8")
         (self.out / "last-listing.json").write_text(
             json.dumps({"complete": whole, "at": "2026-01-20T10:00:00"}), encoding="utf-8")
+        self.scan_keys([doc.key])
         return doc
 
     def run_all_stopped(self):
@@ -451,6 +469,7 @@ def test_resume_limits_the_documents_still_to_do(home, monkeypatch):
     docs = {doc.key: doc.to_dict() for doc in (done, next_doc, older)}
     assert len(docs) == 3
     (home.out / "discovery.json").write_text(json.dumps(docs), encoding="utf-8")
+    home.scan_keys(docs)
     app = home.mod.App
     processed = []
     monkeypatch.setattr(app, "process",

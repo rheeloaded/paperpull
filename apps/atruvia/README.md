@@ -111,16 +111,17 @@ failure or unreadable list stops further requests. A completed document is
 remembered even if the PDF is later removed, unless explicitly downloading
 again. Date filtering is local. A PDF that fails validation is put aside
 using the core's safe Manual Review move. If the move fails, the file is
-left in place and still marked for manual review. With the original
-0.81.0 tag on Windows, the core's exclusive rename is used; on older
-non-Windows cores without the safe move, the invalid file is left in place.
+left in place and still marked for manual review. The current PaperPull core
+provides the safe move; this upstream adapter requires that core.
 
 ## Help test it
 
 Users of other banks are welcome to test with a Pilot and confirm the mailbox
 and PDF counts. Do not share PDFs, configuration, progress, index files,
 bank/customer IDs, tokens, browser profiles or raw page/network output.
-If a support report is needed, review the shaped Diagnose file before sharing.
+A failed run writes a shaped `failure-*.json` report in Diagnostics, designed
+to contain no text from your account. Read it through before attaching it to
+an issue. Review the shaped Diagnose file before sharing it too.
 
 ## Development checks
 
