@@ -2020,7 +2020,7 @@ class Recorder:
         if out["how"] in ("testid", "id", "name") and \
                 len(str(loc.get("value") or "").strip()) <= 1:
             out.pop("value", None)
-            out["how"] = "role" if "role" in out else "unresolved"
+            out["how"] = Fixed("role" if "role" in out else "unresolved")
         return out
 
     def _is_repeat(self, step: dict) -> bool:

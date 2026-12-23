@@ -1011,6 +1011,22 @@ def test_record_keeps_its_fields_and_actions(tmp_path, monkeypatch, word):
     assert request["shape"] == {"a" * len(word): "int"}
 
 
+@pytest.mark.parametrize("owner", ["Alex Role-Smith", "Alex Unresolved"])
+def test_a_one_character_key_falls_back_to_a_way_of_finding_it_the_owner_does_not_hide(
+        tmp_path, monkeypatch, owner):
+    def record_one_key(page):
+        page.fire({"action": "click", "label": "",
+                   "locator": {"how": "id", "value": "Q", "role": "button"}})
+        page.fire({"action": "click", "label": "",
+                   "locator": {"how": "id", "value": "R"}})
+
+    _, out = _session(tmp_path, monkeypatch, owner, record_one_key)
+
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert [s["locator"]["how"] for s in report["steps"]] == ["role", "unresolved"]
+    assert all("value" not in s["locator"] for s in report["steps"])
+
+
 def test_record_masks_the_announced_path(tmp_path, monkeypatch):
     folder = tmp_path / "June Price"
     said, _ = _session(folder, monkeypatch, "June Price")
