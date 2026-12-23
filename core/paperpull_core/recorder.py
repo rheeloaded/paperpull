@@ -1512,14 +1512,14 @@ def clean_structure(raw) -> Optional[dict]:
             return None
         budget[0] -= 1
         tag = r.get("tag")
-        out = {"tag": tag if isinstance(tag, str) and tag in STRUCTURE_TAGS
-               else "other"}
+        out = {"tag": Fixed(tag if isinstance(tag, str) and tag in STRUCTURE_TAGS
+                            else "other")}
         role = r.get("role")
         if role is not None:
-            out["role"] = (role if isinstance(role, str)
-                           and role in STRUCTURE_ROLES else "other")
+            out["role"] = Fixed(role if isinstance(role, str)
+                                and role in STRUCTURE_ROLES else "other")
         attrs = r.get("attrs")
-        out["attrs"] = sorted({a for a in attrs if isinstance(a, str)
+        out["attrs"] = sorted({Fixed(a) for a in attrs if isinstance(a, str)
                                and a in STRUCTURE_ATTRS}) \
             if isinstance(attrs, list) else []
         for key in ("data_other", "other_attrs", "child_count", "more"):
@@ -1907,7 +1907,7 @@ class Recorder:
 
         step = {
             "i": len(self.steps),
-            "action": action,
+            "action": Fixed(action),
             "locator": self._clean_locator(loc),
             # A control's name keeps only the words a name may keep. A card's
             # tile, "Custom Cash Card - 1234", is a control a person clicks,
@@ -1927,7 +1927,7 @@ class Recorder:
             step["checked"] = bool(record.get("checked"))
         if action == "fill":
             # Never the value. There is no value here to redact.
-            step["value"] = REDACTED
+            step["value"] = Fixed(REDACTED)
         if self._is_safe_control is not None and label.strip():
             try:
                 step["guard_allows"] = bool(self._is_safe_control(label))
@@ -1997,11 +1997,11 @@ class Recorder:
         value is shaped like any other words off the page, a test id or an
         id included, since a site builds those from what it shows."""
         how = loc.get("how")
-        out = {"how": how if isinstance(how, str) and how in _HOWS else "unresolved"}
+        out = {"how": Fixed(how if isinstance(how, str) and how in _HOWS else "unresolved")}
         role = loc.get("role")
         if role not in (None, "", [], {}):
             role = str(role).strip().lower()
-            out["role"] = role if role in STRUCTURE_ROLES else "other"
+            out["role"] = Fixed(role if role in STRUCTURE_ROLES else "other")
         for key in ("name", "value"):
             value = loc.get(key)
             if value not in (None, "", [], {}):
@@ -2013,8 +2013,8 @@ class Recorder:
         tag = loc.get("tag")
         if tag not in (None, "", [], {}):
             tag = str(tag).strip().lower()
-            out["tag"] = tag if tag in STRUCTURE_TAGS else (
-                "custom" if "-" in tag else "other")
+            out["tag"] = Fixed(tag if tag in STRUCTURE_TAGS else (
+                "custom" if "-" in tag else "other"))
         # A marker of one character is a key's own, the letter it types, and
         # the shaping keeps a lone letter. The control is found by its role.
         if out["how"] in ("testid", "id", "name") and \
@@ -2430,7 +2430,7 @@ class Recorder:
                 "step": step["i"] if step else None,
                 "url": shape_url(url, self.words, query=False)[:200],
                 "status": _count(response.status),
-                "type": response_type,
+                "type": Fixed(response_type),
             }
             if off_host:
                 entry["on_the_providers_own_site"] = False
@@ -2438,11 +2438,11 @@ class Recorder:
             unchecked = False
             try:
                 method = str(response.request.method or "").upper()
-                entry["method"] = method if method in _METHODS else "other"
+                entry["method"] = Fixed(method if method in _METHODS else "other")
             except Exception:
                 if html:
                     raise
-                entry["method"] = "other"
+                entry["method"] = Fixed("other")
             if not html and not unread:
                 # The body is told by its names alone. One whose names cannot
                 # be told, too large, of no kind read here, or anything that
@@ -2517,7 +2517,7 @@ class Recorder:
                 except (TypeError, ValueError):
                     size = 0
                 if size > _MAX_BODY_BYTES:
-                    entry["shape"] = "not read, too large"
+                    entry["shape"] = Fixed("not read, too large")
                 else:
                     try:
                         answer = whole_json(response.json())
@@ -2529,7 +2529,7 @@ class Recorder:
                         else:
                             entry["shape"] = self._json_shape(answer)
                     except Exception:
-                        entry["shape"] = "unreadable"
+                        entry["shape"] = Fixed("unreadable")
             self.requests.append(entry)
             if step is not None:
                 step["effect"]["requests"] += 1
@@ -2655,8 +2655,8 @@ class Recorder:
             # leave as its shape like any other digits.
             return [Fixed("list of %d" % len(obj)),
                     self._json_shape(obj[0], depth + 1) if obj else None]
-        return {bool: "bool", int: "int", float: "float", str: "str",
-                type(None): "NoneType"}.get(type(obj), "other")
+        return Fixed({bool: "bool", int: "int", float: "float", str: "str",
+                      type(None): "NoneType"}.get(type(obj), "other"))
 
     # -- the file ----------------------------------------------------------
 
@@ -2680,9 +2680,10 @@ class Recorder:
         dropped = dict(self.dropped)
         if self._sign_in_seen:
             dropped[Fixed("sign_in_seen")] = 1
+        # The only keys from a page are shaped as they are read in _json_shape.
         return shape_tree({
-            "kind": "paperpull-recording",
-            "provider": self.provider,
+            "kind": Fixed("paperpull-recording"),
+            "provider": Fixed(self.provider),
             "recorded_at": Fixed(time.strftime("%Y-%m-%dT%H:%M:%S")),
             "steps": steps,
             "requests": self.requests,
@@ -2697,7 +2698,7 @@ class Recorder:
                 "page's shape around the control, element kinds, attribute "
                 "names and counts, and never any text or attribute value. "
                 "Read this through before attaching it anywhere."),
-        }, self.words, full_list=True)
+        }, self.words, full_list=True, mask_owner_keys=False)
 
     def summary(self) -> str:
         """One line for the console and the panel."""
@@ -3070,11 +3071,12 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
     values, and omit navigation query strings from step effects. With
     json_depth, keep that many levels of a JSON answer's keys, at most
     _JSON_DEPTH_MOST, never a value."""
-    from .redact import set_private_words
+    from .redact import mask_owner, set_owner_words
     from .words import write_shaped
     from pathlib import Path
 
-    set_private_words([owner] if owner else [])
+    if owner:
+        set_owner_words(owner)
     words = words_for(provider, site)
     watching = page_to_watch(page, site.is_safe_url)
     if watching is not page:
@@ -3137,9 +3139,9 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
         api_census.pause(False)
 
     out = Path(diagnostics_dir) / "recording.json"
-    write_shaped(out, report, words, full_list=True)
+    write_shaped(out, report, words, full_list=True, mask_owner_keys=False)
     say("")
-    say("Wrote %s" % out)
+    say("Wrote %s" % mask_owner(str(out)))
     say("  %s" % rec.summary())
     if not report["steps"]:
         say("  Nothing was recorded. If you clicked, the page may have been")

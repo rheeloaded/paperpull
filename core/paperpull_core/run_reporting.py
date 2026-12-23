@@ -4,6 +4,8 @@ import os
 import re
 import sys
 
+from .redact import mask_owner
+
 PREFIX = "PAPERPULL_RUN_RESULT "
 
 # The mark the control panel gives a run it starts, and takes a result line
@@ -85,6 +87,11 @@ def nothing_read() -> SystemExit:
                  "Diagnose again.")
     print(words, flush=True)
     return SystemExit(NOTHING_READ)
+
+
+def report_path_line(path) -> str:
+    """Show where the report was written with the owner's name masked."""
+    return "    %s" % mask_owner(str(path))
 
 
 # What cannot be shown on one line of a run's output. A line feed or a
