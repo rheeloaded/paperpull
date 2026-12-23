@@ -150,7 +150,7 @@ def _secret_pattern(words):
     return r"(^|[^a-z])(?:" + words + r")(?![a-z])"
 
 
-_SECRET_KEY = re.compile(_secret_pattern(_SECRET_WORDS + "|" + _AMBIGUOUS_SECRET_WORDS + r"|answers?"), re.I)
+_AMBIGUOUS_KEY = re.compile(_secret_pattern(_AMBIGUOUS_SECRET_WORDS + r"|answers?"), re.I)
 _SIGN_IN_KEY = re.compile(_secret_pattern(_SECRET_WORDS + r"|account[\s_-]*pin|client[\s_-]*secrets?"), re.I)
 _SECRET_FIELD = _secret_pattern(_SECRET_WORDS + r"|account[\s_-]*(?:pin|secrets?)|client[\s_-]*secrets?")
 # A hidden field has no prompt. Match the whole name of a credential or its encoded form.
@@ -182,7 +182,7 @@ def _sign_in_level(keys) -> int:
                 return 2
             level = 1
         identifies_signer = identifies_signer or bool(_CREDENTIAL_KEY.fullmatch(words))
-        ambiguous = ambiguous or bool(_SECRET_KEY.search(words))
+        ambiguous = ambiguous or bool(_AMBIGUOUS_KEY.search(words))
         if identifies_signer and ambiguous:
             return 2
     return level
@@ -819,7 +819,7 @@ _CAPTURE_JS = r"""
     const tag = el.tagName.toLowerCase();
     if (tag === "html" || tag === "body") return;   // a click on nothing
     // A lone key can be the password even on a page with no prompt.
-    const face = singleKey(el);
+    const face = singleKey(el, true);
     const label = !face && speaks(el) ? nameOf(el) : "";
     const key = face || keyLabel(label) || padPicture(el);
     const role = roleOf(el);
@@ -907,8 +907,9 @@ _CAPTURE_JS = r"""
   };
   // Whether a text has any of these in it, as a yes or no, and whether any
   // text an element shows does, not a script's or a text field's.
-  const mentions = (stems) => stems.map((w) => "contains(translate(., " +
-    "'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), '" + w + "')").join(" or ");
+  const lowerText = "translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')";
+  const mentions = (stems, text = lowerText) => stems.map(
+    (w) => "contains(" + text + ", '" + w + "')").join(" or ");
   const shows = (stems) => ".//text()[not(ancestor::script or ancestor::style or " +
     "ancestor::textarea)][" + mentions(stems) + "]";
   // What a prompt for a code or a credential has in it (NEAR, SIGN_IN, SECRET
@@ -918,8 +919,32 @@ _CAPTURE_JS = r"""
   const NEAR_WORDS = ["pin", "tan", "code", "passw", "passc", "passp", "pass w", "pass c",
     "pass p", "pass-w", "pass-c", "pass_w", "pass_c", "unique", "sign", "log", "authent", "verify",
     "pw", "kennwort", "credential", "memorable", "security", "secret", "answer", "what"];
-  // The words the page shows in a part of it, when they are few and may ask
-  // for a code. None in a live region, where a page echoes what was typed.
+  // A live region can ask for a code or echo what was typed. Ask only for
+  // a yes or no, so its text never becomes a string in the recorder.
+  const liveText = "concat(' ', " + tidy("translate(" + lowerText + ", '-_:,?!.()', '         ')") + ", ' ')";
+  const liveHas = (stems) => "(" + mentions(stems, liveText) + ")";
+  const LIVE_PROMPT = liveHas(["usage unique", "sms code", "sms tan", "smscode", "smstan"]) + " or (" +
+    liveHas(["code", " pin ", " tan ", " pass"]) + " and " + liveHas(["one time", "onetime", "einmal"]) +
+    " and not(" + liveHas(["promo", "coupon", "voucher", "gift", "discount"]) + ")) or ((" +
+    liveHas(["passcode"]) + " or (" + liveHas(["code", " pin ", " tan "]) + " and " +
+    liveHas(["enter ", "sent ", "digit ", "rification", "security", "authentication",
+      "authorization", "confirmation", "sicherheits", "tigungs", "curité", "accès", " ein",
+      "geschickt", "gesendet"]) + ")) and not(" +
+    liveHas(["postal", "postleit", "zip ", "promo", "coupon", "voucher", "gift", "discount",
+      "booking", "reservation", "order code", "country code", "area code", "cvv", "cvc"]) + "))";
+  const liveAsks = (el, most) => {
+    if (!el) return false;
+    const prompt = (part) => shown(part) && !part.closest(FIELDS) && domTest(part,
+      "string-length(" + liveText + ") <= " + (most + 2) + " and (" + LIVE_PROMPT + ")");
+    if (el.closest(LIVE)) return prompt(el);
+    if (!el.querySelector(LIVE)) return false;
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT);
+    while (walk.nextNode()) {
+      if (walk.currentNode.matches(LIVE) && prompt(walk.currentNode)) return true;
+    }
+    return false;
+  };
+  // The words outside live regions, when they are few and may ask for a code.
   const words = (el, most, stems = NEAR_WORDS) => {
     if (!el || el.closest(LIVE)) return "";
     const box = el.getBoundingClientRect();
@@ -1010,21 +1035,22 @@ _CAPTURE_JS = r"""
     // Words beside it that no label ties to it, while they are few and no
     // other field is among them but the boxes of one code.
     let at = el.parentElement;
-    const before = (n) => words(n.previousElementSibling, 400);
     const isAmbiguous = ambiguous(own), isAnswer = ANSWER.test(own);
     const nearby = (text) => says(NEAR, text) || (isAmbiguous && SIGN_IN.test(text)) ||
       (isAnswer && (SECRET.test(text) || QUESTION.test(text.trim())));
-    if (nearby(before(el))) return true;
+    const asksNearby = (part) => nearby(words(part, 400)) || liveAsks(part, 400);
+    const before = (n) => asksNearby(n.previousElementSibling);
+    if (before(el)) return true;
     for (let i = 0; at && i < 3; i++, at = at.parentElement) {
-      if (nearby(before(at))) return true;
+      if (before(at)) return true;
       const boxes = at.getElementsByTagName("input");
       if (boxes.length > 1 && (boxes.length > 8 ||
           Array.from(boxes).some(b => b.maxLength !== 1))) break;
-      if (nearby(words(at, 400))) return true;
+      if (asksNearby(at)) return true;
     }
     // Or what the page itself is headed.
     return ["h1", "h2"].some(tag => Array.from(document.getElementsByTagName(tag)).some(
-      h => says(NEAR, words(h, 200))));
+      h => says(NEAR, words(h, 200)) || liveAsks(h, 200)));
   };
   const shown = (el) => {
     const box = el.getBoundingClientRect();
@@ -1097,9 +1123,9 @@ _CAPTURE_JS = r"""
   // A face of one key, with nothing after it but a phone key's caption or
   // a screen reader's "digit" or "seven".
   // "3 Documents" and the "D" of "Download" are words, not keys.
-  const keyFace = (el) => {
+  const keyFace = (el, skip = FIELDS) => {
     const test = keyTest();
-    const walk = textNodes(el, FIELDS, true);
+    const walk = textNodes(el, skip, true);
     let at = 0;     // 1 after "Digit", 2 after the key, 3 after its caption
     while (walk.nextNode()) {
       const node = walk.currentNode;
@@ -1113,7 +1139,7 @@ _CAPTURE_JS = r"""
     return at >= 2;
   };
   // Ask for a boolean. Only buttons can contribute a value attribute.
-  const singleKey = (el) => {
+  const singleKey = (el, useAccessibleName = false) => {
     const test = keyTest();
     // An input button's value is its face. A button's is what it sends,
     // "2" for a Next that goes to page 2, and its face is its content.
@@ -1131,7 +1157,11 @@ _CAPTURE_JS = r"""
     }
     if (el.closest(FIELDS)) return false;
     if (domTest(el, test.attrs)) return true;
-    return showsText(el) ? keyFace(el) : domTest(el, test.picture);
+    // A count hidden from the accessible name can sit inside a named button.
+    const named = useAccessibleName && domTest(el, "@aria-label[" + trimmed + " != ''] | " +
+                                                   "id(@aria-labelledby)[" + trimmed + " != '']");
+    const skip = named ? FIELDS + ', [aria-hidden="true" i]' : FIELDS;
+    return showsText(el) ? keyFace(el, skip) : domTest(el, test.picture);
   };
   // A key that is only a picture nobody named, as on a pad that draws its
   // digits in a new order each time.
@@ -1613,6 +1643,8 @@ class Recorder:
         # Every tab being recorded, and new tabs waiting for an address.
         self._watched: list = []
         self._unaddressed: set = set()
+        # The first address of each tab the provider's own page opened.
+        self._provider_popups: dict = {}
         # Each request sent and not answered yet, with whether the page that
         # sent it was at a sign-in. None until that is known.
         self._sent: dict = {}
@@ -2052,37 +2084,51 @@ class Recorder:
 
     def _opened_tab_navigated(self, frame) -> None:
         try:
-            opened = any(frame == p.main_frame for p in self._watched if p is not self.page)
+            page = frame.page
+            opened = page is not self.page and page in self._watched and frame == page.main_frame
             url = frame.url or ""
         except Exception:
             return
-        step = self._current()
-        if not opened or step is None or not url or url == "about:blank":
+        if not opened or self._no_address_yet(url):
             return
-        step["effect"]["opened_tab_landed_on"] = self._landed(url)
+        if page in self._provider_popups and self._provider_popups[page] is None:
+            self._provider_popups[page] = url
+        step = self._current()
+        if step is not None:
+            step["effect"]["opened_tab_landed_on"] = self._landed(url)
 
     def _on_new_tab(self, page) -> None:
-        if page in self._watched or self._stopping:
+        if page in self._watched or page in self._unaddressed or self._stopping:
             return
         try:
+            if self._no_address_yet(page.url or ""):
+                self._unaddressed.add(page)
+                page.on("download", self._on_unaddressed_download)
+                page.on("framenavigated", self._on_first_address)
+            opener = page.opener()
             url = page.url or ""
-            opened = page.opener() in self._watched
+            opened = opener in self._watched
         except Exception:
+            if page in self._unaddressed:
+                self._leave_unaddressed(page)
             return
         no_address = self._no_address_yet(url)
         on_host = False
         try:
             on_host = not no_address and self._is_safe_url(url)
+            if opened and self._is_safe_url(opener.url or ""):
+                self._provider_popups[page] = None if no_address else url
         except Exception:
             pass
-        if opened or on_host:
+        if opened or on_host or self._known_viewer(url):
+            if page in self._unaddressed:
+                self._leave_unaddressed(page)
             self._watch_new_tab(page, on_host)
-        elif no_address and page not in self._unaddressed:
-            self._unaddressed.add(page)
-            try:
-                page.on("framenavigated", self._on_first_address)
-            except Exception:
-                self._unaddressed.discard(page)
+
+    def _known_viewer(self, url: str) -> bool:
+        # A shared vendor host can serve other providers. Use only the
+        # address the provider opened, unless the app itself allows the host.
+        return url.startswith("https://") and url in self._provider_popups.values()
 
     @staticmethod
     def _no_address_yet(url: str) -> bool:
@@ -2091,10 +2137,12 @@ class Recorder:
 
     def _leave_unaddressed(self, page) -> None:
         self._unaddressed.discard(page)
-        try:
-            page.remove_listener("framenavigated", self._on_first_address)
-        except Exception:
-            pass
+        for event, handler in (("framenavigated", self._on_first_address),
+                               ("download", self._on_unaddressed_download)):
+            try:
+                page.remove_listener(event, handler)
+            except Exception:
+                pass
 
     def _on_first_address(self, frame) -> None:
         try:
@@ -2102,8 +2150,9 @@ class Recorder:
             if page not in self._unaddressed or frame != page.main_frame or self._no_address_yet(url):
                 return
             self._leave_unaddressed(page)
-            if not self._stopping and self._is_safe_url(url):
-                self._watch_new_tab(page, on_host=True)
+            on_host = self._is_safe_url(url)
+            if not self._stopping and (on_host or self._known_viewer(url)):
+                self._watch_new_tab(page, on_host)
                 self._opened_tab_navigated(frame)
         except Exception:
             pass
@@ -2170,6 +2219,14 @@ class Recorder:
         except Exception:
             pass
         self._install_in(page, fresh=True)
+
+    def _on_unaddressed_download(self, download) -> None:
+        # An attachment can download without giving the tab a document.
+        try:
+            if not self._stopping and self._is_safe_url(download.url):
+                self._on_download(download)
+        except Exception:
+            pass
 
     def _on_download(self, download) -> None:
         """That a step set off a download, and the shape of the file's name.

@@ -13,6 +13,7 @@ import json
 import os
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import paperpull_core.recorder as recorder
@@ -95,6 +96,8 @@ class FakePage:
 
     def remove_listener(self, event, handler):
         self.removed.append(event)
+        if handler in self.handlers.get(event, []):
+            self.handlers[event].remove(handler)
 
     # -- test helpers ----------------------------------------------------
     def fire(self, record):
@@ -106,7 +109,7 @@ class FakePage:
                 self.emit("request", args[0].request)
             except Exception:
                 pass
-        for h in self.handlers.get(event, []):
+        for h in list(self.handlers.get(event, [])):
             h(*args)
 
 
@@ -354,6 +357,23 @@ def test_a_request_is_described_by_names_and_shapes_not_values():
     blob = json.dumps(r.report())
     for value in ("1234.56", "X1", "99887766"):
         assert value not in blob, value
+
+
+def test_a_password_help_preference_with_a_user_id_leaves_later_steps_readable():
+    r, page = rec()
+    page.emit("response", FakeResponse(
+        "https://bank.example/api/preferences", method="POST",
+        post='{"userId":"x","showPasswordHelp":false}', body={"saved": True}))
+    page.fire({"action": "click", "locator": {"how": "role", "role": "link",
+                                              "name": "Statements"}, "label": "Statements"})
+    page.emit("response", FakeResponse("https://bank.example/api/docs", body={"count": 1}))
+
+    report = r.stop()
+    preference, documents = report["requests"]
+    assert preference["shape"] == recorder.NOT_READ
+    assert "sign_in_seen" not in report["dropped"]
+    assert report["steps"][0]["label"] == "Statements"
+    assert documents["shape"] == {"count": "int"}
 
 
 @pytest.mark.parametrize("body", [
@@ -668,6 +688,56 @@ def test_the_first_address_decides_whether_an_unrelated_tab_is_recorded():
     page.emit("page", direct)
     direct.fire({"action": "click", "label": "Statements", "at": 1000})
     assert [step["label"] for step in r.stop()["steps"]] == ["Download", "Statements"]
+
+
+def test_a_fresh_tab_can_download_from_the_provider_before_a_page_commits():
+    r, page = rec()
+    page.fire({"action": "click", "label": "Statements", "at": 1})
+    tab = FakePage(url="about:blank")
+
+    def opener():
+        tab.emit("download", SimpleNamespace(url="https://bank.example/files/statement.pdf",
+                                             suggested_filename="statement.pdf"))
+        return None
+
+    tab.opener = opener
+    page.emit("page", tab)
+    tab.emit("download", SimpleNamespace(url="https://elsewhere.test/files/other.pdf",
+                                         suggested_filename="other.pdf"))
+    effect = r.stop()["steps"][0]["effect"]
+    assert effect["download"] is True
+    assert effect["download_from"] == "https://bank.example/files/statement.pdf"
+    assert effect["download_off_host"] is False
+    assert not (tab.init_scripts or tab.evaluated or tab.bindings)
+    assert "download" in tab.removed
+
+
+@pytest.mark.parametrize("starts_blank", [False, True], ids=["committed", "blank"])
+def test_a_statement_viewer_seen_in_a_provider_popup_can_be_opened_directly(starts_blank):
+    r, page = rec()
+    viewer = "https://docs.vendor.example/statements"
+    popup = FakePage(url="about:blank" if starts_blank else viewer)
+    popup.opened_by = page
+    page.emit("page", popup)
+    if starts_blank:
+        popup.url = popup.main_frame.url = viewer
+        popup.emit("framenavigated", popup.main_frame)
+
+    tab = FakePage(url="about:blank")
+    page.emit("page", tab)
+    tab.url = tab.main_frame.url = viewer
+    tab.emit("framenavigated", tab.main_frame)
+    assert "__ppRecorderPost" in tab.bindings
+    tab.bindings["__ppRecorderPost"](
+        {"page": tab}, {"action": "click", "label": "Statements", "at": 1})
+
+    other = FakePage(url="https://docs.vendor.example/other")
+    page.emit("page", other)
+    assert not (other.bindings or other.handlers)
+
+    (step,) = r.stop()["steps"]
+    assert step["label"] == "Statements"
+    assert step["on_the_providers_own_site"] is False
 
 
 def test_a_tab_the_provider_opened_says_where_it_landed_as_a_shape():

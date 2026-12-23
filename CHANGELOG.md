@@ -19,6 +19,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- Record steps protects codes prompted for in alerts, keeps provider downloads
+  and known statement viewers opened in fresh tabs, and preserves control
+  names after ordinary preferences requests and on buttons with counts (#399).
 - Record steps leaves a key unnamed on every page: one letter or digit in any
   script, on its face, in its name, in its picture, or in a radio button's
   value or beside it. It never records a key's place among other keys, its row

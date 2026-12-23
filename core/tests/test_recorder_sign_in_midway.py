@@ -1454,6 +1454,16 @@ def test_an_ordinary_control_keeps_its_name(context, bodies_read, control, label
     assert report["requests"][0]["post_keys"] == ["year"] and len(bodies_read) == 1
 
 
+def test_a_button_with_an_aria_hidden_count_keeps_its_accessible_name(context):
+    page, rec = _start(context)
+    page.evaluate("html => { document.body.innerHTML = html; }",
+                  '<button aria-label="Statements"><span aria-hidden="true">3</span></button>')
+    page.click("button")
+    (step,) = rec.stop()["steps"]
+    assert step["label"] == "Statements"
+    assert step["locator"] == {"how": "role", "role": "button", "name": "Statements"}
+
+
 CALENDAR = "<div><div>December 2026</div><div>" + "".join(
     "<button>%d</button>" % day for day in range(1, 32)) + "</div></div>"
 INDEX = "<div>" + "".join("<button>%s</button>" % c for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ") + "</div>"
@@ -1764,6 +1774,38 @@ def test_a_label_never_reads_a_live_region_wrapped_with_its_field(context):
     page.wait_for_timeout(200)
     fill, _ = rec.stop()["steps"]
     assert fill["action"] == "fill" and fill["label"] == "Search"
+
+
+def test_a_code_prompt_in_a_live_region_protects_a_request_to_a_neutral_address(context, monkeypatch):
+    pw = pytest.importorskip("playwright.sync_api")
+    page, rec = _start(context)
+    page.evaluate("""() => {
+      document.body.innerHTML = '<p role="alert">Enter the code we sent</p>' +
+        '<input id=challenge><button id=go>Continue</button>';
+      const prompt = document.querySelector('[role="alert"]'), node = prompt.firstChild;
+      const words = node.data;
+      window.promptReads = 0;
+      for (const name of ['innerText', 'textContent'])
+        Object.defineProperty(prompt, name, {get() { window.promptReads++; return words; }});
+      Object.defineProperty(node, 'data', {get() { window.promptReads++; return words; }});
+      document.getElementById('go').onclick = () =>
+        fetch('/api/continue?reference=' + document.getElementById('challenge').value);
+    }""")
+    reads = []
+    original = pw.Response.json
+
+    def read(response):
+        reads.append(True)
+        return original(response)
+
+    monkeypatch.setattr(pw.Response, "json", read)
+    page.fill("#challenge", "January")
+    _press(page, page)
+    report = rec.stop()
+    _unread(report, method="GET")
+    assert "january" not in json.dumps(report).lower()
+    assert reads == []
+    assert page.evaluate("window.promptReads") == 0
 
 
 def test_a_label_inside_a_panel_the_page_announces_keeps_its_words(context):
