@@ -19,6 +19,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- PayPal finds and downloads statements when Next or Previous opens a new
+  statements page.
 - **PayPal no longer skips the later of two reports with the same dates
   (#384).** A report made before its period ended can hold less than one made
   after, and both carry the same dates. When two ready reports share their

@@ -860,16 +860,14 @@ def test_returning_to_a_checked_page_requires_the_same_list(monkeypatch, row):
     view = _view(READY, more=True, page=page)
     view.take([(200, [{"reports": [PENDING], "hasMore": False}])])
     assert view.drawn == [PENDING]
-    answers = site._ListAnswers(page)
-    monkeypatch.setattr(site, "_ListAnswers", lambda page: answers)
     monkeypatch.setattr(site, "looks_signed_out", lambda page: False)
 
-    def wait(page, listening, wait_ms, cached_rows=()):
+    def previous_page():
+        el.clicked += 1
         page.rows = ["Aug 1, 2031 - Aug 31, 2031 PDF Download"]
-        listening.got.append((200, [{"reports": [row], "hasMore": True}]))
-        return True
+        page.answer(200, [row], more=True)
 
-    monkeypatch.setattr(site, "_wait_for_list", wait)
+    el.click = previous_page
     if row is READY:
         assert site.show_report_page(page, view, 0)
         assert view.drawn == [READY]
@@ -1122,8 +1120,9 @@ def test_a_redirect_after_the_reports_page_loads_uses_the_answer_from_the_new_do
     assert page.listeners == {}
 
 
-def test_a_next_link_that_loads_a_new_document_keeps_its_list_answer():
-    href = site.REPORTS_PAGE + "?page=2"
+@pytest.mark.parametrize("suffix", ["?page=2", "/page/2"], ids=["query", "new path"])
+def test_a_next_link_that_loads_a_new_document_keeps_its_list_answer(suffix):
+    href = site.REPORTS_PAGE + suffix
     next_link = _El("Next", tag="a", type=None, href=href)
     page = _PagingTable(next_link)
     second = dict(PENDING, reportStatus="Ready")
@@ -1146,6 +1145,46 @@ def test_a_next_link_that_loads_a_new_document_keeps_its_list_answer():
     assert found.whole and len(found) == 2
     assert found.view.drawn == [second] and found.view.on_load(page)
     assert found.view.seen == 2 and found.view.forward == 1
+    assert page.listeners == {}
+
+
+def test_a_previous_link_that_loads_a_new_document_can_reach_download(monkeypatch):
+    first, last = site.REPORTS_PAGE, site.REPORTS_PAGE + "?page=2"
+    next_link = _El("Next", tag="a", type=None, href=last)
+    previous = _El("Previous", tag="a", type=None, href=first)
+    download = _El("Download")
+    page = _PagingTable(download)
+    second = dict(PENDING, reportStatus="Ready")
+
+    def open_first(url, **kwargs):
+        page.url = url
+        page.load += 1
+        page.rows, page.els = ["Aug 1, 2031 - Aug 31, 2031 PDF Download"], (next_link,)
+        page.answer(200, [READY], more=True)
+
+    def open_next():
+        page.url = last
+        page.load += 1
+        page.rows, page.els = ["Jul 1, 2031 - Jul 31, 2031 PDF Download"], (previous,)
+        page.answer(200, [second])
+
+    def open_previous():
+        page.answer(200, [second])
+        open_first(first)
+
+    page.goto = open_first
+    next_link.click, previous.click = open_next, open_previous
+    download.click = lambda timeout: setattr(download, "clicked", download.clicked + 1)
+    monkeypatch.setattr(site, "_table_drawn", lambda tab: bool(tab.rows))
+    monkeypatch.setattr(site.blob_capture, "arm", lambda tab: None)
+
+    found = site.business_statements(page)
+    assert found.whole and len(found) == 2 and found.view.drawn == [second]
+    ref = site.business_ref(found[0].href)
+    request, why = site.statement_request(page, ref, found.view)
+    assert request is not None, why
+    request.trigger()
+    assert download.clicked == 1 and found.view.drawn == [READY] and found.view.on_load(page)
     assert page.listeners == {}
 
 

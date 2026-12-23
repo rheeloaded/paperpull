@@ -1415,25 +1415,23 @@ class _ListAnswers:
     JSON. Nothing is asked for here. Guarded whole, since it runs inside
     Playwright's event loop."""
 
-    def __init__(self, page, by_load=False):
+    def __init__(self, page):
         self.page = page
-        self._got: list = []
         # Keep answers apart when the tab can load a new document.
-        self.by_load = {} if by_load else None
+        self.by_load = {}
         self.requested = False
         try:
             page.on("response", self._answered)
-            if not by_load:
-                page.on("request", self._requested)
+            page.on("request", self._requested)
         except Exception:
             pass
 
     @property
     def got(self) -> list:
-        """The answers for the document the tab shows now when kept by load."""
+        """The answers for the document the tab shows now."""
         if self.by_load:
             return self.by_load.get(_reports_load(self.page), [])
-        return self._got
+        return []
 
     def _requested(self, request):
         if is_list_answer(request.url, request.method):
@@ -1443,12 +1441,10 @@ class _ListAnswers:
         try:
             if not is_list_answer(response.url, response.request.method):
                 return
-            got = self._got
-            if self.by_load is not None:
-                load = _reports_load(self.page)
-                if load is None:
-                    return
-                got = self.by_load.setdefault(load, [])
+            load = _reports_load(self.page)
+            if load is None:
+                return
+            got = self.by_load.setdefault(load, [])
             body = None
             kind = ((response.headers or {}).get("content-type") or "").lower()
             if response.status == 200 and "json" in kind:
@@ -1463,8 +1459,7 @@ class _ListAnswers:
     def stop(self) -> None:
         try:
             self.page.remove_listener("response", self._answered)
-            if self.by_load is None:
-                self.page.remove_listener("request", self._requested)
+            self.page.remove_listener("request", self._requested)
         except Exception:
             pass
 
@@ -1551,7 +1546,8 @@ def on_reports(page) -> bool:
     except ValueError:
         return False
     return (is_safe_url(url) and u.hostname == "www.paypal.com"
-            and u.path.rstrip("/") == REPORTS_PATH and not looks_signed_out(page))
+            and (u.path == REPORTS_PATH or u.path.startswith(REPORTS_PATH + "/"))
+            and not looks_signed_out(page))
 
 
 def _reports_load(page) -> Optional[float]:
@@ -1573,9 +1569,10 @@ def _pause(page, ms: int) -> bool:
         return False
 
 
-def _wait_for_list(page, listening, wait_ms: int, cached_rows=()) -> bool:
+def _wait_for_list(page, listening, wait_ms: int, cached_rows=(), cached_load=None) -> bool:
     """Wait for the page's own list answer and give the table time to draw.
-    Pagination can also draw checked rows from its cache without a request."""
+    Pagination in the same document can also draw checked rows from its
+    cache without a request."""
     waited, step = 0, 500
     while waited < wait_ms:
         got = listening.got
@@ -1585,7 +1582,8 @@ def _wait_for_list(page, listening, wait_ms: int, cached_rows=()) -> bool:
             if listening.got is got:
                 return True
         if cached_rows and not listening.requested:
-            if _drawn_rows(page) == cached_rows and not listening.requested and not listening.got:
+            if (_drawn_rows(page) == cached_rows and _reports_load(page) == cached_load
+                    and not listening.requested and not listening.got):
                 return True
         if waited % 2000 == 0 and (not on_reports(page) or detect_security_challenge(page)):
             return bool(listening.got)
@@ -1603,7 +1601,7 @@ def open_reports(page, wait_ms: Optional[int] = None) -> Reports:
     view = Reports(page)
     before = getattr(page, "url", "") or ""
     before_load = _reports_load(page)
-    listening = _ListAnswers(page, by_load=True)
+    listening = _ListAnswers(page)
     try:
         try:
             page.goto(REPORTS_PAGE, wait_until="domcontentloaded", timeout=60000)
@@ -1701,7 +1699,7 @@ def _is_pagination_control(old, careful, matches) -> bool:
 def more_reports(page, view: Reports) -> bool:
     """The list's next page, by its own next-page control, added to `view`.
     True when a new page came and every answer could be read."""
-    listening = _ListAnswers(page, by_load=True)
+    listening = _ListAnswers(page)
     try:
         if not view.on_load(page) or not next_reports_page(page):
             return False
@@ -1716,10 +1714,10 @@ def more_reports(page, view: Reports) -> bool:
     return False
 
 
-def _wait_for_report_rows(page, view: Reports, before, checked) -> bool:
+def _wait_for_report_rows(page, load: float, before, checked) -> bool:
     """Wait for the table to replace the rows shown before the press."""
     waited = 0
-    while view.on_load(page):
+    while load == _reports_load(page):
         rows = _drawn_rows(page)
         if rows and rows != before and (not checked or rows == checked):
             return True
@@ -1741,7 +1739,7 @@ def show_report_page(page, view: Reports, target: int) -> bool:
     listening = _ListAnswers(page)
     try:
         while view.current != target:
-            listening.got.clear()
+            listening.by_load.clear()
             listening.requested = False
             index = view.current + step
             before = _drawn_rows(page)
@@ -1749,19 +1747,22 @@ def show_report_page(page, view: Reports, target: int) -> bool:
             if cached_rows == before:
                 cached_rows = None
             if not _press_pagination(page, allowed) or not _wait_for_list(
-                    page, listening, REPORTS_WAIT_MS, cached_rows=cached_rows):
+                    page, listening, REPORTS_WAIT_MS, cached_rows=cached_rows, cached_load=view.load):
                 return False
-            if not view.on_load(page):
+            load = _reports_load(page)
+            if load is None:
                 return False
-            if listening.got:
-                if not _wait_for_report_rows(page, view, before, cached_rows):
+            got = listening.by_load.get(load)
+            if got:
+                if not _wait_for_report_rows(page, load, before, cached_rows):
                     return False
                 reread = Reports(page)
-                reread.take(listening.got)
+                reread.take(got)
                 if reread.unread or reread.pages != [view.pages[index]]:
                     return False
-            elif listening.requested:
+            elif load != view.load or listening.requested:
                 return False
+            view.load = load
             view.current = index
     except PlaywrightError:
         return False
