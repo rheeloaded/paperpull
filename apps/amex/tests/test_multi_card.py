@@ -739,6 +739,15 @@ def test_ensure_card_digits_extraction(monkeypatch):
     assert site.ensure_card(fake_page, "Blue Cash 2% Everyday (12345)") is True
 
 
+def test_ensure_card_reads_an_untagged_ending_when_the_switcher_lists_no_cards(monkeypatch):
+    display = SimpleNamespace(locator=lambda css: SimpleNamespace(count=lambda: 0),
+                              inner_text=lambda: "Bravo Card\n23456")
+    monkeypatch.setattr(site, "_switcher_selected_container", lambda page: display)
+    monkeypatch.setattr(site, "close_file_type_dialog", lambda page, quiet=False: None)
+    monkeypatch.setattr(site, "list_cards", lambda page: None)
+    assert site.ensure_card(SimpleNamespace(), "Bravo Card (23456)") is True
+
+
 def test_two_cards_with_same_label_and_same_number_stops_the_run(browser):
     ctx = browser.new_context()
     pg = ctx.new_page()

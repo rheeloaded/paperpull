@@ -19,6 +19,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- American Express keeps amounts on the next line out of statement card
+  numbers and resumes downloads from an unmasked card ending when the
+  switcher lists no options.
 - American Express reaches numbered cards from Overview and skips accounts
   without a number, including on Resume. Discover, Run All and Resume stop
   when cards share an ending. Card switches recognize masked endings with

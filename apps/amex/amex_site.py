@@ -908,13 +908,13 @@ def _current_card_digits(page) -> str:
     num_el = container.locator(_SWITCHER_NUM_SEL)
     if num_el.count() and num_el.first.is_visible():
         return re.sub(r"\D", "", num_el.first.inner_text())
-    # A masked number may sit outside the tagged name. With plain text, bare
-    # digits at the end of a product name do not identify a card.
+    # A number outside the tagged name can be masked or on its own line.
+    # Bare digits on the same line as an untagged name may be part of the name.
     txt = container.inner_text().strip()
     name_el = container.locator(_SWITCHER_NAME_SEL)
     if name_el.count() and name_el.first.is_visible():
         txt = txt.removeprefix(name_el.first.inner_text().strip()).strip()
-    match = re.search(r"(?:^|[•*xX]{2,}\s*(?:-\s*)?)(\d{4,5})$", txt)
+    match = re.search(r"(?:^|\n\s*|[•*xX]{2,}\s*(?:-\s*)?)(\d{4,5})$", txt)
     return match.group(1) if match else ""
 
 
@@ -1316,8 +1316,14 @@ def names_card(text: str, account: str, require_number_label: bool = False) -> b
     if not digits:
         return False
     text = text or ""
+    # A wrapped number takes up the whole next line. An amount may start
+    # with digits too.
+    space = r"[^\S\r\n]"
+    separator = rf"(?:{space}|-)"
     numbers = [re.sub(r"\D", "", number) for number in re.findall(
-        r"\bcard number\s*:?\s*([\dx*•]+(?:[\s-]+[\dx*•]+)*)", text, re.I)
+        rf"\bcard number\s*:?\s*([\dx*•]+(?:{separator}+[\dx*•]+)*"
+        rf"(?:{separator}*\r?\n{space}*\d+(?:{separator}+\d+)*{space}*(?=\r?\n|$))*)",
+        text, re.I)
         if not re.search(r"[x*•]", number, re.I)]
     if numbers:
         # Four or five digits can be a printed ending on its own.

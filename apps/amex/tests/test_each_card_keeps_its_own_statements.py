@@ -978,7 +978,8 @@ def test_a_grouped_card_number_is_compared_at_its_end(switcher_run):
     assert pressed == [1] and captures == [0], out
     result = panel_reads(out)
     assert (result["manual_review"], result["new_files"]) == (1, 0), out
-    for number in ("1234 567890 23456", "1234-567890-23456", "1234 567890-23456"):
+    for number in ("1234 567890 23456", "1234-567890-23456", "1234 567890-23456",
+                   "1234\u00a0567890\u00a023456"):
         for labeled in (True, False):
             assert site.names_card(f"Card Number {number}", "Alpha Card (23456)", labeled)
             assert not site.names_card(f"Card Number {number}", "Bravo Card (1234)", labeled)
@@ -996,6 +997,21 @@ def test_a_card_number_split_over_lines_does_not_match_its_first_group(switcher_
     for labeled in (True, False):
         assert site.names_card(text, "Alpha Card (23456)", labeled)
         assert not site.names_card(text, "Bravo Card (1234)", labeled)
+
+
+@pytest.mark.parametrize("amount", ["78.90", "78,90", "78 USD"],
+                         ids=["decimal-point", "decimal-comma", "currency"])
+def test_an_amount_on_the_next_line_is_not_part_of_a_card_number(switcher_run, amount):
+    text = f"Card Number 23456\n{amount}"
+    alpha = dict(A, digits="23456", pdf=text)
+    bravo = dict(B, digits="45678", dates=alpha["dates"])
+    out, pressed, captures = switcher_run([alpha, bravo], redraw_old=True, resume=True)
+    assert pressed == [1] and captures == [0], out
+    result = panel_reads(out)
+    assert (result["manual_review"], result["new_files"]) == (1, 0), out
+    for labeled in (True, False):
+        assert site.names_card(text, "Alpha Card (23456)", labeled)
+        assert not site.names_card(text, "Bravo Card (45678)", labeled)
 
 
 def test_a_labeled_ending_for_another_card_cannot_match_its_shorter_suffix(switcher_run, tmp_path):
