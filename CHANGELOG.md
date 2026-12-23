@@ -19,6 +19,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- Record steps keeps later request details and answers private after a sign-in
+  sends a user ID and a numbered password field (#399).
 - Record steps protects codes prompted for in alerts, keeps provider downloads
   and known statement viewers opened in fresh tabs, and preserves control
   names after ordinary preferences requests and on buttons with counts (#399).

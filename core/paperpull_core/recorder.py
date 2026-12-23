@@ -158,16 +158,17 @@ _HIDDEN_SECRET = (r"^(?:(?:log|sign)[\s_-]*in[\s_-]*)?(?:" + _SECRET_WORDS +
                   r"|encrypted[\s_-]*pass[\s_-]*(?:word|code|phrase)|j_password"
                   r"|pin(?:[\s_-]*block)?|otp(?:[\s_-]*code)?|secret"
                   r"|account[\s_-]*(?:pin|secret)|client[\s_-]*secret)$")
-# In a request, a bare PIN or answer needs a field identifying the signer.
+# A bare PIN, an answer or a numbered credential needs a field identifying the signer.
 _CREDENTIAL_KEY = re.compile(r"(?:user|login)(?:[\s_-]*(?:name|id))?|email(?:[\s_-]*address)?", re.I)
 _SIGN_IN_OPERATION = re.compile(r"(?<![a-z])(?:(?:log|sign)[ _-]*in|authenticate)(?![a-z])", re.I)
 _FORM_TYPES = ("application/x-www-form-urlencoded", "multipart/form-data")
 
 
-# A key whose last word is the credential holds one: password, loginPassword,
-# security_answer. showPasswordHelp only mentions one.
-_CREDENTIAL_LAST = re.compile(r"(^|[^a-z])(?:" + _SECRET_WORDS +
-                              r"|account[\s_-]*pin|client[\s_-]*secrets?)\s*$", re.I)
+# A key ending in the credential can hold one, as in loginPassword,
+# security_answer or password1. showPasswordHelp only mentions one.
+_CREDENTIAL_LAST = re.compile(r"(?:^|[^a-z])(?:" + _SECRET_WORDS +
+                              r"|account[\s_-]*pin|client[\s_-]*secrets?)"
+                              r"(?P<number>[\s_-]*[0-9]+)?\s*$", re.I)
 
 
 def _sign_in_level(keys) -> int:
@@ -178,8 +179,10 @@ def _sign_in_level(keys) -> int:
     for key in keys:
         words = _CAMEL_WORD.sub(" ", key)
         if _SIGN_IN_KEY.search(words):
-            if _CREDENTIAL_LAST.search(words):
+            credential = _CREDENTIAL_LAST.search(words)
+            if credential and credential["number"] is None:
                 return 2
+            ambiguous = ambiguous or bool(credential)
             level = 1
         identifies_signer = identifies_signer or bool(_CREDENTIAL_KEY.fullmatch(words))
         ambiguous = ambiguous or bool(_AMBIGUOUS_KEY.search(words))

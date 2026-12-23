@@ -378,6 +378,7 @@ def test_a_password_help_preference_with_a_user_id_leaves_later_steps_readable()
 
 @pytest.mark.parametrize("body", [
     {"password": "sample"}, {"accountPIN": "sample"}, {"pass_code": "sample"},
+    {"userId": "u", "password1": "sample"},
     {"username": "u", "otp": "sample"}, {"clientSecret": "sample"}, {"memorableword": "sample"},
     {"securityAnswer": "sample"}, {"operationName": "LoginMutation", "query": "mutation LoginMutation"},
     {"operationName": "Authenticate", "variables": {}},
@@ -398,9 +399,13 @@ def test_a_sign_in_body_at_an_ordinary_address_is_not_described(body):
     assert not {"post_keys", "post_items", "operation", "batch", "query"} & set(entry)
     assert r.dropped["sign_in_request"] == 1 and reads == []
 
-    page.emit("response", FakeResponse("https://bank.example/api/docs", body={"count": 1}))
-    assert r.requests[-1]["shape"] == recorder.NOT_READ
-    assert r.dropped["sign_in_request"] == 2
+    follow_up = FakeResponse("https://bank.example/api/continue?reference=January")
+    follow_up.json = lambda: reads.append(True)
+    page.emit("response", follow_up)
+    entry = r.requests[-1]
+    assert "query" not in entry
+    assert entry["shape"] == recorder.NOT_READ
+    assert r.dropped["sign_in_request"] == 2 and reads == []
 
 
 @pytest.mark.parametrize("action", ["click", "select", "check"])
