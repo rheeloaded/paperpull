@@ -463,6 +463,11 @@ class Fixed(str):
     __slots__ = ()
 
 
+def _fixed_fields(**fields) -> dict:
+    """Mark field names written by the program. The values still get shaped."""
+    return {Fixed(key): value for key, value in fields.items()}
+
+
 # ---------------------------------------------------------------------------
 # One string
 # ---------------------------------------------------------------------------
@@ -579,9 +584,14 @@ def _vocabulary(words: frozenset, private: tuple, base: frozenset = KNOWN,
     return (base | words) - frozenset(private) - (frozenset(alias) - words)
 
 
-def _private() -> tuple:
+def _private(include_owner=True) -> tuple:
     from .redact import private_words
-    return tuple(sorted({w.lower() for w in private_words()}))
+    return tuple(sorted({w.lower() for w in private_words(include_owner=include_owner)}))
+
+
+def _owner() -> tuple:
+    from .redact import owner_words
+    return tuple(sorted({w.casefold() for w in owner_words()}))
 
 
 def _alias() -> tuple:
@@ -624,11 +634,13 @@ def _camel(run: str) -> list:
     return pieces
 
 
-def _known(piece: str, vocab: frozenset) -> bool:
+def _known(piece: str, vocab: frozenset, private: tuple) -> bool:
     """A word of the list, in any case. Words written together are looked
     for only in lowercase, the way an address or a key joins them, since a
     capitalized word is how a page writes a name."""
     low = piece.lower()
+    if low in private:
+        return False
     if low in vocab:
         return True
     if not piece.islower():
@@ -841,7 +853,7 @@ def _plain_chain(parts: list, vocab: frozenset) -> bool:
                for p in parts)
 
 
-def _token(tok: str, vocab: frozenset) -> str:
+def _token(tok: str, vocab: frozenset, private: tuple = ()) -> str:
     """One run of letters and digits. Kept whole when it is a word of the
     list, or its letters are all words of the list (statementDate,
     page2, acct123Summary), with every digit a 9 either way. Otherwise each
@@ -861,10 +873,12 @@ def _token(tok: str, vocab: frozenset) -> str:
     for run in re.findall(r"[^\W\d_]+|\d+", tok):
         if run[0].isdigit():
             pieces.append((run, None))
-        elif _known(run, vocab):
+        elif run.lower() in private:
+            pieces.append((run, False))
+        elif _known(run, vocab, private):
             pieces.append((run, True))
         else:
-            pieces.extend((p, _known(p, vocab)) for p in _camel(run))
+            pieces.extend((p, _known(p, vocab, private)) for p in _camel(run))
     # Hex letters right against a digit are part of an id glued to a word,
     # be12Payment or statementBE99, so they are never read as a word.
     for i, (piece, known) in enumerate(pieces):
@@ -877,6 +891,8 @@ def _token(tok: str, vocab: frozenset) -> str:
         # Letters and digits mixed. Words and a short number, page2 or
         # acct123Summary, a number and its unit, 30000ms, or an identifier,
         # shaped whole.
+        if private and not whole and any(p.lower() in private for p, known in pieces if not known):
+            return _whole(tok)
         unit = len(pieces) == 2 and pieces[0][1] is None and (
             pieces[1][1] or pieces[1][0] in _UNITS)
         if _key_of_ours(pieces) or (unit and len(pieces[0][0]) < _LONG_DIGITS):
@@ -900,20 +916,19 @@ def _token(tok: str, vocab: frozenset) -> str:
 
 def _greeted(text: str) -> list:
     """Where a greeting's name stands, "Welcome back, Bill", which leaves as
-    its shape whatever the list says about its words. The owner's own name
-    is taken off the list instead (_vocabulary), which covers it wherever
-    it stands, alone, joined to another word or inside an address."""
+    its shape whatever the list says about its words. Registered owner
+    words are checked whether or not the page greets the owner."""
     from .redact import _GREETING_RE
     return [(m.end(1), m.end()) for m in _GREETING_RE.finditer(text)]
 
 
 def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
-           base: frozenset = KNOWN, alias: tuple = ()) -> str:
-    # One letter and nothing else is kept. It says nothing about anyone,
-    # and it is what an element's tag (p, b, i) and a step's own key are.
-    # Inside a longer string a letter alone is an initial, and is shaped.
-    if len(text.strip()) == 1 and text.strip().isalpha():
-        return text.strip() if collapse else text
+           base: frozenset = KNOWN, alias: tuple = (), owner: tuple = ()) -> str:
+    # Keep a lone letter used as an element tag or step key unless it is
+    # a private word. A letter inside a longer string can be an initial.
+    stripped = text.strip()
+    if len(stripped) == 1 and stripped.isalpha() and stripped.casefold() not in owner:
+        return stripped if collapse else text
     text = _emails(text)
     text = _MONEY_RE.sub(AMOUNT, text)
     vocab = _vocabulary(words, private, base, alias)
@@ -925,6 +940,16 @@ def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
     for a, b in (_greeted(text) + _hex_chains(text) + _id_chains(text, vocab)
                  + _base64_spans(text, vocab)):
         whole[a:b] = b"\x01" * (b - a)
+    # A combining mark can split a name across the shaper's tokens.
+    # Compare whole words in NFC and keep the lengths of the original spans.
+    if owner and not text.isascii():
+        from .redact import _fold_name, _name_parts
+        start = 0
+        for word, part in _name_parts(text):
+            end = start + len(part)
+            if word and _fold_name(part) in owner:
+                whole[start:end] = b"\x01" * len(part)
+            start = end
     out = []
     before = ""        # the token before this one, as the page wrote it
     word_kept = False  # whether the last run of letters and digits was kept
@@ -933,8 +958,8 @@ def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
         if tok[0].isspace():
             out.append(" " if collapse else " " * len(tok))
         elif tok[0].isalnum():
-            if any(whole[m.start():m.end()]):
-                out.append("".join("9" if c.isdigit() else "a" for c in tok))
+            if tok.casefold() in owner or any(whole[m.start():m.end()]):
+                out.append(_whole(tok))
                 word_kept = False
                 before = tok
                 continue
@@ -948,7 +973,7 @@ def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
                 # the name, so Smith_J stays aaaaa_a.
                 shaped = tok
             else:
-                shaped = _token(tok, vocab)
+                shaped = _token(tok, vocab, owner)
             out.append(shaped)
             word_kept = shaped == tok and not set(tok) <= {"9"}
         else:
@@ -960,8 +985,8 @@ def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
 
 @functools.lru_cache(maxsize=65536)
 def _shape_cached(text: str, words: frozenset, collapse: bool, private: tuple,
-                  base: frozenset = KNOWN, alias: tuple = ()) -> str:
-    return _shape(text, words, collapse, private, base, alias)
+                  base: frozenset = KNOWN, alias: tuple = (), owner: tuple = ()) -> str:
+    return _shape(text, words, collapse, private, base, alias, owner)
 
 
 def shape(text, words: Iterable = (), *, collapse: bool = True) -> str:
@@ -970,7 +995,7 @@ def shape(text, words: Iterable = (), *, collapse: bool = True) -> str:
     text = "" if text is None else str(text)
     if not text:
         return ""
-    return _shape_cached(text, frozenset(words), collapse, _private(), KNOWN, _alias())
+    return _shape_cached(text, frozenset(words), collapse, _private(), KNOWN, _alias(), _owner())
 
 
 def shape_label(text, words: Iterable = (), *, collapse: bool = True) -> str:
@@ -982,7 +1007,7 @@ def shape_label(text, words: Iterable = (), *, collapse: bool = True) -> str:
     text = "" if text is None else str(text)
     if not text:
         return ""
-    return _shape_cached(text, frozenset(words), collapse, _private(), KINDS, _alias())
+    return _shape_cached(text, frozenset(words), collapse, _private(), KINDS, _alias(), _owner())
 
 
 def shape_name(name, words: Iterable = ()) -> str:
@@ -1072,10 +1097,14 @@ _MAX_READ = 4 * _MAX_TEXT
 # How shape_tree reads a string. FULL keeps every word on KNOWN, for a file
 # built from fixed fields alone. LABEL keeps only KINDS, for a string a page
 # wrote. MACHINERY keeps KNOWN again, beneath a key of MACHINERY.
-FULL, LABEL, _MACHINE = "full", "label", "machinery"
+# Headings and titles keep only their shape because even the words in
+# KINDS can spell a person's name.
+FULL, LABEL, _MACHINE, _HEADING = "full", "label", "machinery", "heading"
+_HEADINGS = frozenset(("heading", "headings", "page_title", "title"))
 
 
-def shape_tree(value, words: Iterable = (), depth: int = 0, *, full_list: bool = False):
+def shape_tree(value, words: Iterable = (), depth: int = 0, *, full_list: bool = False,
+               mask_owner_keys: bool = True):
     """Everything an app put in a file, rebuilt from what may leave.
 
     A string is shaped, a key too. A Fixed string stays as it is. A whole
@@ -1086,24 +1115,26 @@ def shape_tree(value, words: Iterable = (), depth: int = 0, *, full_list: bool =
     went in unless it is on the list.
 
     A string keeps only the words of KINDS, as shape_label does, since a
-    title, a row, a control or an option can name a card or an account in
-    words that are all on the list. Beneath a key of MACHINERY, an address
-    or the fields of an answer, every word on the list stays. full_list is
-    for a file whose every field is built from fixed lists already, a
-    failure file or a recording, where the list is the rule throughout."""
-    return _tree(value, frozenset(words), depth, FULL if full_list else LABEL)
+    row, a control or an option can name a card or an account in words that
+    are all on the list. Headings and titles keep only their shape. Beneath
+    a key of MACHINERY, an address or the fields of an answer, every word
+    on the list stays. A failure file or recording uses full_list for its
+    states and field names. A caller that cannot tell app field names from
+    page keys can keep the usual shaping of keys without the owner mask."""
+    return _tree(value, frozenset(words), depth, FULL if full_list else LABEL, mask_owner_keys)
 
 
-def _key(k, words: frozenset, mode: str) -> str:
+def _key(k, words: frozenset, mode: str, mask_owner: bool) -> str:
     if isinstance(k, Fixed):
         return k
     k = str(k)
-    if mode == FULL or (_OUR_KEY.fullmatch(k) if mode == LABEL else _FIELD_KEY.fullmatch(k)):
-        return shape(k, words)[:80]
-    return shape_label(k, words)[:80]
+    whole_list = mode == FULL or (_OUR_KEY.fullmatch(k) if mode == LABEL else _FIELD_KEY.fullmatch(k))
+    base = KNOWN if whole_list else KINDS
+    owner = _owner() if mask_owner else ()
+    return _shape_cached(k, words, True, _private(mask_owner), base, _alias(), owner)[:80]
 
 
-def _tree(value, words: frozenset, depth: int, mode: str):
+def _tree(value, words: frozenset, depth: int, mode: str, mask_owner_keys: bool):
     if depth > _MAX_DEPTH:
         return "..."
     if value is None or isinstance(value, bool):
@@ -1123,22 +1154,24 @@ def _tree(value, words: frozenset, depth: int, mode: str):
     if isinstance(value, dict):
         out = {}
         for k, v in list(value.items())[:_MAX_ITEMS]:
-            key = _key(k, words, mode)
+            key = _key(k, words, mode, mask_owner_keys)
             while key in out:
                 key += "+"
             inner = mode
             if mode == LABEL and isinstance(k, str) and k in MACHINERY:
                 inner = _MACHINE
+            elif mode == LABEL and isinstance(k, str) and k in _HEADINGS:
+                inner = _HEADING
             elif mode == _MACHINE and isinstance(k, str) and k in VALUES:
                 inner = LABEL
-            out[key] = _tree(v, words, depth + 1, inner)
+            out[key] = _tree(v, words, depth + 1, inner, mask_owner_keys)
         return out
     if isinstance(value, (list, tuple, set, frozenset)):
         items = sorted(value, key=str) if isinstance(value, (set, frozenset)) else value
-        return [_tree(v, words, depth + 1, mode) for v in list(items)[:_MAX_ITEMS]]
+        return [_tree(v, words, depth + 1, mode, mask_owner_keys) for v in list(items)[:_MAX_ITEMS]]
     import dataclasses
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return _tree(dataclasses.asdict(value), words, depth + 1, mode)
+        return _tree(dataclasses.asdict(value), words, depth + 1, mode, mask_owner_keys)
     return _text(str(value), words, mode)
 
 
@@ -1148,6 +1181,12 @@ def _text(text: str, words: frozenset, mode: str) -> str:
     id, the be of be12x, is never shaped as a word of its own. A token that
     runs on past another _MAX_READ is written letter for letter instead
     (_whole), so the cost stays bounded and no word of it is kept."""
+    if mode == _HEADING:
+        text = _MONEY_RE.sub(AMOUNT, _emails(str(text)[:_MAX_READ]))
+        parts = re.split(f"({EMAIL}|{AMOUNT})", " ".join(text.split()))
+        shaped = "".join(p if p in (EMAIL, AMOUNT) else _whole(p) for p in parts)
+        return "".join(c if c.isalnum() or c in _MARKS or c == " " else "?"
+                       for c in shaped[:_MAX_TEXT])
     shape_it = shape_label if mode == LABEL else shape
     if len(text) > _MAX_READ:
         rest = re.match(r"\S*", text[_MAX_READ:_MAX_READ * 2 + 1]).group()
@@ -1162,11 +1201,13 @@ def _text(text: str, words: frozenset, mode: str) -> str:
     return (shape_label(text, words) if mode == LABEL else shape(text, words))[:_MAX_TEXT]
 
 
-def write_shaped(path, value, words: Iterable = (), *, full_list: bool = False) -> None:
+def write_shaped(path, value, words: Iterable = (), *, full_list: bool = False,
+                 mask_owner_keys: bool = True) -> None:
     """The one way a file a tester may post is written. Whatever the app
     gathered goes through shape_tree on the way to the disk."""
     from .storage import atomic_write_text
-    atomic_write_text(path, json.dumps(shape_tree(value, words, full_list=full_list), indent=2))
+    shaped = shape_tree(value, words, full_list=full_list, mask_owner_keys=mask_owner_keys)
+    atomic_write_text(path, json.dumps(shaped, indent=2))
     _note_what_was_read(path, value)
 
 

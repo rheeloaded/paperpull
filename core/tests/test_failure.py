@@ -16,10 +16,14 @@ and asserts that none of them comes out.
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from paperpull_core import failure
+from paperpull_core import api_census, failure, identity, storage
+from paperpull_core.words import Fixed
 
 
 class FakePage:
@@ -299,6 +303,167 @@ def test_a_password_field_says_the_session_probably_ended():
     assert "session" in said
 
 
+@pytest.mark.parametrize("name", ["Page", "Title", "Url", "Bill", "Status", "Number"])
+def test_an_owner_word_is_shaped_in_report_text_and_kept_in_field_names(tmp_path, name):
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"owner": name + " Turner"}), encoding="utf-8")
+    storage.load_config(config)
+    page = FakePage(state={"counts": {"passwords": 1}})
+    requests = api_census.Requests(page)
+    requests._on_response(SimpleNamespace(
+        url="https://example.com/", status=200, headers={"content-type": "application/json"},
+        request=SimpleNamespace(method="get"), json=lambda: {name.lower(): 1}))
+    out = failure.write_failure(
+        tmp_path, "run", "open the list", page=page, requests=requests,
+        extra={name.lower(): name, name.lower() + " turner": 1}, say=lambda *_: None)
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert any("password field" in line and "session probably ended" in line
+               for line in failure.summarize(report))
+    shaped = "a" * len(name)
+    assert report["extra"] == {name.lower(): shaped, name.lower() + "_aaaaaa": 1}
+    assert report["requests"]["seen"][0]["status"] == 200
+    assert report["requests"]["seen"][0]["shape"] == {shaped: "number"}
+
+
+def test_failure_extra_keeps_its_field_names_and_masks_the_owner_in_values(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text('{"owner": "Address Smith"}', encoding="utf-8")
+    storage.load_config(config)
+    out = failure.write_failure(
+        tmp_path, "run", "open the list", say=lambda *_: None,
+        extra={"has address": True, Fixed("address written otherwise"): True,
+               "shape": [{Fixed("id length"): 8, "label": "Address Smith"}]})
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert report["extra"] == {
+        "has_address": True, "address_written_otherwise": True,
+        "shape": [{"id_length": 8, "label": "aaaaaaa aaaaa"}],
+    }
+
+
+def test_a_json_response_keeps_its_kind_when_the_owner_is_named_json(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text('{"owner": "Json Smith"}', encoding="utf-8")
+    storage.load_config(config)
+    requests = api_census.Requests(FakePage())
+    requests._on_response(SimpleNamespace(
+        url="https://example.com/", status=200, headers={"content-type": "application/json"},
+        request=SimpleNamespace(method="get"), json=lambda: {"json": 1}))
+    out = failure.write_failure(tmp_path, "run", "open the list", requests=requests,
+                                say=lambda *_: None)
+    entry = json.loads(Path(out).read_text(encoding="utf-8"))["requests"]["seen"][0]
+    assert entry["kind"] == "json"
+    assert entry["shape"] == {"aaaa": "number"}
+
+
+def test_an_identity_verdict_stays_readable_when_the_owner_is_named_refused(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text('{"owner": "Refused Smith"}', encoding="utf-8")
+    storage.load_config(config)
+    out = failure.write_failure(tmp_path, "run", "verify the file",
+                                identity=identity.Verdict(identity.REFUSED),
+                                say=lambda *_: None)
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert report["identity"]["outcome"] == "refused"
+
+
+def test_an_identity_date_refusal_keeps_the_checked_field_name(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text('{"owner": "Morgan Date"}', encoding="utf-8")
+    storage.load_config(config)
+    verdict = identity.verify(None, identity.Identity(date="2031-02-04"),
+                              text="Monthly statement for the account. " * 10)
+    assert verdict.outcome == identity.REFUSED
+
+    out = failure.write_failure(tmp_path, "run", "verify the file",
+                                identity=verdict, say=lambda *_: None)
+
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert report["identity"]["checked"] == ["date"]
+    assert any("none of the date" in line for line in failure.summarize(report))
+
+
+def test_a_refusal_in_failure_extra_keeps_its_outcome(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text('{"owner": "Refused Smith"}', encoding="utf-8")
+    storage.load_config(config)
+    check = identity.Verdict(identity.REFUSED).report()
+
+    out = failure.write_failure(tmp_path, "run", "check the saved statement",
+                                extra={"check": check}, say=lambda *_: None)
+
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert report["extra"]["check"]["outcome"] == "refused"
+
+
+def test_a_postmortem_keeps_its_visibility_in_failure_extra(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text('{"owner": "Hidden Smith"}', encoding="utf-8")
+    storage.load_config(config)
+    page = FakePage(kept=node(on_screen=False, visibility="hidden"))
+
+    out = failure.write_failure(
+        tmp_path, "run", "read the document",
+        extra={"postmortem": failure.postmortem(page, ".document")}, say=lambda *_: None)
+
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert report["extra"]["postmortem"]["kept"]["visibility"] == "hidden"
+
+
+def test_a_modal_class_keeps_the_hidden_dialog_diagnosis(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text('{"owner": "Modal Smith"}', encoding="utf-8")
+    storage.load_config(config)
+    page = FakePage(nodes={".modal": [node(on_screen=False, **{"class": "modal Smith"})]})
+
+    out = failure.write_failure(tmp_path, "run", "open the document", page=page,
+                                selectors={"document": ".modal"}, say=lambda *_: None)
+
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert report["selectors"][0]["nodes"][0]["signal_classes"] == ["modal"]
+    assert any("hidden copy of a dialog" in line for line in failure.summarize(report))
+
+
+def test_a_selector_count_stays_readable_when_the_owner_is_named_counted(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text('{"owner": "Counted Smith"}', encoding="utf-8")
+    storage.load_config(config)
+    selector = "button:has-text('View')"
+    out = failure.write_failure(
+        tmp_path, "run", "open the list", page=FakePage(nodes={selector: [node()]}),
+        selectors={"receipt_button": selector}, say=lambda *_: None)
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert report["selectors"][0]["evaluation"] == "counted_by_playwright"
+
+
+@pytest.mark.parametrize("owner, value, shaped", [
+    ("Mayfield Turner", "mayfield", "aaaaaaaa"),
+    ("Mayfield Turner", "MayField2", "aaaaaaaa9"),
+    ("D’Re Turner", "D’Re", "a’aa"),
+])
+def test_a_report_value_masks_an_owner_word_that_the_shaper_could_keep(
+        tmp_path, owner, value, shaped):
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"owner": owner}), encoding="utf-8")
+    storage.load_config(config)
+    out = failure.write_failure(tmp_path, "run", "open the list", page=FakePage(),
+                                selectors={value: ".row"}, say=lambda *_: None)
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert report["selectors"][0]["name"] == shaped
+
+
+def test_a_locked_page_is_called_out_when_the_owner_is_named_hidden(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"owner": "Hidden Turner"}), encoding="utf-8")
+    storage.load_config(config)
+    page = FakePage(state={"body_overflow": "hidden"})
+    out = failure.write_failure(tmp_path, "run", "open the list", page=page,
+                                extra={"status": "hidden"}, say=lambda *_: None)
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert any("Scrolling is locked" in line for line in failure.summarize(report))
+    assert report["page"]["body_overflow"] == "hidden"
+    assert report["extra"]["status"] == "aaaaaa"
+
+
 # -- what may leave at all -----------------------------------------------------
 
 def test_a_tag_nobody_has_heard_of_becomes_other():
@@ -366,6 +531,26 @@ def test_the_file_is_written_where_everything_else_is(tmp_path):
     assert got["step"] == "save the receipt"
     assert got["selectors"][0]["visible"] == 0
     assert "no text from the page" in got["note"]
+
+
+@pytest.mark.parametrize("kind", ["failure", "survey"])
+def test_a_report_announcement_masks_the_owner_in_its_path(tmp_path, kind):
+    config = tmp_path / "config.json"
+    config.write_text('{"owner": "June Price"}', encoding="utf-8")
+    storage.load_config(config)
+    folder = tmp_path / "June Price" / "Diagnostics"
+    lines = []
+
+    if kind == "failure":
+        out = failure.write_failure(folder, "run", "open the list", say=lines.append)
+    else:
+        out = failure.write_survey(folder, say=lines.append)
+
+    path = Path(out)
+    assert path.parent == folder and path.is_file()
+    shown = tmp_path / "[name] [name]" / "Diagnostics" / path.name
+    assert f"    {shown}" in lines
+    assert all("June" not in line and "Price" not in line for line in lines)
 
 
 def test_the_filename_says_which_command_and_when(tmp_path):
@@ -603,3 +788,63 @@ def test_a_checkout_with_no_panel_still_knows(monkeypatch):
     monkeypatch.delenv("PAPERPULL_VERSION", raising=False)
     got = failure.app_version()
     assert failure._VERSION_RE.match(got), got
+
+
+def _journal_summary(owner):
+    from paperpull_core import journal, redact
+    from paperpull_core.words import _fixed_fields, shape_tree, words_for
+
+    class Page:
+        url = "https://example.com/x"
+
+        def __init__(self):
+            self.n = 0
+
+        def evaluate(self, js, arg=None):
+            self.n += 1
+            return {"row": [3, 3] if self.n == 1 else [3, 0],
+                    "__page": ["hidden", "hidden", 100, "complete"]}
+
+    class NotReady:
+        ready, winner, elapsed_ms, attempts = False, "", 10, []
+
+    page = Page()
+    j = journal.Journal(page, {"row": ".row"})
+    j.op("load", "open the receipt", 1)
+    j.chose("receipt button", "rows", 3, 5, "visible")
+    j.checkpoint("first", page)
+    page.url = "https://example.com/x#y"
+    j.checkpoint("second", page)
+    j.waited("list", NotReady())
+    redact.set_private_words([owner] if owner else [])
+    shaped = shape_tree(_fixed_fields(journal=j.report()), words_for("pge"), full_list=True)
+    return journal.summarize(shaped["journal"])
+
+
+@pytest.mark.parametrize("owner", ["Hidden", "Hash", "Chose", "Waited"])
+def test_an_owner_named_like_a_journal_word_keeps_every_journal_line(owner):
+    """The journal's kinds and states are the code's own words, read back
+    by name, so an account holder of that name loses no line."""
+    assert _journal_summary(owner) == _journal_summary(None)
+
+
+@pytest.mark.parametrize("owner", ["Parser", "Postmortem"])
+def test_an_owner_named_like_an_extra_key_keeps_its_summary_line(owner, tmp_path):
+    from paperpull_core import redact
+    page = FakePage(nodes={".row": [node()]},
+                    kept={"tag": "div", "class": "", "text_len": 0, "box": [0, 0],
+                          "display": "block", "visibility": "visible",
+                          "position": "static", "scroll_height": 0})
+    extra = {"postmortem": failure.postmortem(page, ".row", 5, 100),
+             "parser": failure.parser_counts(12, 0, {"no currency sign": 12})}
+
+    def summary(name, folder):
+        redact.set_private_words([name] if name else [])
+        out = failure.write_failure(folder, "run", "open the list", page=page,
+                                    selectors={"row": ".row"}, extra=extra,
+                                    say=lambda *_: None)
+        return failure.summarize(json.loads(Path(out).read_text()))
+
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    assert summary(owner + " Smith", tmp_path / "a") == summary(None, tmp_path / "b")
