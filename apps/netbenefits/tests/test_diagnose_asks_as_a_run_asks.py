@@ -15,6 +15,7 @@ Only the site's own calls are stood in. Every name, plan and date is made up.
 import json
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -75,6 +76,47 @@ def test_a_monthly_run_gets_a_monthly_report(tmp_path, monkeypatch):
     assert asked == monthly[:3], "the newest months, then the error page that ends the walk"
     assert info["collected"] == 2
     assert [s["title"] for s in info["samples"]] == ["aaaaaaa aaaaaaaaa"] * 2
+
+
+def test_the_survey_follows_tax_forms_when_tax_is_in_the_owners_name(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text('{"owner": "Anna Tax"}', encoding="utf-8")
+    docs.load_config(config)
+    start = site.WPS + "/home"
+    tax_forms = site.WPS + "/taxforms"
+    page = Mock(url=start)
+    page.title.return_value = ""
+    page.locator.return_value.all_inner_texts.return_value = []
+    link = Mock()
+    link.inner_text.return_value = "Tax Forms"
+    link.get_attribute.return_value = "/taxforms"
+    link.count.return_value = 1
+    link.first = link
+    link.click.side_effect = lambda **_: setattr(page, "url", tax_forms)
+    page.go_back.side_effect = lambda **_: setattr(page, "url", start)
+    links = Mock()
+    links.count.return_value = 1
+    links.nth.return_value = link
+    empty = Mock()
+    empty.count.return_value = 0
+
+    def get_by_role(role, name=None):
+        if role == "link" and page.url == start:
+            if name is None:
+                return links
+            if name.fullmatch("Tax Forms"):
+                return link
+        return empty
+
+    page.get_by_role.side_effect = get_by_role
+
+    report = site.survey(page, dwell_ms=0)
+
+    assert [p["url"] for p in report["pages"]] == [start, tax_forms]
+    link.click.assert_called_once()
+    assert page.url == start
+    assert report["pages"][0]["controls"][0]["text"] == "[name] Forms"
+    assert report["pages"][1]["followed_from"] == "[name] Forms"
 
 
 @pytest.mark.parametrize("written, kind", [("MONTHLY", "monthly"), ("weekly", "quarterly")])

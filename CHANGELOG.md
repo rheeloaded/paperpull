@@ -60,6 +60,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   announcements, pilot summaries and refusal logs, including accented names
   written with combining marks. Record and Diagnose keep their report fields,
   and a document refusal still says what was checked.
+- Chase Diagnose keeps the documents page field, NetBenefits Diagnose follows
+  Tax Forms even when Tax is in the owner's name, and Capital One keeps the
+  wording of search errors while masking the owner's name.
 
 ## [0.81.0] - 2026-12-20
 
