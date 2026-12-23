@@ -49,7 +49,7 @@ REPO = Path(__file__).resolve().parents[2]
 
 APP_REQUIREMENTS = (
     "playwright>=1.51,<1.65",
-    "pypdf>=6.21.4",
+    "pypdf>=7.4.2",
     "pytest>=8.0",
 )
 

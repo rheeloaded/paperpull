@@ -9,6 +9,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Security
+- **The packages and the server image take pypdf 7.4.2.**
+  pypdf 6.21.4 has CVE-2026-150312, where a crafted PDF's CMap entries can 
+  use excessive memory while loading; it was fixed in 7.2.0.
+  PaperPull already isolates each PDF with a two-minute and 1 GB limit.
+  All install paths now require at least 7.4.2, and the refreshed locks
+  also update transitive dependencies.
+
 ### Added
 
 - **Rocket Mortgage, a first shell for a tester (#387, thanks @ValoraProperties).**
