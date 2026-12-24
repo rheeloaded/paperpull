@@ -1324,3 +1324,45 @@ def test_move_does_not_double_nest_nested_account_flat_folders(tmp_path, monkeyp
     assert "Moved" not in said, said
     assert office.where() == expected
     office.follows()
+
+
+@pytest.mark.parametrize("folder,operation", [
+    ("Statements", "rename"),
+    ("Statements", "move"),
+    ("Card A", "account pattern"),
+])
+def test_a_nested_flat_account_folder_is_the_base_for_rename_and_move(
+        tmp_path, monkeypatch, folder, operation):
+    office = Office(tmp_path)
+    account = "Card A"
+    parent = tmp_path / "CreditCards"
+    office.paths = Paths(office.out, documents_dir=str(parent), kind_folders=False)
+    office.paths.remember_documents()
+
+    yearly = "{year}/{date:yyyy-mm-dd} {summary}"
+    storage.set_filename_patterns({"filename_pattern": yearly})
+    office.paths = Paths(office.out, documents_dir=str(office.docs), kind_folders=False,
+                         account_documents_dirs={account: str(parent / folder)})
+    office.saved(account)
+    moving(monkeypatch)
+    code, said = office.rename()
+    assert code == 0 and "Moved 1 file(s)" in said, said
+    base = f"CreditCards/{folder}/"
+    yearly_path = "2026/2026-09-12 Monthly Statement.pdf"
+    assert office.where() == {body_of(account): base + yearly_path}
+
+    if operation == "move":
+        storage.set_filename_patterns({})
+        expected = yearly_path
+    else:
+        monkeypatch.delenv(renaming.MOVE_DOCUMENTS_ENV)
+        pattern = yearly + " Updated"
+        expected = "2026/2026-09-12 Monthly Statement Updated.pdf"
+        if operation == "account pattern":
+            pattern = "{account}/" + pattern
+            expected = "Card A/" + expected
+        storage.set_filename_patterns({"filename_pattern": pattern})
+    code, said = office.rename()
+    assert code == 0, said
+    assert office.where() == {body_of(account): base + expected}
+    office.follows()
