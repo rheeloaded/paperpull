@@ -9,17 +9,44 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+## [0.82.0] - 2026-12-23
+
+PaperPull has a package for Ubuntu 24.04 LTS, `paperpull_0.82.0_amd64.deb`
+on the release page, which signs in with Google Chrome. pypdf moves to 7.4.2
+for a security fix. The account holder's name stays out of diagnostic files and
+recordings from the moment the config loads, and Record steps keeps
+passwords, codes and keypad keys out of a recording. When a provider's list
+stops partway, the run says so and still downloads what it found. AOK,
+comdirect, PayPal, American Express and CHECK24 read their lists more
+completely, ING can file your own account under a folder you name, a
+document kind can have its own file name pattern, and a new guide shows how
+to add a provider with an AI assistant. A Windows copy installed with the
+installer before 0.78.0 takes this version once manually, with
+`PaperPull-0.82.0-setup.exe` from the release page, and one on 0.78.0 or
+later updates from the panel.
+
 ### Security
-- **The packages and the server image take pypdf 7.4.2.**
-  pypdf 6.21.4 has CVE-2026-150312, where a crafted PDF's CMap entries can 
-  use excessive memory while loading; it was fixed in 7.2.0.
-  PaperPull already isolates each PDF with a two-minute and 1 GB limit.
-  All install paths now require at least 7.4.2, and the refreshed locks
-  also update transitive dependencies.
+- **The packages and the server image take pypdf 7.4.2 (#409, thanks
+  @jsoberg).** pypdf 6.21.4 has CVE-2026-150312, where a crafted PDF's CMap
+  entries can use excessive memory while loading. It was fixed in 7.2.0.
+  PaperPull reads each PDF in a separate process with a two-minute and 1 GB
+  limit whenever that process can start. The installers, the server image and
+  every requirements file now ask for at least 7.4.2, and the refreshed locks
+  also update the packages pypdf and the panel depend on. In a source
+  checkout, an app with its own environment keeps the older pypdf until that
+  app's setup runs again.
 
 ### Added
 
 - PaperPull has a desktop package for Ubuntu 24.04 LTS amd64, with Google Chrome stable for provider sign-in.
+- **ING can file your own account's documents under a folder name you choose
+  (#397, thanks @tobintax).** Set `home_account_folder` in ING's config. By
+  default they are filed and named as before.
+- **A document kind can have its own file name pattern (#376, thanks
+  @appchamp).** `kind_filename_patterns` in an app's config gives a kind,
+  such as Tax Document, its own pattern, checked as strictly as the other
+  name patterns. A pattern that names fixed folders needs `kind_folders`
+  off.
 - **Rocket Mortgage, a first shell for a tester (#387, thanks @ValoraProperties).**
   Add it from the panel, sign in with Open sign-in window, then press Record
   steps (More, then Get help) and make one trip to a document. The shell
