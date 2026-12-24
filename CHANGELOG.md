@@ -9,6 +9,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- **Huntington Bank and 1&1, first shells for testers (#421, thanks
+  @sullivan190-dev, and #306, thanks @OberstK).** Add either from the panel,
+  sign in with Open sign-in window, then press Record steps (More, then Get
+  help) and make one trip to a document. The shells open the providers'
+  sites, press nothing and list or download nothing yet.
+
 ## [0.82.0] - 2026-12-23
 
 PaperPull has a package for Ubuntu 24.04 LTS, `paperpull_0.82.0_amd64.deb`

@@ -262,10 +262,10 @@ The `.gitignore` already blocks all of the following. Do not override it.
     list's Next, the items toggle) and check every receipt control against
     the blocklist inline, since a document allowlist would refuse the paging
     they need.
-  - **Apps that click nothing at all during a run** (1822direkt, Affirm, Amazon, Amazon Visa,
+  - **Apps that click nothing at all during a run** (1&1, 1822direkt, Affirm, Amazon, Amazon Visa,
     American Express Banking, Anthem, AOK, Apple, BBVA, Cetera, CHECK24, CIBC, Citi, Cloudflare, Consorsbank,
     DKB, E-ZPass Virginia, FedEx, Fidelity, Fidelity Direct, Gap, GitHub,
-    Home Depot, ING, Invest529, IRS, Kroger, Lowe's, Marin Water, MBNA, MILITARY STAR, myPay,
+    Home Depot, Huntington Bank, ING, Invest529, IRS, Kroger, Lowe's, Marin Water, MBNA, MILITARY STAR, myPay,
     NetBenefits, NW Natural, Office Depot, Optum Bank, Paylocity, Poppins Payroll, Portland General Electric,
     Progressive, Raisin, Renault Bank direkt, Rocket Mortgage,
     Sam's Club, Scalable Capital, SDG&E, Sonic, Stripe, Strike, Trade Republic, TSP, Tualatin Water, Uber, Ubiquiti Store, UKG, UPS,
