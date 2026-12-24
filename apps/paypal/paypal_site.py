@@ -942,12 +942,14 @@ _MON = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(
 # and day.month.year with a two or four digit year (a two digit one read as
 # 20YY), always day first, as a German account writes 31.10.26 and a US one
 # never does (#284). An ISO day may be followed by its time, so a range of
-# two timestamps is two days like any other. The dotted form needs no digit
+# two timestamps is two days like any other. A dash before the next ISO
+# day starts the range separator. The dotted form needs no digit
 # or point before it and none after it, so the date and time a created cell
 # runs together, 08.12.202622:41:32, are not cut at 08.12.20.
 _DAY_RE = re.compile(
     r"(?<!\d)(?P<iy>\d{4})-(?P<im>\d{2})-(?P<id>\d{2})"
-    r"(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?(?!\d)"
+    r"(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?"
+    r"(?:Z|(?!-\d{4}-\d{2}-\d{2})[+-]\d{2}:?\d{2})?)?(?!\d)"
     r"|(?<!\d)(?P<sy>\d{4})(?P<sm>\d{2})(?P<sd>\d{2})(?:\d{6})?(?!\d)"
     r"|(?<![\d/])(?P<um>\d{1,2})/(?P<ud>\d{1,2})/(?P<uy>\d{4})(?![\d/])"
     r"|(?<![\d/])(?P<tm>\d{1,2})/(?P<td>\d{1,2})/(?P<ty>\d{2})(?![\d/])"
@@ -1098,15 +1100,17 @@ class PayPalIdentity(Identity):
 
 
 _RANGE_GAP_RE = re.compile(r"\s*(?:[-/\u2013\u2014]|\bto\b|\bbis\b)\s*", re.I)
-_RANGE_TIME_RE = re.compile(r"\s*(?:until|bis)\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]\.?m\.?)?", re.I)
+_END_CLOCK = r"(?:[01]\d|2[0-3]):[0-5]\d"
+_RANGE_TIME_RE = re.compile(
+    r"\s*(?:bis\s+(?P<end_time>" + _END_CLOCK + r")(?![\d:])"
+    r"|(?:until|bis)\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]\.?m\.?)?)", re.I)
 
 
-def split_ranges(text: str) -> Tuple[List[Tuple[str, str]], str]:
+def split_ranges(text: str) -> Tuple[List[Tuple[str, str, str]], str]:
     """A row's words as the period ranges they hold, each as its first and
-    last day, and the words with every range taken out, a day, a dash, a day
-    and any Until or Bis time after them, whatever way the days are written
-    (#284). A made day is looked for only in what is left, and a period only
-    in a range, so one is never taken for the other where they share a day."""
+    last day and any Bis end time, and the words with every range taken out.
+    A made day is looked for only in what is left, and a period only in a
+    range, so one is never taken for the other where they share a day."""
     text = str(text or "")
     found = list(_DAY_RE.finditer(text))
     ranges, cut, i = [], [], 0
@@ -1119,7 +1123,8 @@ def split_ranges(text: str) -> Tuple[List[Tuple[str, str]], str]:
             if t:
                 end = t.end()
             if len(days) == 2:
-                ranges.append((days[0], days[1]))
+                end_time = (t["end_time"] or "") if t else ""
+                ranges.append((days[0], days[1], end_time))
             cut.append((a.start(), end))
             i += 2
         else:
@@ -1145,11 +1150,12 @@ def _made_in(iso: str, low: str) -> bool:
 
 @dataclass(frozen=True)
 class Period:
-    """The days one business statement covers, its first and its last, or
-    only the day PayPal made it when the list names no period for it."""
+    """The first and last days of a business statement and any Bis end time,
+    or only the day PayPal made it when the list names no period for it."""
     start: str = ""
     end: str = ""
     created: str = ""
+    end_time: str = ""
 
     @property
     def date(self) -> str:
@@ -1166,20 +1172,24 @@ class Period:
     def title(self) -> str:
         got = self.month()
         if got:
-            return f"Monthly Statement - {_MONTH_NAMES[got[1] - 1]} {got[0]}"
+            title = f"Monthly Statement - {_MONTH_NAMES[got[1] - 1]} {got[0]}"
+            return f"{title} {self.end_time}" if self.end_time else title
         if self.start:
-            return f"Statement - {self.start} to {self.end}"
+            return f"Statement - {self.covers()}"
         return f"Statement - created {self.created}"
 
     def covers(self) -> str:
-        """The days, as the CSV's Period column shows them."""
-        return f"{self.start} to {self.end}" if self.start else f"created {self.created}"
+        """The period as the CSV shows it."""
+        if not self.start:
+            return f"created {self.created}"
+        return f"{self.start} to {self.end}" + (f" {self.end_time}" if self.end_time else "")
 
     def href(self) -> str:
         """What a record keeps to find this statement again. The page and the
-        days, never the report's id, which can carry the account's."""
+        period, never the report's id, which can carry the account's."""
         if self.start:
-            return f"{REPORTS_PATH}#period={self.start}..{self.end}"
+            time = f"T{self.end_time}" if self.end_time else ""
+            return f"{REPORTS_PATH}#period={self.start}..{self.end}{time}"
         return f"{REPORTS_PATH}#created={self.created}"
 
     def identity(self) -> Optional[Identity]:
@@ -1196,13 +1206,13 @@ class Period:
         return PayPalIdentity(date=self.end, start=self.start, kind="statement")
 
     def named_in(self, text: str) -> int:
-        """How plainly a row's words name these days. 2 for the month or
-        for the first day and the last, 1 for the last day alone, 0 for
-        neither. Each is found only as a date of its own, so the 1st is not
-        found inside the 11th. A month is looked for only by its name,
-        August 2026 or Aug 2026, never as digits, since July written 07/2031
-        is found inside the September day 09/07/2031 and the ISO 2031-07
-        begins every ISO day of July."""
+        """How plainly a row names this period. 2 for the exact range or
+        the month, 1 for the last day alone or a range with an extra end
+        time, and 0 for no match. Each day is found only as a date of its own,
+        so the 1st is not found inside the 11th. A month is looked for only
+        by its name, August 2026 or Aug 2026, never as digits, since July
+        written 07/2031 is found inside the September day 09/07/2031 and
+        the ISO 2031-07 begins every ISO day of July."""
         ranges, rest = split_ranges(text)
         low = rest.lower()
 
@@ -1214,10 +1224,13 @@ class Period:
 
         if not self.start:
             return 2 if _made_in(self.created, low) else 0
-        if ranges:
-            # A row that shows a range fits only the range of both days, so a
-            # range that shares one day with these names another statement.
-            return 2 if (self.start, self.end) in ranges else 0
+        if ranges or self.end_time:
+            if (self.start, self.end, self.end_time) in ranges:
+                return 2
+            # The list can omit the end time that the table shows. Prefer
+            # the exact range when both kinds of row are drawn.
+            return int(not self.end_time and any((a, b) == (self.start, self.end)
+                                                 for a, b, _ in ranges))
         got = self.month()
         named = [v for v in period_variants("%04d-%02d" % got) if any(c.isalpha() for c in v)] \
             if got else []
@@ -1233,21 +1246,24 @@ class Period:
 
 
 _REF_RE = re.compile(r"^" + re.escape(REPORTS_PATH) + r"#(?:period=(\d{4}-\d{2}-\d{2})\.\."
-                     r"(\d{4}-\d{2}-\d{2})|created=(\d{4}-\d{2}-\d{2}))$")
+                     r"(\d{4}-\d{2}-\d{2})(?:T(?P<end_time>" + _END_CLOCK + r"))?"
+                     r"|created=(?P<created>\d{4}-\d{2}-\d{2}))$")
 
 
 def business_ref(href: str) -> Optional[Period]:
-    """The days a record's link names when it is one of this app's business
+    """The period a record's link names when it is one of this app's business
     statements (Period.href), and None for anything else, a personal
     account's download address included."""
     m = _REF_RE.match(href or "")
     if not m:
         return None
-    if m.group(3):
-        made = _checked_date(m.group(3), None)
+    if m["created"]:
+        made = _checked_date(m["created"], None)
         return Period(created=made) if made else None
     first, last = _checked_date(m.group(1), None), _checked_date(m.group(2), None)
-    return Period(start=first, end=last) if first and last and first <= last else None
+    if first and last and first <= last:
+        return Period(start=first, end=last, end_time=m["end_time"] or "")
+    return None
 
 
 def _words_of(value, depth: int = 0) -> str:
@@ -1307,7 +1323,8 @@ def period_of(row: dict) -> Optional[Period]:
     if _holds_digits(duration):
         days = _days_of(duration)
         if len(days) == 2 and days[0] <= days[1]:
-            return Period(start=days[0], end=days[1])
+            ranges, _ = split_ranges(duration) if isinstance(duration, str) else ([], "")
+            return Period(start=days[0], end=days[1], end_time=ranges[0][2] if ranges else "")
         if not days and isinstance(duration, str):
             got = month_in(duration)
             if got:
@@ -1816,7 +1833,7 @@ def _made_maybe_running(created, last_day: str) -> bool:
 
 def listing_of(view: Reports) -> Listing:
     """The statements every page of the list read holds, newest first, each
-    once. A report of a whole period is kept by its days. Extra reports
+    once. A report is kept by its days and any Bis end time. Extra reports
     that may have been made while a period was running or that name only
     the same made day count as reports this app could not tell apart."""
     rows, taken, docs, unread = set(), set(), [], []

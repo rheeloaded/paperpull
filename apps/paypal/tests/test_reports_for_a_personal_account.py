@@ -1607,6 +1607,70 @@ def test_reports_that_can_be_taken_keep_one_record_and_one_download(tmp_path, mo
     assert app._already_done(doc)
 
 
+def test_reports_with_different_end_times_are_saved_beside_the_existing_report(
+        tmp_path, monkeypatch):
+    dates = "01.08.31 - 31.08.31"
+    times = ["20:29", "21:29"]
+    timed = [dict(READY, id=f"r{i}", duration=f"{dates} Bis {end}")
+             for i, end in enumerate(times, 2)]
+    controls = [_El("Herunterladen") for _ in times]
+    pressed = []
+    for end, control in zip(times, controls):
+        control.click = lambda timeout=None, end=end: pressed.append(end)
+    tab = _Table(controls)
+    table_rows = [_Row([control]) for control in controls]
+    monkeypatch.setattr(tab, "nth", lambda i: table_rows[i])
+    rows = [f"{dates}\nBis {end} PDF Bereit Herunterladen" for end in times]
+    monkeypatch.setattr(site, "_drawn_rows", lambda page: rows)
+    monkeypatch.setattr(site, "_table_drawn", lambda page: True)
+    monkeypatch.setattr(site.blob_capture, "arm", lambda page: True)
+    monkeypatch.setattr(site, "show_report_page", lambda page, view, target: True)
+    view = _view(*reversed(timed), READY, page=tab)
+    app = _app(tmp_path, monkeypatch, site.listing_of(view))
+    monkeypatch.setattr(app, "_on_its_site", lambda: tab)
+    monkeypatch.setattr(app, "check_session", lambda page: None)
+    monkeypatch.setattr(app, "_business_view", lambda page: view)
+
+    old_key = "Statement:2031-08-31:Monthly Statement - August 2031:Unnamed"
+    old_raw, = site.listing_of(_view(READY))
+    app._record_rawdoc(old_raw, site.REPORTS_PAGE)
+    old, = app._select()
+    assert old.key == old_key
+    folder = app.paths.folder_for(old.category)
+    saved = folder / "2031-08-31 PayPal Monthly Statement.pdf"
+    old_pdf = text_pdf(["PayPal", "Statement period 01.08.2031 to 31.08.2031"])
+    saved.write_bytes(old_pdf)
+    old.pdf_path, old.pdf_filename = str(saved), saved.name
+    app._record(old, paypal_docs.State.COMPLETED)
+    old_record = app.progress.get(old_key).copy()
+
+    pdfs = {end: text_pdf(["PayPal", f"Zeitraum 01.08.2031 bis 31.08.2031 Bis {end}"])
+            for end in times}
+
+    def deliver(page, request, path, **kwargs):
+        request.trigger()
+        return paypal_docs.delivery.place(pdfs[pressed[-1]], path, expect=request.expect)
+
+    monkeypatch.setattr(paypal_docs.delivery, "deliver", deliver)
+    app._dl_dir = tmp_path
+    app.args.yes = True
+    app.cmd_run("all")
+
+    assert pressed == times[::-1]
+    assert app.progress.get(old_key) == old_record
+    assert len(app.progress.data) == 3
+    assert {r["period"] for r in app.progress.data.values()} == {
+        "2031-08-01 to 2031-08-31", *(f"2031-08-01 to 2031-08-31 {end}" for end in times)}
+    for end in times:
+        filename = f"2031-08-31 PayPal Monthly Statement 2031-08-01 {end.replace(':', '-')}.pdf"
+        assert (folder / filename).read_bytes() == pdfs[end]
+    assert saved.read_bytes() == old_pdf
+    assert site.choose_row(rows + [f"{dates} PDF Bereit Herunterladen"],
+                           site.business_ref(old.href)) == (2, 2, "")
+    app.cmd_run("all")
+    assert pressed == times[::-1]
+
+
 @pytest.mark.parametrize("press,asked", [
     ({"tag": "button", "type": "button", "inForm": False}, True),
     ({"tag": "button", "type": None, "inForm": True}, False),        # a form's Download submits

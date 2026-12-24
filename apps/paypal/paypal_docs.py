@@ -122,10 +122,8 @@ class Document:
 
     @property
     def key(self) -> str:
-        """Stable identity. Category, date, title and account. PayPal has
-        no document id, a statement is its month. The account part is empty
-        for this site and kept so the key reads like every other statement
-        app's."""
+        """Stable identity. Category, date, title and account. A business
+        statement's title includes its end time when the list gives one."""
         if self.document_id:
             return f"id:{self.document_id}"
         # Keep the last four. Cutting to forty characters made two cards
@@ -157,12 +155,14 @@ def told_apart_by(record: dict) -> str:
     """What a statement's file adds to its name when another file already
     has that name, the same on every run. A business statement has no id,
     and two ending on the same day are told apart by the first day each
-    covers, read from its own record's link, or by the day PayPal made it
-    when that is all the list gave. Any other statement is told apart the
-    usual way (renaming.told_apart_by). The download and Rename both ask
-    this, so a rename tells a file apart the way its download did."""
+    covers and any end time, read from its record's link, or by the day
+    PayPal made it when that is all the list gave. Any other statement is
+    told apart the usual way (renaming.told_apart_by). The download and
+    Rename both ask this, so a rename tells a file apart the way its download did."""
     ref = site.business_ref(str((record or {}).get("href") or ""))
     if ref is not None:
+        if ref.end_time:
+            return f"{ref.start} {ref.end_time.replace(':', '-')}"
         return ref.start or ref.created
     return renaming.told_apart_by(record)
 

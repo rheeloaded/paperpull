@@ -9,6 +9,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+
+- PayPal saves German reports with different end times separately and reads
+  ranges with no spaces around the dash.
+
 ## [0.82.0] - 2026-12-23
 
 PaperPull has a package for Ubuntu 24.04 LTS, `paperpull_0.82.0_amd64.deb`
