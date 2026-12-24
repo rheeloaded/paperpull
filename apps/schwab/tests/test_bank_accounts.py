@@ -1,5 +1,7 @@
 """Bank document gateway fixtures, with invented account ids and document ids."""
+import csv
 import json
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -228,6 +230,180 @@ def test_a_failed_bank_request_leaves_discovery_incomplete(schwab_app, monkeypat
     assert any(url.startswith(site.API["brokerage_documents"] + "?") for url, _, _ in gateway.calls)
     assert not json.loads((out / "discovery.json").read_text(encoding="utf-8"))
     assert json.loads((out / "last-listing.json").read_text(encoding="utf-8"))["complete"] is False
+
+
+def test_checking_accounts_with_the_same_last_four_keep_separate_history(
+        schwab_app, blank_pdf, monkeypatch):
+    cfg, out = schwab_app
+    answer = accounts_answer(brokerage=False, savings=False)
+    checking = answer["body"]["accountSelectorData"]["bankingAccountList"]["checkingAccounts"]
+    checking[0]["nickName"] = ""
+    second = "9999222233"
+    checking.append(bank_account(second, ""))
+    listed = {CHECKING}
+
+    def gateway(_page, url, headers):
+        if url == site.API["accounts"]:
+            return answer
+        account_id = headers["schwab-client-ids"]
+        rows = [statement(account_id)] if account_id in listed else []
+        return {"status": 200, "body": {"documents": rows}}
+
+    taken = []
+    monkeypatch.setattr(site, "_gateway_call", gateway)
+    monkeypatch.setattr(site, "fetch_pdf", lambda _p, row: (
+        taken.append(row["documentId"]) or (200, blank_pdf)))
+
+    args = ["--config", str(cfg), "--all", "--yes"]
+    docs.main(args)
+    assert taken == ["DOC-" + CHECKING]
+    listed.clear()
+    listed.add(second)
+    docs.main(args)
+    assert taken == ["DOC-" + CHECKING, "DOC-" + second]
+    history = out / "progress.json"
+    saved = json.loads(history.read_text(encoding="utf-8"))
+    assert len(saved) == len({row["account"] for row in saved.values()}) == 2
+    assert all(row["downloaded_ok"] for row in saved.values())
+    found = json.loads((out / "discovery.json").read_text(encoding="utf-8"))
+    assert {row["account_id"]: row["document_id"] for row in found.values()} == {
+        CHECKING: "DOC-" + CHECKING, second: "DOC-" + second,
+    }
+
+    taken.clear()
+    first = checking.pop(0)
+    docs.main(args)
+    checking.append(first)
+    listed.add(CHECKING)
+    docs.main(args)
+    assert taken == []
+    assert json.loads(history.read_text(encoding="utf-8")) == saved
+    assert len(list(out.rglob("*.pdf"))) == 2
+
+
+@pytest.mark.parametrize("years", [(2024, 2023), (2024, 2022)],
+                         ids=["reordered years", "missing year"])
+def test_refreshed_bank_tax_forms_follow_their_tax_year(
+        schwab_app, blank_pdf, monkeypatch, caplog, years):
+    cfg, out = schwab_app
+    original = [dict(tax_form(CHECKING), documentId="OLD-" + str(year), taxYear=year)
+                for year in (2023, 2024)]
+    refreshed = [dict(tax_form(CHECKING), documentId="NEW-" + str(year), taxYear=str(year))
+                 for year in years]
+
+    def gateway(_page, url, _headers):
+        if url == site.API["accounts"]:
+            return accounts_answer(brokerage=False, savings=False)
+        rows = refreshed if "fromDate=01/15/2025" in url else original
+        return {"status": 200, "body": {"documents": rows}}
+
+    def fetch(_page, row):
+        return (200, blank_pdf) if row["documentId"].startswith("NEW-") else (404, b"")
+
+    monkeypatch.setattr(site, "_gateway_call", gateway)
+    monkeypatch.setattr(site, "fetch_pdf", fetch)
+    with caplog.at_level("INFO", logger=site.log.name):
+        docs.main(["--config", str(cfg), "--all", "--yes"])
+
+    saved = json.loads((out / "progress.json").read_text(encoding="utf-8"))
+    assert {row["period"]: row["document_id"] for row in saved.values() if row["downloaded_ok"]} == {
+        str(year): "NEW-" + str(year) for year in (2023, 2024) if year in years
+    }
+    if 2023 not in years:
+        missing, = [row for row in saved.values() if row["period"] == "2023"]
+        assert missing["state"] == "Needs Manual Review"
+        assert "download answered 404 (0 bytes)" in caplog.text
+        assert "Tax Forms" not in caplog.text
+
+
+def test_bank_account_name_is_kept_out_of_the_index(schwab_app, blank_pdf, monkeypatch):
+    cfg, out = schwab_app
+    answer = accounts_answer(brokerage=False, savings=False)
+    checking, = answer["body"]["accountSelectorData"]["bankingAccountList"]["checkingAccounts"]
+    checking.update(nickName="", accountName="Example Customer " + CHECKING)
+    Gateway(monkeypatch, answer)
+    monkeypatch.setattr(site, "fetch_pdf", lambda *_: (200, blank_pdf))
+    docs.main(["--config", str(cfg), "--all", "--yes"])
+
+    index = out / "Charles Schwab Document Index.csv"
+    with index.open(encoding="utf-8-sig", newline="") as source:
+        rows = list(csv.DictReader(source))
+    assert len(rows) == 2
+    assert all(row["Account"] == "Checking (...2233)" for row in rows)
+    assert all(row["Document Summary"].endswith(" - Checking (...2233)") for row in rows)
+    assert "Example Customer" not in index.read_text(encoding="utf-8")
+    assert CHECKING not in index.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("accounts", [True, False], ids=["accounts", "documents"])
+def test_non_json_gateway_errors_log_only_status_and_size(monkeypatch, caplog, accounts):
+    private_text = "Example Customer " + CHECKING + " $12.34"
+    monkeypatch.setattr(site, "_gateway_call", lambda *_: {
+        "status": 500, "body": None, "text": private_text, "size": len(private_text),
+    })
+    with caplog.at_level("INFO", logger=site.log.name), pytest.raises(site.ListStopped):
+        if accounts:
+            site.list_accounts(PAGE)
+        else:
+            site.list_documents(PAGE, [{"account_id": CHECKING, "charitable": False, "banking": True}])
+
+    assert private_text not in caplog.text
+    assert f"answered 500 ({len(private_text)} characters)" in caplog.text
+
+
+@pytest.mark.parametrize("type_flag", [True, False], ids=["type flag", "configured types"])
+def test_a_letter_run_does_not_ask_the_bank_for_documents(
+        schwab_app, blank_pdf, monkeypatch, type_flag):
+    cfg, out = schwab_app
+    bank_calls = []
+    args = ["--config", str(cfg), "--all", "--yes"]
+    if type_flag:
+        args += ["--type", "Letter"]
+    else:
+        config = json.loads(cfg.read_text(encoding="utf-8"))
+        config["document_types"] = ["Letter"]
+        cfg.write_text(json.dumps(config), encoding="utf-8")
+
+    def gateway(_page, url, _headers):
+        if url == site.API["accounts"]:
+            return accounts_answer()
+        if url.startswith(site.API["banking_documents"] + "?"):
+            bank_calls.append(url)
+            return {"status": 500, "body": None}
+        letter = dict(statement(BROKERAGE, banking=False), type="Letters",
+                      documentName="Account Letter", onDemandDocumentType="Letters")
+        return {"status": 200, "body": {"documents": [letter]}}
+
+    monkeypatch.setattr(site, "_gateway_call", gateway)
+    monkeypatch.setattr(site, "fetch_pdf", lambda *_: (200, blank_pdf))
+    docs.main(args)
+
+    assert bank_calls == []
+    saved, = json.loads((out / "progress.json").read_text(encoding="utf-8")).values()
+    assert saved["category"] == "Letter" and saved["downloaded_ok"]
+    assert json.loads((out / "last-listing.json").read_text(encoding="utf-8"))["complete"] is True
+
+
+def test_the_gateway_fetch_has_a_deadline_for_reading_the_body(monkeypatch):
+    from playwright.sync_api import Error as PlaywrightError
+
+    snippets = []
+
+    def evaluate(js, _args):
+        snippets.append(js)
+        raise PlaywrightError("TimeoutError reading the response body")
+
+    page = SimpleNamespace(evaluate=evaluate, wait_for_timeout=lambda _ms: None)
+    monkeypatch.setattr(site, "_get_token", lambda *_: "test-token")
+    with pytest.raises(site.ListStopped, match="^the gateway answer could not be read$"):
+        site.list_documents(page, [{"account_id": CHECKING, "charitable": False, "banking": True}])
+
+    js, retry = snippets
+    assert retry == js
+    # A timeout on fetch's signal also stops a body that stalls after headers.
+    deadline = re.search(r"signal:\s*AbortSignal\.timeout\((\d+)\)", js)
+    assert deadline and 0 < int(deadline[1]) <= 30_000
+    assert "await fetch(url, opts)" in js and "await r.text()" in js
 
 
 def test_resume_uses_the_banking_list_and_keeps_brokerage_history(schwab_app, blank_pdf, monkeypatch):

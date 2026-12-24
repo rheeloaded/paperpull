@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
+from playwright.sync_api import Error as PlaywrightError
+
 from paperpull_core import shared_folder
 from paperpull_core import intake
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
@@ -388,7 +390,7 @@ def _gateway_json(page, url: str, token: str, extra_headers: Dict[str, str],
                   post_body: Optional[dict] = None):
     return _evaluate_with_retry(page,
         """async ({url, headers, body}) => {
-             const opts = {headers: headers};
+             const opts = {headers: headers, signal: AbortSignal.timeout(30000)};
              if (body !== null) {
                opts.method = 'POST';
                opts.headers = {...headers, 'content-type': 'application/json'};
@@ -399,8 +401,10 @@ def _gateway_json(page, url: str, token: str, extra_headers: Dict[str, str],
              const r = await fetch(url, opts);
              const text = await r.text();
              let j = null;
-             try { j = JSON.parse(text); } catch (e) {}
-             return {status: r.status, body: j, text: j ? '' : text.slice(0, 300)};
+             if (r.status === 200) {
+               try { j = JSON.parse(text); } catch (e) {}
+             }
+             return {status: r.status, body: j, size: text.length};
            }""",
         {"url": url,
          "headers": {**GATEWAY_HEADERS, **extra_headers,
@@ -412,12 +416,15 @@ def _gateway_call(page, url: str, extra_headers: Dict[str, str],
                   post_body: Optional[dict] = None):
     token = _get_token(page)
     if not token:
-        return {"status": 0, "body": None, "text": "no bearer token"}
-    res = _gateway_json(page, url, token, extra_headers, post_body)
-    if res.get("status") in (401, 403):
-        token = _get_token(page, force=True)
-        if token:
-            res = _gateway_json(page, url, token, extra_headers, post_body)
+        return {"status": 0, "body": None, "size": 0}
+    try:
+        res = _gateway_json(page, url, token, extra_headers, post_body)
+        if res.get("status") in (401, 403):
+            token = _get_token(page, force=True)
+            if token:
+                res = _gateway_json(page, url, token, extra_headers, post_body)
+    except PlaywrightError:
+        raise ListStopped("the gateway answer could not be read") from None
     return res
 
 
@@ -510,7 +517,7 @@ def _bank_accounts(selector: dict) -> List[dict]:
     accounts = []
     for key, fallback in (("checkingAccounts", "Checking"), ("savingAccounts", "Savings")):
         for row in _account_rows(section, key):
-            nickname = row.get("nickName") or row.get("accountName") or fallback
+            nickname = (row.get("nickName") or "").strip() or fallback
             accounts.append(_account_record(row, nickname, banking=True))
     return accounts
 
@@ -523,8 +530,7 @@ def list_accounts(page) -> List[dict]:
     res = _gateway_call(page, API["accounts"], {})
     body = res.get("body")
     if res.get("status") != 200 or not isinstance(body, dict):
-        log.info("accounts API answered %s %r", res.get("status"),
-                 (res.get("text") or "")[:120])
+        log.info("accounts API answered %s (%d characters)", res.get("status"), res.get("size", 0))
         raise _answer_stopped("accounts", res.get("status"))
     selector = body.get("accountSelectorData")
     if not isinstance(selector, dict):
@@ -577,8 +583,7 @@ def _documents_answer(page, url: str, accounts: List[dict]) -> dict:
     res = _gateway_call(page, url, _id_headers(accounts))
     body = res.get("body")
     if res.get("status") != 200 or not isinstance(body, dict):
-        log.info("documents API answered %s %r", res.get("status"),
-                 (res.get("text") or "")[:120])
+        log.info("documents API answered %s (%d characters)", res.get("status"), res.get("size", 0))
         raise _answer_stopped("documents", res.get("status"))
     return body
 
@@ -646,8 +651,9 @@ def document_descriptor(doc: dict) -> Tuple[str, str, str, str]:
             (doc.get("accountDisplayName") or "").strip())
 
 
-def collect_documents(page) -> List[dict]:
-    accounts = list_accounts(page)
+def collect_documents(page, accounts: Optional[List[dict]] = None) -> List[dict]:
+    if accounts is None:
+        accounts = list_accounts(page)
     label_for_id = {a["account_id"]: a["label"] for a in accounts}
     docs = list_documents(page, accounts)
     log.info("Schwab: %d document(s) across %d account(s)", len(docs), len(accounts))
@@ -755,44 +761,51 @@ def download_document(page, account_id: str, charitable: bool, doc_type: str,
                       title: str, date: str, out_path: Path,
                       document_id: str = "", on_demand_type: str = "",
                       alone: bool = False,
-                      place: Optional[Tuple[int, int]] = None) -> Tuple[str, str]:
+                      place: Optional[Tuple[int, int]] = None,
+                      tax_year: str = "") -> Tuple[str, str]:
     """Save the document whose record keeps `document_id` to out_path.
 
     Answers the id of the document saved, and "" with why when none was.
-    The row of a fresh list carrying that id comes first, then that id as
-    the record keeps it, since the README says ids are not stable. A
-    document is never taken by its place among documents alike, since a
-    list in another order puts another one there. Only when the app knows
-    no other document alike (`alone`) and the list gives exactly one is
-    that one taken, the case of an id that did not last. Last, within the
-    run whose own list surely numbered it, its place in a list of as many
-    alike (`place`, as (place, count)), for ids that change with every
-    list."""
+    The row of a fresh list carrying that id comes first, followed by one
+    row of the same tax year if the id changed, then the id the record
+    keeps. When the app knows no other document alike (`alone`) and the
+    list gives exactly one, that one can stand for an id that did not last.
+    Within the run whose list surely numbered a row, its place in a list
+    of as many alike (`place`, as (place, count)) is the last fallback.
+    Each fresh row with a tax year must agree with the record's year."""
     # The document type kept for the download also identifies the bank list.
     account = {"account_id": account_id, "charitable": charitable,
                "banking": on_demand_type in BANKING_DOWNLOAD_TYPES.values()}
     alike = listed_alike(page, account, doc_type, title, date)
-    own = [doc for doc in alike
-           if document_id and (doc.get("documentId") or "") == document_id]
+    listed_id = [doc for doc in alike if document_id and doc.get("documentId") == document_id]
+    eligible, same_year = [], []
+    for doc in alike:
+        year = str(doc.get("taxYear") or "").strip()
+        if tax_year and year:
+            if year != tax_year:
+                continue
+            same_year.append(doc)
+        eligible.append(doc)
+    own = [doc for doc in listed_id if doc in eligible]
     tries = list(own)
-    if not own and document_id:
-        log.info("document %r (%s %s) not in the fresh list - trying the stored id",
-                 title, doc_type, date)
+    if not own and len(same_year) == 1:
+        tries.extend(same_year)
+    if not listed_id and document_id:
+        log.info("document not in the fresh list. Trying the stored id if needed.")
         tries.append({"documentId": document_id, "documentName": title,
                       "onDemandDocumentType": on_demand_type, "type": doc_type})
-    if not own and alone and len(alike) == 1:
+    if not own and alone and len(alike) == 1 and alike[0] in eligible and alike[0] not in tries:
         tries.append(alike[0])
     if (not own and place and len(alike) == place[1]
-            and alike[place[0]] not in tries):
+            and alike[place[0]] in eligible and alike[place[0]] not in tries):
         tries.append(alike[place[0]])
     for doc in tries:
         status, data = fetch_pdf(page, doc)
         if status == 200 and _write_if_pdf(data, out_path):
             return doc.get("documentId") or "", ""
-        log.info("download answered %s (%d bytes) for %r", status, len(data or b""), title)
+        log.info("download answered %s (%d bytes)", status, len(data or b""))
     if not own and any(doc not in tries for doc in alike):
-        log.info("document %r (%s %s) could not be told apart among %d alike",
-                 title, doc_type, date, len(alike))
+        log.info("document could not be told apart among %d alike", len(alike))
         return "", NOT_TOLD_APART
     return "", ""
 

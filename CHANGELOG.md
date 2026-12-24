@@ -19,6 +19,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- Schwab tells bank accounts with the same last four digits apart and matches
+  tax forms by year. Unnamed bank accounts use Checking or Savings,
+  and gateway logs show only status and response size on errors.
+  Brokerage-only runs skip bank document requests, and stalled lists time out.
 - Schwab stops and asks you to sign in again when its session prompt appears (#411).
 - **PayPal no longer skips the later of two reports with the same dates
   (#384).** A report made before its period ended can hold less than one made

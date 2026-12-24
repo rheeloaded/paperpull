@@ -337,6 +337,35 @@ class App:
         labels = self.config.get("account_labels") or {}
         return labels.get(account) or account
 
+    def _distinguish_bank_accounts(self, accounts: List[dict]):
+        # Keep a numbered label with the account that used it before, even
+        # if the account list changes order or no longer includes its twin.
+        banking = sorted((a for a in accounts if a["banking"]), key=lambda a: a["account_id"])
+        if not banking:
+            return
+        owners, previous = {}, {}
+        for store in (self.progress, self.discovery):
+            for row in store.data.values():
+                if not isinstance(row, dict):
+                    continue
+                account_id, label = row.get("account_id"), row.get("account")
+                if account_id and isinstance(label, str) and label:
+                    owners.setdefault(label, account_id)
+                    base = re.sub(r"^\(\d+\) ", "", label)
+                    previous.setdefault((account_id, base), label)
+        for account in accounts:
+            if not account["banking"]:
+                owners[account["label"]] = account["account_id"]
+        for account in banking:
+            account_id, base = account["account_id"], account["label"]
+            label = previous.get((account_id, base), base)
+            number = 1
+            while owners.get(label, account_id) != account_id:
+                number += 1
+                label = f"({number}) {base}"
+            account["label"] = label
+            owners[label] = account_id
+
     def _record_schwab_doc(self, d: dict, charitable_ids: set, sure: bool = True) -> int:
         title = re.sub(r"\s+", " ", (d.get("title") or "")).strip()
         if doc_types.should_skip(title, self.rules):
@@ -433,9 +462,16 @@ class App:
 
 
         try:
-            charitable_ids = {a["account_id"] for a in site.list_accounts(page)
-                              if a["charitable"]}
-            raw = site.collect_documents(page)
+            accounts = site.list_accounts(page)
+            charitable_ids = {a["account_id"] for a in accounts if a["charitable"]}
+            include_bank = any(doc_types.wanted(category, self.config)
+                               and (not self.args.type or self.args.type.lower() == category.lower())
+                               for category in (CAT_STATEMENT, CAT_TAX))
+            if include_bank:
+                self._distinguish_bank_accounts(accounts)
+            else:
+                accounts = [a for a in accounts if not a["banking"]]
+            raw = site.collect_documents(page, accounts)
         except site.ListStopped as stop:
             # Nothing of this list is recorded, and the listing stays noted as
             # one that stopped, so neither this run nor a Resume calls it whole.
@@ -595,9 +631,8 @@ class App:
         if not site.ensure_statements(page):
             self.check_session(page)
             site.ensure_statements(page)
-        # The document is the one under the id its record keeps, never
-        # whichever stands in its place among documents alike, since a list
-        # in another order puts another one there.
+        # Match the id and the tax year before falling back to the place
+        # among documents alike.
         alone = _twins(doc.to_dict(), self.discovery.data,
                        fields=("doc_type", "title", "date")) == 1
         taken, why = site.download_document(page, doc.account_id, doc.charitable,
@@ -605,7 +640,8 @@ class App:
                                             document_id=doc.document_id,
                                             on_demand_type=doc.on_demand_type,
                                             alone=alone,
-                                            place=getattr(self, "_placed", {}).get(doc.key))
+                                            place=getattr(self, "_placed", {}).get(doc.key),
+                                            tax_year=doc.period if doc.category == CAT_TAX else "")
         if not taken and why:
             # Refused rather than guessed, so nothing is saved twice and no
             # document is marked done while another is never taken. A
