@@ -1575,23 +1575,19 @@ def _manual_refresh(page, tab: str, source: str, *, required: bool, scroll: bool
     seconds = 120 if required else 10
     try:
         previous = _list_element(page)
-        submitted = False
-        started, finished = set(), set()
+        started, finished = {}, set()
 
         def note(request):
-            nonlocal submitted
             is_max = _manual_filter_request_is_max(request, source)
             if is_max is not None and request.frame == page.main_frame:
-                submitted = True
-                if is_max:
-                    started.add(request)
+                started[request] = is_max
 
         def done(request):
             if request in started:
                 finished.add(request)
 
         def matching(response):
-            return response.request in started and _is_manual_filter_response(response, source)
+            return started.get(response.request, False) and _is_manual_filter_response(response, source)
 
         page.on("request", note)
         page.on("requestfinished", done)
@@ -1604,15 +1600,15 @@ def _manual_refresh(page, tab: str, source: str, *, required: bool, scroll: bool
                     print(f"Filter anwenden yourself within {seconds} seconds{fallback}.", flush=True)
                 response = pending.value
             except PlaywrightTimeout:
-                if required or started:
+                if required:
                     raise
-                # The default list can replace its own rows while loading.
-                # A filter submission makes replacement a reason to stop.
+                if started:
+                    raise ListStopped("the filter changed during the manual read")
                 seen = _look(page, scroll)
                 if started:
                     raise ListStopped("the filter changed during the manual read")
                 return dict(identity=identity, origin=origin, page_url=address,
-                            element=previous if submitted else None, filtered=False), seen
+                            element=None, filtered=False), seen
             # The response event only tells us the headers arrived.
             deadline = _time.monotonic() + 15
             while response.request not in finished:
@@ -1620,16 +1616,17 @@ def _manual_refresh(page, tab: str, source: str, *, required: bool, scroll: bool
                     raise ListStopped("the manually filtered list did not finish loading")
                 page.wait_for_timeout(100)
             page.wait_for_timeout(1500)
-            if started != {response.request}:
-                raise ListStopped("another filter request appeared during the manual read")
             if previous is None or not previous.evaluate("el => !el.isConnected"):
                 raise ListStopped(f"the old {where} table was not replaced by the manual response")
             element = _list_element(page)
             if element is None:
                 raise ListStopped(f"the filtered {where} list could not be identified")
             view = dict(identity=identity, origin=origin, page_url=page.url, element=element, filtered=True)
+            seen = _look(page, scroll)
             _check_manual_view(page, source, tab, view)
-            return view, _look(page, scroll)
+            if len(started) != 1:
+                raise ListStopped("another filter request appeared during the manual read")
+            return view, seen
         finally:
             page.remove_listener("requestfinished", done)
             page.remove_listener("request", note)
@@ -1641,8 +1638,8 @@ def _manual_refresh(page, tab: str, source: str, *, required: bool, scroll: bool
         raise ListStopped(f"no confirmed manual maximum-period response arrived for the {where}") from None
 
 
-# Pin the complete listing's metadata during grouped downloads. The active
-# manual view is bound only to the list the holder's response put on screen.
+# Pin the complete listing's account tabs and rows during grouped downloads.
+# The active manual view is bound to the list the holder's response put on screen.
 _guarded_batch = None
 _FILTER_FIELDS = [
     ("betreff", ""),
@@ -1825,7 +1822,7 @@ def _read_area(page, source: str, config: Optional[dict] = None, navigate: bool 
             sample = _view_sample(area)
             if previous["used"]:
                 _check_new_view(previous["sample"], sample, previous.get("read_row"))
-                view["requested"] = previous["requested"]
+                view.update(requested=previous["requested"], downloaded=previous["downloaded"])
             elif sample != previous["sample"]:
                 raise ListStopped("the filtered list changed before the document lookup")
             view.update(sample=sample, used=True)
@@ -1859,12 +1856,13 @@ def _read_area(page, source: str, config: Optional[dict] = None, navigate: bool 
     area = _checked_area(seen, source, config, opened or filtered)
     if filtered:
         sample = _view_sample(area)
+        snapshot = view["identity"], sample[0]
         if batch is not None:
-            if sample[0] != batch["snapshots"][key]:
-                raise ListStopped("the filtered list changed since the complete discovery")
-            view.update(sample=sample, requested=set(), used=False)
+            if snapshot != batch["snapshots"][key]:
+                raise ListStopped("the account tabs or filtered list changed since discovery")
+            view.update(sample=sample, requested=set(), downloaded=set(), used=False)
             batch.update(active=key, view=view)
-        area["manual_sample"] = sample[0]
+        area["manual_sample"] = snapshot
         where = "the Postbox archive" if source == "archive" else "the Postbox"
         print(f"ING: {where} shows {len(area['rows'])} dated downloadable rows after the manual filter.",
               flush=True)
@@ -2243,6 +2241,12 @@ def _fresh_href(page, row: dict, config: Optional[dict]) -> str:
     mine = alike[row["rank"]]
     if mine["skip"]:
         raise RuntimeError(_SKIP_SAID[mine["skip"]])
+    # Refreshed links and rank cannot distinguish rows that look alike.
+    # The checked read flag can still separate a row from one already saved.
+    if previous is not None and any(
+            (r["sig"], r["rank"]) in previous["downloaded"] and r["unread"] == mine["unread"]
+            for r in alike):
+        raise ListStopped("the filtered list cannot distinguish this document from one already saved")
     href = mine["hrefs"][0]
     if href == old_links.get((mine["sig"], mine["rank"])):
         raise ListStopped("the manual response did not produce a new download link for this document")
@@ -2349,15 +2353,14 @@ def _fetch(page, href: str) -> Optional[bytes]:
 
 
 def _note_downloaded_row(page, row, config):
-    """Permit one expected read flag change in this active view only."""
-    if not (config or {}).get("include_unread", True):
-        return
+    """Remember this save and permit its expected read flag change."""
     batch = _guarded_batch
     if not batch or batch["active"] != _view_key(page, row["source"], row.get("tab") or "", config):
         return
     view = batch["view"]
     if not view:
         return
+    view["downloaded"].add((row["sig"], row["rank"]))
     for i, meta in enumerate(view["sample"][0]):
         # _fresh_href chose this same signature and occurrence from the
         # verified list, including any skipped candidates in its rank.

@@ -15,6 +15,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
   Apply the maximum-period filter yourself when prompted, or leave it alone
   to download from ING's default range.
 
+### Fixed
+
+- ING stops on shorter or overlapping filters and ambiguous downloads, keeps
+  home-only listings incomplete, and leaves Postbox titles out of ZIP logs.
+
 ## [0.82.0] - 2026-12-23
 
 PaperPull has a package for Ubuntu 24.04 LTS, `paperpull_0.82.0_amd64.deb`

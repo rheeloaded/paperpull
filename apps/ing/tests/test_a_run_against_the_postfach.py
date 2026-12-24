@@ -24,6 +24,7 @@ import re
 import sys
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
+from zipfile import ZipFile
 
 import pytest
 from pypdf import PdfWriter
@@ -233,7 +234,8 @@ class Bank(SupervisedPage):
             raise RuntimeError(intake.READ_MARK + " of 10 bytes, 20")
         if isinstance(answer, int):
             return {"state": "status", "status": answer}
-        return {"state": "file", "b64": base64.b64encode(pdf_of(name)).decode()}
+        body = answer if isinstance(answer, bytes) else pdf_of(name)
+        return {"state": "file", "b64": base64.b64encode(body).decode()}
 
 
 class Home:
@@ -368,7 +370,49 @@ def test_discover_stops_when_a_statements_only_filter_replaces_the_rows(home, mo
             bank.lists["postbox"] = [statement("P1"), statement("P3", year=2020)]
 
     monkeypatch.setattr(bank, "expect_response", observe_filtered_rows)
-    assert "the account, filter or browser document changed during the manual read" in discover_stops(home)
+    assert "the filter changed during the manual read" in discover_stops(home)
+
+
+@pytest.mark.parametrize("when", ["shorter-only", "overlap", "during-row-read"])
+def test_discover_stops_when_a_shorter_filter_updates_the_rows_in_place(home, monkeypatch, when):
+    bank = home.bank
+    bank.lists["postbox"] = [statement("P1"), statement("P2", year=2020)]
+    bank.apply_filter = when != "shorter-only"
+    observe = bank.expect_response
+    rows = bank._rows
+
+    def submit_shorter():
+        request = Request(bank.url, bank.main_frame)
+        request.post_data = urlencode(dict(FORM, **{"erweiterterFilter:zeitraum:zeitraum": "MONATE3"}))
+        bank.listeners["request"](request)
+        return request
+
+    def show_shorter(request):
+        bank.lists["postbox"] = [statement("P1")]
+        bank.listeners["requestfinished"](request)
+
+    @contextmanager
+    def observe_filtered_rows(predicate, timeout):
+        with observe(predicate, timeout) as pending:
+            yield pending
+            if when != "during-row-read":
+                request = submit_shorter()
+                assert not predicate(Response(request))
+                if when == "shorter-only":
+                    show_shorter(request)
+        if when == "overlap":
+            # The maximum response has arrived and the form still shows
+            # ten years when the shorter response overwrites its rows.
+            show_shorter(request)
+
+    def rows_after_shorter_response():
+        if when == "during-row-read" and bank.maximum_address == bank.url and bank.listeners:
+            show_shorter(submit_shorter())
+        return rows()
+
+    monkeypatch.setattr(bank, "expect_response", observe_filtered_rows)
+    monkeypatch.setattr(bank, "_rows", rows_after_shorter_response)
+    discover_stops(home)
 
 
 def test_a_second_run_takes_nothing_again_though_its_list_comes_in_another_order(home):
@@ -695,6 +739,21 @@ def test_a_document_over_the_size_limit_saves_nothing(home):
             "tries it again.") in said
 
 
+def test_opening_a_single_pdf_zip_keeps_its_title_out_of_the_log(home, caplog):
+    subject = "Kontoauszug synthetic private subject"
+    home.bank.lists["postbox"] = [listed("Z1", "Kontoauszug", subject, "28.01.2026")]
+    archive = io.BytesIO()
+    with ZipFile(archive, "w") as zipped:
+        zipped.writestr("synthetic-member.pdf", pdf_of("Z1"))
+    home.bank.answer_with["Z1"] = archive.getvalue()
+
+    with caplog.at_level("INFO", logger=docs.log.name):
+        assert home.run_all()[0] == 0
+
+    assert home.on_disk() == ["Z1"]
+    assert subject not in caplog.text
+
+
 def test_a_document_answered_with_an_error_fails_and_the_run_carries_on(home):
     home.bank.lists["postbox"] = [statement("P1", 1), statement("P2", 2)]
     home.bank.answer_with["P2"] = 500
@@ -826,7 +885,31 @@ def test_a_document_gone_from_the_list_fails_and_nothing_is_fetched_for_it(home)
 
 # -- documents alike -------------------------------------------------------------
 
+@pytest.mark.parametrize("unread", [False, True], ids=["already-read", "stays-unread"])
+def test_a_filtered_refresh_cannot_save_a_document_again_under_its_twin(home, monkeypatch, unread):
+    bank = home.bank
+    bank.lists["postbox"] = [statement("T1", unread=unread), statement("T2", unread=unread)]
+    observe = bank.expect_response
+
+    @contextmanager
+    def reverse_after_first_fetch(predicate, timeout):
+        with observe(predicate, timeout) as pending:
+            yield pending
+        if bank.fetched == ["T1"]:
+            bank.lists["postbox"].reverse()
+
+    monkeypatch.setattr(bank, "expect_response", reverse_after_first_fetch)
+    home.run_all()
+
+    assert isinstance(home.stopped, ListNotRead)
+    assert bank.fetched == ["T1"]
+    assert home.on_disk() == ["T1"]
+    assert list(home.held().values()) == ["T1"]
+    assert not home.listed_whole()
+
+
 def test_two_documents_alike_are_each_saved_with_their_own_bytes_once(home):
+    home.bank.apply_filter = False
     home.bank.lists["postbox"] = [statement("T1", 1), statement("T2", 1)]
     assert home.run_all()[0] == 0
     assert home.on_disk() == ["T1", "T2"]
@@ -840,6 +923,7 @@ def test_two_documents_alike_are_each_saved_with_their_own_bytes_once(home):
 def test_a_document_alike_to_one_saved_is_left_rather_than_guessed_at(home):
     """ING's links last one listing, so a later run cannot tell which of two
     documents alike was saved. It saves neither again rather than guess."""
+    home.bank.apply_filter = False
     home.bank.lists["postbox"] = [statement("T1", 1), statement("T2", 1)]
     home.bank.answer_with["T2"] = 500
     assert home.run_all()[0] == 1

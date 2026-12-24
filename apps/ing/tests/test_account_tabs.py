@@ -29,6 +29,7 @@ import ing_docs as docs
 import ing_site as site
 from paperpull_core import renaming
 from paperpull_core import storage as core_storage
+from paperpull_core.run_reporting import ListNotRead
 
 from test_a_run_against_the_postfach import (ARCHIVE, LISTS, POSTBOX, Bank, Home, statement,
                                               tax, whose, pdf_of)
@@ -307,6 +308,39 @@ def test_a_filtered_postbox_can_be_downloaded_with_the_default_archive(home, mon
     assert {area for area, _ in home.bank.manual_filters} == {"postbox"}
 
 
+def test_a_new_child_tab_cannot_claim_the_home_folder_during_filter_confirmation(home, monkeypatch):
+    home.configure(home_account_folder="Family", read_archive=False)
+    home.bank.by_account[OWN]["postbox"] = [statement("O1")]
+    activate = site.activate_guarded_download_area
+
+    def add_child(page, *args):
+        page.accounts.append("Family")
+        return activate(page, *args)
+
+    monkeypatch.setattr(site, "activate_guarded_download_area", add_child)
+    _code, said = home.run_all()
+
+    assert isinstance(home.stopped, ListNotRead), said
+    assert home.bank.fetched == []
+    assert home.files() == {}
+    assert not home.listed_whole()
+
+
+def test_home_only_fallback_leaves_resume_with_an_incomplete_listing(home):
+    three_accounts(home)
+    home.bank.bars = 2
+
+    code, said = home.run_all()
+    assert code == 0, said
+    assert sorted(home.files().values()) == ["O1", "O2", "O3"]
+    assert "Discovery partial." in said
+    assert not home.listed_whole()
+
+    _code, said = home.run("--resume")
+    assert isinstance(home.stopped, ListNotRead), said
+    assert home.bank.fetched == []
+
+
 def names_said(text: str) -> list:
     low = text.lower()
     return [n for n in (OWN, MIA, LEO, "Muster", "Mia", "Leo") if n.lower() in low]
@@ -351,6 +385,7 @@ def test_two_accounts_with_one_document_alike_each_keep_their_own(home):
 def test_documents_saved_before_tabs_are_neither_fetched_again_nor_renamed(home):
     """An install that read only the first account (every run before #169),
     then the same Postbox with the children's tabs beside it."""
+    home.bank.apply_filter = False
     accounts = home.bank.accounts
     home.bank.accounts = [OWN]
     home.bank.by_account[OWN]["postbox"] = [statement("O1", 1), statement("O1b", 1)]
@@ -2259,7 +2294,7 @@ def test_named_home_folder_refuses_unreadable_account_tabs(home, reason, resume)
         home.bank.mark = reason
     if resume:
         assert home.run("--discover")[0] == 0
-        assert home.listed_whole()
+        assert not home.listed_whole()
     home.configure(home_account_folder=folder)
     code, said = home.run("--resume") if resume else home.run_all()
     assert "the ing list could not be read" in said.lower() or "list_not_read" in said, (code, said)

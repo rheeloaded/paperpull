@@ -350,7 +350,7 @@ class ViewTests(unittest.TestCase):
         page=MagicMock(); key=site._view_key(page,"postbox","",CONF)
         row={"source":"postbox","tab":"","sig":"sig","rank":0,"group":1}
         meta=("kind","subject","22.12.2026","2026-12-22",True,"","sig",0,1,1)
-        view={"sample":((meta,), {("sig",0):"link"})}
+        view={"sample":((meta,), {("sig",0):"link"}), "downloaded":set()}
         with patch.object(site,"_guarded_batch",{"active":key,"view":view}):
             site._note_downloaded_row(page,row,dict(CONF,include_unread=False))
             site._note_downloaded_row(page,dict(row,tab="Child"),CONF)

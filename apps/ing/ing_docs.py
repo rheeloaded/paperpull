@@ -648,9 +648,10 @@ class App:
         for d, (occ, sure) in zip(raw, self._numbered(raw)):
             n_new += self._record_statement_doc(d, occ, sure)
         self.discovery.save()
-        # The whole list is in, and only now may a Resume that carries on
-        # from it call the run finished (paperpull_core.listing).
-        listing.read_whole(self)
+        # Keep the home rows from a first run with unreadable tabs. Its
+        # listing stays incomplete so Resume still calls for a new list.
+        if not unread_tabs:
+            listing.read_whole(self)
         self._remember_home()
         self.stats["discovered"] = len(self.discovery.data)
         # With account tabs, how many documents each account's lists had,
@@ -677,7 +678,7 @@ class App:
         # With one account in ING that is all there is, which the notice
         # says first, so it never reads as a fault.
         if (not quiet and site.no_account_tabs() and len(per_account) <= 1
-                and not site.tabs_not_read()):
+                and not unread_tabs):
             print("\nING showed no account tabs above the Postbox, so the account it opens on")
             print("   was read, as always. With one account in ING that is all there is and")
             print("   nothing is wrong. If you hold other accounts in ING, a child's say, run")
@@ -685,23 +686,24 @@ class App:
             print("   ING issue.")
         # Tabs shown that this run could not read leave the other accounts
         # unread, which is said, never passed over (#169).
-        for why in site.tabs_not_read():
+        for why in unread_tabs:
             print(f"\n!! Only the account the Postbox opens on was read, since {why}.")
             print("   Any other account behind a tab was not read this run. Run Diagnose with")
             print("   the Postbox open and attach its support report to the ING issue.")
-        if site.tabs_not_read() and site.marked_row_offered() and not quiet:
+        if unread_tabs and site.marked_row_offered() and not quiet:
             print("   One of the rows of links shows exactly one link selected. If you have")
             print("   checked that it is your account switcher, the README explains the")
             print("   setting read_marked_account_row, which reads that row's accounts.")
-        if site.tabs_not_read():
+        if unread_tabs:
             # The step and reason stay words the failure file keeps, and
             # which why it was goes beside them as a fixed code (#169).
             self.write_failure("read the account tabs", "the account tabs could not be read",
-                               tabs=site.tab_stop_facts(site.tabs_not_read()[0]))
+                               tabs=site.tab_stop_facts(unread_tabs[0]))
 
         if not quiet:
             docs = [Document.from_dict(v) for v in self.discovery.data.values()]
-            print(f"\nDiscovery complete. Documents known: {len(docs)}")
+            status = "partial" if unread_tabs else "complete"
+            print(f"\nDiscovery {status}. Documents known: {len(docs)}")
             by_cat = {}
             for d in docs:
                 by_cat.setdefault(d.category, []).append(d)
@@ -1110,7 +1112,7 @@ class App:
                 print(f"  !! {opened.reason}. Marked for manual review.")
                 return
             out_path = opened.pdf
-            log.info("Opened the ZIP for %s", doc.title)
+            log.info("Opened a ZIP containing one PDF")
 
         self._path_claims.setdefault(out_path, set()).add(
             site.folder_key(site.tab_folder(doc.tab)) if doc.tab else "")
