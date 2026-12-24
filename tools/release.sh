@@ -6,7 +6,7 @@
 #
 # It reads which commit the tag names, here and on GitHub, which must be the
 # same one. It waits for a Tests run of that commit to succeed and stops if
-# none does, so a red commit is never published. Then it finds the two
+# none does, so a red commit is never published. Then it finds the required
 # package runs built from the tag at that commit, waits for them if they are
 # still going, reads each run's commit again just before downloading its
 # artifacts, checks every file against the checksums the runs published, and
@@ -27,7 +27,7 @@
 # release goes out with every download or not at all.
 #
 # A suffixed prerelease, such as 0.31.0-kroger.1, ships Mac and Server
-# only, and its Downloads section names no Windows file. Signing takes
+# only, and its Downloads section names no Windows or Ubuntu file. Signing takes
 # plain N.N.N versions alone, as the signing PC's job check and the
 # workflow's names do, and widening all of them for a prerelease was not
 # worth it.
@@ -54,8 +54,10 @@ fi
 # may. Published as a stable release, it would also move the Server image's
 # latest tag, so it is refused rather than made a prerelease unasked.
 PRERELEASE=0
+DRAFT=0
 for arg in ${EXTRA[@]+"${EXTRA[@]}"}; do
   [ "$arg" = "--prerelease" ] && PRERELEASE=1
+  [ "$arg" = "--draft" ] && DRAFT=1
 done
 case "$VERSION" in
   *-*)
@@ -196,6 +198,7 @@ if [ "$WINDOWS" = 1 ]; then
     || { echo "the Windows signing record in .release/windows-signing/$VERSION/final is not $TAG's, so nothing was published" >&2; exit 1; }
 fi
 PACKAGES=("macOS package")
+UBUNTU_ARTIFACT="$("$PY" "$ASSETS_PY" ubuntu-artifact "$VERSION" | tr -d '\r')"
 
 echo "waiting for the Tests run and the package runs on $TAG ($SHA) ..."
 id="$(take_run "Tests")" || { echo "stopped before anything was downloaded or published" >&2; exit 1; }
@@ -225,6 +228,27 @@ for f in "$WORK"/*/*/PaperPull-"$VERSION"-setup.exe \
          "$WORK"/*/*/PaperPull-"$VERSION"-x86_64.dmg; do
   [ -f "$f" ] && cp "$f" "$WORK/flat/"
 done
+
+UBUNTU_RUN=""
+if [ -n "$UBUNTU_ARTIFACT" ]; then
+  UBUNTU_RUN="$(take_run "Ubuntu package")" || exit 1
+  UBUNTU_API="repos/{owner}/{repo}/actions/runs/$UBUNTU_RUN"
+  before="$("$GH" api "$UBUNTU_API" --jq '[.head_sha,.head_branch,.event,.status,.conclusion,.run_attempt] | join(" ")' | tr -d '\r')"
+  case "$before" in
+    "$SHA $TAG push completed success "*) UBUNTU_ATTEMPT="${before##* }" ;;
+    *) echo "the Ubuntu workflow run changed before download" >&2; exit 1 ;;
+  esac
+  [[ "$UBUNTU_ATTEMPT" =~ ^[1-9][0-9]*$ ]] || exit 1
+  dir="$WORK/Ubuntu package"
+  rm -rf "$dir"; mkdir -p "$dir"
+  artifact="$("$GH" api "$UBUNTU_API/artifacts" --jq '.artifacts[] | select(.expired == false) | .name' | tr -d '\r')"
+  [ "$artifact" = "$UBUNTU_ARTIFACT" ] || { echo "the expected Ubuntu artifact is missing, duplicated or expired" >&2; exit 1; }
+  "$GH" run download "$UBUNTU_RUN" --name "$UBUNTU_ARTIFACT" -D "$(winpath "$dir/$UBUNTU_ARTIFACT")" >/dev/null
+  after="$("$GH" api "$UBUNTU_API" --jq '[.head_sha,.head_branch,.event,.status,.conclusion,.run_attempt] | join(" ")' | tr -d '\r')"
+  [ "$before" = "$after" ] || { echo "the Ubuntu workflow run changed during download" >&2; exit 1; }
+  UBUNTU_DIGEST="$("$PY" "$ASSETS_PY" ubuntu "$VERSION" "$SHA" "$UBUNTU_RUN" "$UBUNTU_ATTEMPT" \
+    "$(pypath "$dir")" "$(pypath "$WORK/flat")" | tr -d '\r')" || exit 1
+fi
 
 # Each platform's files are checked against that platform's own checksums,
 # the Windows files against the signing record's list and each Mac file
@@ -292,11 +316,33 @@ ls -1 "$WORK/flat"
 # The notes as written, ending with what each download is for.
 "$PY" "$ASSETS_PY" notes "$VERSION" "$(pypath "$NOTES")" "$(pypath "$WORK/notes.md")"
 
-echo
-echo "publishing $TAG ..."
-"$GH" release create "$TAG" --title "PaperPull $VERSION" --notes-file "$(winpath "$WORK/notes.md")" \
-  ${EXTRA[@]+"${EXTRA[@]}"} "${ASSETS[@]}"
-
+if [ -n "$UBUNTU_RUN" ]; then
+  printf '\nUbuntu build and checksum from the [build run](https://github.com/rheeloaded/paperpull/actions/runs/%s/attempts/%s) for this [source commit](https://github.com/rheeloaded/paperpull/tree/%s).\n' \
+    "$UBUNTU_RUN" "$UBUNTU_ATTEMPT" "$SHA" >> "$WORK/notes.md"
+  if "$GH" release view "$TAG" >/dev/null 2>&1; then
+    echo "$TAG already has a release. The existing assets were left in place." >&2
+    exit 1
+  fi
+  "$GH" release create "$TAG" --title "PaperPull $VERSION" --notes-file "$(winpath "$WORK/notes.md")" \
+    ${EXTRA[@]+"${EXTRA[@]}"} --draft --verify-tag "${ASSETS[@]}"
+  endpoint="$("$GH" release view "$TAG" --json apiUrl --jq .apiUrl | tr -d '\r')"
+  case "$endpoint" in
+    https://api.github.com/repos/*/releases/[0-9]*) ;;
+    *) echo "could not identify the draft release. It remains a draft." >&2; exit 1 ;;
+  esac
+  "$GH" api "${endpoint#https://api.github.com/}" |
+    "$PY" "$ASSETS_PY" verify-release "$VERSION" "$UBUNTU_DIGEST" draft
+  if [ "$DRAFT" = 1 ]; then
+    echo "$TAG is a verified draft."
+    exit 0
+  fi
+  "$GH" release edit "$TAG" --draft=false
+  "$GH" api "${endpoint#https://api.github.com/}" | "$PY" "$ASSETS_PY" verify-release "$VERSION" "$UBUNTU_DIGEST" public
+else
+  echo "publishing $TAG ..."
+  "$GH" release create "$TAG" --title "PaperPull $VERSION" --notes-file "$(winpath "$WORK/notes.md")" \
+    ${EXTRA[@]+"${EXTRA[@]}"} "${ASSETS[@]}"
+fi
 "$GH" release view "$TAG" --json isDraft,isPrerelease,assets \
   --jq '{draft: .isDraft, prerelease: .isPrerelease, assets: [.assets[] | "\(.name) shown as \(.label)"]}'
 rm -rf "$WORK"

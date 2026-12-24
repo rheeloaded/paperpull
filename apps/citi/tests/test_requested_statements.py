@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import storage  # noqa: F401  binds this provider's AppSpec
 import citi_docs
 import citi_site as site
+from paperpull_core.run_reporting import ListNotRead
 from paperpull_core import listing
 from paperpull_core import storage as core_storage
 from paperpull_core.models import State
@@ -268,7 +269,8 @@ def test_an_answer_without_a_start_date_is_a_list_not_read(make_app, capsys):
     page = Page(regular={CARD["accountId"]: _regular("09/22/2026")},
                 requested={CARD["accountId"]: _requested(_entry("202010"), start=None)})
     app = make_app(page)
-    app.cmd_discover(quiet=True)
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
     assert _by_month(app) == {}
     assert listing.last(app) == listing.STOPPED
     assert "did not give the requested statements list" in capsys.readouterr().out
@@ -279,7 +281,8 @@ def test_an_answer_without_a_start_date_is_a_list_not_read(make_app, capsys):
 def test_the_measured_empty_answer_without_a_start_date_is_not_none_requested(make_app):
     page = Page(requested={CARD["accountId"]: _requested(start=None)})
     app = make_app(page)
-    app.cmd_discover(quiet=True)
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
     assert listing.last(app) == listing.STOPPED
 
 
@@ -291,7 +294,8 @@ def test_the_measured_empty_answer_without_a_start_date_is_not_none_requested(ma
 def test_any_other_odd_answer_is_a_list_not_read(make_app, answer):
     page = Page(requested={CARD["accountId"]: answer})
     app = make_app(page)
-    app.cmd_discover(quiet=True)
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
     assert listing.last(app) == listing.STOPPED
 
 
@@ -309,7 +313,8 @@ def test_a_list_not_read_never_marks_a_known_one_no_longer_listed(make_app):
     make_app(page).cmd_discover(quiet=True)
     page.requested = {CARD["accountId"]: _requested(start=None)}
     app = make_app(page)
-    app.cmd_discover(quiet=True)
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
     key = next(iter(_by_month(app).values()))
     assert key["state"] == State.DISCOVERED.value
 
@@ -469,7 +474,8 @@ def test_an_odd_regular_answer_leaves_the_requested_list_unread(make_app):
     page = Page(regular={CARD["accountId"]: _json({"errors": ["x"]}, status=500)},
                 requested={CARD["accountId"]: _requested(_entry("202010"))})
     app = make_app(page)
-    app.cmd_discover(quiet=True)
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
     assert _by_month(app) == {}
     assert listing.last(app) == listing.STOPPED
     assert not any(u == site.API_REQUESTED for u, _b in page.calls)
@@ -638,3 +644,38 @@ def test_a_list_that_still_has_entries_still_says_one_is_gone(make_app):
     states = {r["archived_month"]: (app.progress.get(k) or r)["state"]
               for k, r in app.discovery.data.items() if r.get("archived_month")}
     assert states["202010"] == State.NO_LONGER_LISTED.value
+
+
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
+def test_discovery_stops_with_a_partial_list(make_app, capsys, mode):
+    page = Page(regular={CARD["accountId"]: _regular("09/22/2026")},
+                requested={CARD["accountId"]: _requested(start=None)})
+    app = make_app(page)
+
+    with pytest.raises(ListNotRead):
+        if mode == "discover":
+            app.cmd_discover()
+        elif mode == "pilot":
+            app.cmd_pilot()
+        else:
+            app.cmd_run("all")
+    assert listing.last(app) == listing.STOPPED
+    assert "Discovery complete" not in capsys.readouterr().out
+    [key] = app.discovery.data
+    assert app.discovery.get(key)["date"] == "2026-09-22"
+    if mode != "discover":
+        assert len(page.pdf_bodies()) == 1
+        saved = app.progress.get(key)
+        assert saved["state"] == State.COMPLETED.value
+        assert Path(saved["pdf_path"]).read_bytes() == PDF
+
+
+@pytest.mark.parametrize("answer", [{}, []])
+def test_an_unfamiliar_successful_regular_list_leaves_the_marker_unread(make_app, answer):
+    page = Page(cards=(CARD, OTHER), regular={CARD["accountId"]: _json(answer),
+                OTHER["accountId"]: _regular("09/22/2026")})
+    app = make_app(page)
+    app.cmd_run("all")
+    assert listing.last(app) == listing.STOPPED
+    assert len(page.pdf_bodies()) == 1
+    assert not any(u == site.API_REQUESTED and b["accountId"] == CARD["accountId"] for u, b in page.calls)

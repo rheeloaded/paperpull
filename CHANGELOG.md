@@ -9,16 +9,119 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Security
+- **The packages and the server image take pypdf 7.4.2.**
+  pypdf 6.21.4 has CVE-2026-150312, where a crafted PDF's CMap entries can 
+  use excessive memory while loading; it was fixed in 7.2.0.
+  PaperPull already isolates each PDF with a two-minute and 1 GB limit.
+  All install paths now require at least 7.4.2, and the refreshed locks
+  also update transitive dependencies.
+
 ### Added
 
+- PaperPull has a desktop package for Ubuntu 24.04 LTS amd64, with Google Chrome stable for provider sign-in.
 - **Rocket Mortgage, a first shell for a tester (#387, thanks @ValoraProperties).**
   Add it from the panel, sign in with Open sign-in window, then press Record
   steps (More, then Get help) and make one trip to a document. The shell
   opens Rocket Mortgage's site, presses nothing and lists or downloads
   nothing yet.
+- The new guide to adding a provider shows how to run the panel without
+  refreshing your installed apps or reusing their sign-in windows. Record
+  steps reminds you to check the recording and remove or hide private
+  details before attaching it to the provider's issue on GitHub.
 
 ### Fixed
 
+- AOK checks the Postfach list before each PDF, even in a single-page inbox,
+  and stops if the list changed. A single-page inbox can return the same
+  messages in a different order without stopping the download. Run All checks
+  numbered pages twice and stops if a dialog appears, including inside a
+  frame, or if paging cannot finish safely (#303, thanks @OberstK).
+- AOK downloads continue when the tab refreshes a single-page inbox and
+  returns the same list during the check before a PDF.
+- AOK downloads continue when a single-page inbox refresh finishes within five
+  seconds and returns the same messages, even in a different order.
+- T-Mobile waits for slow bill batches before finishing and reports when the
+  bill history could only be read partway.
+- Stripe keeps saving later invoices when a refused invoice leaves the list
+  and accepts an empty final page. Wells Fargo uses limited download slots
+  for the account's statements when they replace older records. AT&T accepts
+  redirected bill history, T-Mobile finishes when Show more is disabled,
+  and PG&E accepts a bill history picker with no numbered pages.
+- Stripe keeps saving later invoices when an invoice download and the tax
+  settings page are refused. T-Mobile reaches older bills past batches without
+  detailed bills. PG&E keeps a fully read history complete if it cannot return
+  to page one, and AT&T accepts an empty history response.
+- AT&T keeps pending bills after a failed history read. PG&E and State Farm
+  keep reachable older documents, and Stripe saves invoices when its tax page
+  refuses to open.
+- When a provider's list stops partway through, PaperPull downloads the eligible
+  documents it found and asks you to read the list again. PG&E keeps the bills
+  in view if the first page cannot open. Empty years, accounts without tax
+  forms and unavailable ADP worker IDs can finish normally.
+- PayPal finds and downloads statements when Next or Previous opens a new
+  statements page.
+- Record steps keeps later request details and answers private after a sign-in
+  sends a user ID and a numbered password field (#399).
+- Record steps protects codes prompted for in alerts, keeps provider downloads
+  and known statement viewers opened in fresh tabs, and preserves control
+  names after ordinary preferences requests and on buttons with counts (#399).
+- Record steps leaves a key unnamed on every page: one letter or digit in any
+  script, on its face, in its name, in its picture, or in a radio button's
+  value or beside it. It never records a key's place among other keys, its row
+  on a pad, which form a key sent, its name in an address, a letter chosen
+  with a radio button, or the choice in a dropdown beside a password prompt. A
+  PIN pad of buttons, links or pictures, a pad named "Enter your PIN", and a
+  password shown as it is typed hide request details and later control names,
+  also in pages opened after them. A request is checked by its field names
+  without decoding any value, and one whose names cannot be checked is not
+  read. A name that only mentions a password, such as showPasswordHelp, hides
+  that request alone. A search in an address leaves as its shape, and a status
+  line that repeats a search is not read. Icon buttons named in words, buttons
+  such as Download or a Next that sends a page number, links such as "3
+  Documents", Chase dashboards, statement filters and page navigation stay
+  readable. Tabs that first land off the provider's site need a recorded
+  opener. Record still reads a JSON answer whole before keeping only its
+  shape, keeps other address values that are on PaperPull's word list, and
+  cannot recognize every way a page can draw a keypad or echo a search, so
+  read the file before you share it (#399).
+- Record steps follows provider tabs you open yourself, starts fresh after
+  you stop, and protects fields labeled PIN code (#399).
+- comdirect stops for PostBox approval prompts, leaves documents with split
+  unread badges untouched, and includes read documents with split titles.
+- comdirect leaves PostBox documents with split “Nicht gelesen” badges unread.
+- comdirect reads past ordinary PostBox panels, stops for active sidebar
+  filters and prompts to approve or scan with a photoTAN app or reader, and
+  leaves documents with split or adjacent unread badges untouched (#259,
+  thanks @OberstK).
+- American Express keeps amounts on the next line out of statement card
+  numbers and resumes downloads from an unmasked card ending when the
+  switcher lists no options.
+- American Express reaches numbered cards from Overview and skips accounts
+  without a number, including on Resume. Discover, Run All and Resume stop
+  when cards share an ending. Card switches recognize masked endings with
+  a hyphen. The app checks grouped card numbers at their ends even across
+  line breaks and discards a wrong-card PDF if Manual Review cannot take it
+  (#400, thanks @chasedeluca).
+- CHECK24 Resume skips a missing short-route travel PDF even if a deep-route
+  PDF has matching details. Short-route documents keep their dates and refresh
+  their links when the activity address changes.
+- CHECK24 keeps travel documents available from the short route when the deep
+  route repeats them or gives an expired link. It asks you to sign in again
+  if the short route refuses access during a download.
+- CHECK24 reads documents from both travel routes and from energy contracts
+  on its other subdomains. It keeps separate travel PDFs with matching details,
+  remembers previously listed short-route documents, and can refresh and
+  download them if the deep route fails. It ignores disabled Next controls
+  when checking for more results (#290), thanks @OberstK.
+
+- The Ubuntu installer is smaller after removing unused Tcl/Tk libraries and scripts.
+- On Ubuntu, the panel shows update and removal notices in its usual style
+  and quits once current work finishes. PaperPull opens sign-in tabs only in
+  the Chrome session it verified, even when the account's folder name contains
+  spaces, and shows which sign-in button to press and when the window has
+  closed. Accounts following the default Documents folder follow a new
+  Documents folder when you set one and return to the default when you clear it.
 - **PayPal no longer skips the later of two reports with the same dates
   (#384).** A report made before its period ended can hold less than one made
   after, and both carry the same dates. When two ready reports share their
@@ -70,6 +173,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
 - Chase Diagnose keeps the documents page field, NetBenefits Diagnose follows
   Tax Forms even when Tax is in the owner's name, and Capital One keeps the
   wording of search errors while masking the owner's name.
+
+- **PayPal keeps your statement records and files when it cannot check the
+  reports list (#346, #307).** Resume goes back to page one when only Next is
+  available. Paging can continue once a Loading row clears, and a table that
+  never draws leaves the statement's record alone. PaperPull keeps reading
+  when Next opens a new page. The list can arrive before the page finishes
+  loading. If the reports page fails after PayPal shows business settings, the
+  run names the settings page. Diagnose uses the same monthly answer throughout.
 
 ## [0.81.0] - 2026-12-20
 

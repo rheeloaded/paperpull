@@ -69,7 +69,7 @@ def test_the_owner_is_private_when_a_filename_is_printed(named_bill_app, capsys,
 
 def test_the_pilot_keeps_the_owner_out_of_the_pdf_row(named_bill_app, monkeypatch, capsys):
     app, bill = named_bill_app("June Price", "--pilot")
-    monkeypatch.setattr(app, "cmd_discover", lambda: None)
+    monkeypatch.setattr(app, "cmd_discover", lambda **_: None)
     monkeypatch.setattr(app, "_select", lambda **_: [bill])
 
     app.cmd_pilot()

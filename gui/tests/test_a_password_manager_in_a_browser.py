@@ -308,7 +308,9 @@ def test_the_guide_opens_the_sign_in_window_without_a_watcher(panel):
     _accept(panel)
     panel.click("#pm-signin")
     # The same call as Get help's button, which sets no `then`, so nothing follows the window.
-    assert panel.evaluate("window.asked") == [["Fidelity\nsecond", "login", ["onDone", "stay", "watch"], None, False]]
+    # It names its button, which Ubuntu's Chrome check tells the person to press again.
+    assert panel.evaluate("window.asked") == [["Fidelity\nsecond", "login", ["onDone", "signinButton", "stay", "watch"],
+                                               None, False]]
     assert "Opening the sign-in window" in panel.evaluate("document.getElementById('pm-signsay').textContent")
 
 

@@ -158,9 +158,9 @@ def test_a_refused_tax_list_keeps_the_statements_and_the_listing_unfinished(
     """Case 1."""
     app = make_app(tmp_path, monkeypatch, s_routes())
     capsys.readouterr()
-    n_new = app.cmd_discover(quiet=True)
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
     out = capsys.readouterr().out
-    assert n_new == 4
     statements = records(app)
     assert len(statements) == 4 and not records(app, "Tax")
     assert {v["state"] for v in statements.values()} == {State.DISCOVERED.value}
@@ -174,7 +174,8 @@ def test_the_tax_list_is_asked_once_and_the_statements_list_proves_the_session(
         tmp_path, monkeypatch):
     """Case 2."""
     app = make_app(tmp_path, monkeypatch, s_routes())
-    app.cmd_discover(quiet=True)
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
     assert app.routed.asked == [(site.STATEMENTS_API, "application/json"),
                                 (site.TAX_API, "application/json"),
                                 (site.STATEMENTS_API, "application/json")]
@@ -200,7 +201,8 @@ def test_tax_records_are_left_exactly_as_they_were(tmp_path, monkeypatch):
         return json.loads(path.read_text(encoding="utf-8"))
     before_p = json.dumps(on_disk(app.paths.progress_json)[saved.key], sort_keys=True)
     before_d = json.dumps(on_disk(app.paths.discovery_json)[listed.key], sort_keys=True)
-    app.cmd_discover(quiet=True)
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
     app.progress.save()
     app.discovery.save()
     progress, discovery = on_disk(app.paths.progress_json), on_disk(app.paths.discovery_json)
@@ -226,11 +228,13 @@ def test_a_retried_discover_stays_unfinished_until_the_tax_list_answers(
         tmp_path, monkeypatch, capsys):
     """Case 5."""
     app = make_app(tmp_path, monkeypatch, s_routes())
-    app.cmd_discover(quiet=True)
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
     first = json.dumps(records(app), sort_keys=True)
     capsys.readouterr()
     app2 = make_app(tmp_path, monkeypatch, s_routes())
-    assert app2.cmd_discover(quiet=True) == 0
+    with pytest.raises(ListNotRead):
+        app2.cmd_discover(quiet=True)
     out = capsys.readouterr().out
     assert json.dumps(records(app2), sort_keys=True) == first
     assert listing.last(app2) == listing.STOPPED
@@ -246,7 +250,8 @@ def test_a_scoped_discover_never_leaves_the_note_complete(tmp_path, monkeypatch)
     whole.cmd_discover(quiet=True)
     assert listing.last(whole) == listing.COMPLETE
     app = make_app(tmp_path, monkeypatch, s_routes(), "--year", "2026")
-    app.cmd_discover(quiet=True)
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
     assert {v["period"] for v in records(app).values()} >= {"2026-10", "2026-09", "2026-08"}
     assert listing.last(app) != listing.COMPLETE
 
@@ -278,7 +283,8 @@ def test_pilot_saves_the_newest_two_and_says_the_tax_line(tmp_path, monkeypatch,
     """Case 8."""
     StrictDelivery().install(monkeypatch)
     app = make_app(tmp_path, monkeypatch, s_routes(), config={"pilot_count": 2})
-    app.cmd_pilot()
+    with pytest.raises(ListNotRead):
+        app.cmd_pilot()
     out = capsys.readouterr().out
     done = {v["period"]: v["state"] for v in app.progress.data.values()}
     assert done == {"2026-10": State.COMPLETED.value, "2026-09": State.COMPLETED.value}
@@ -292,7 +298,8 @@ def test_resume_takes_what_is_left_and_still_stops_until_the_tax_list_answers(
     """Case 9."""
     StrictDelivery().install(monkeypatch)
     app = make_app(tmp_path, monkeypatch, s_routes())
-    app.cmd_discover(quiet=True)
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
     for key, rec in records(app).items():
         if rec["period"] in ("2026-10", "2025"):
             app.progress.update(key, dict(rec, state=State.COMPLETED.value, downloaded_ok=True,
@@ -417,7 +424,8 @@ def test_a_resume_after_a_list_that_stopped_otherwise_keeps_the_core_words(
     """A refusal is not taken for the cause of a later listing that stopped
     for another reason. That Resume ends as every app's does."""
     refused = make_app(tmp_path, monkeypatch, s_routes())
-    refused.cmd_discover(quiet=True)
+    with pytest.raises(ListNotRead):
+        refused.cmd_discover(quiet=True)
     broken = make_app(tmp_path, monkeypatch, {
         site.STATEMENTS_API: [answer(200, json={"items": "x"})], site.TAX_API: [NO_FORMS]})
     with pytest.raises(SystemExit):
@@ -523,7 +531,8 @@ def test_off_a_refused_resume_says_the_line_too(tmp_path, monkeypatch, capsys):
 def test_a_value_that_is_not_a_bool_true_is_off(tmp_path, monkeypatch, capsys, value):
     app = make_app(tmp_path, monkeypatch, s_routes(), config={"no_tax_section": value})
     assert app.no_tax_section is False
-    app.cmd_discover(quiet=True)
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
     assert listing.last(app) == listing.STOPPED
     assert tax_asked(app) == [site.TAX_API]
 
@@ -944,7 +953,8 @@ def test_a_reread_that_does_not_prove_the_session_stops_as_signed_out(
 def test_the_rule_keys_on_the_call_never_the_body(tmp_path, monkeypatch, capsys, tax):
     """Case 17."""
     app = make_app(tmp_path, monkeypatch, s_routes(tax=tax))
-    assert app.cmd_discover(quiet=True) == 4
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
     assert listing.last(app) == listing.STOPPED
     assert capsys.readouterr().out.count(TAX_LINE) == 1
 
@@ -985,7 +995,8 @@ def test_nothing_of_the_refusal_reaches_a_file_or_the_screen(
     StrictDelivery().install(monkeypatch)
     with caplog.at_level(logging.INFO):
         app = make_app(tmp_path, monkeypatch, s_routes(), real_failure=True)
-        app.cmd_discover(quiet=True)
+        with pytest.raises(ListNotRead):
+            app.cmd_discover(quiet=True)
         (tmp_path / "run").mkdir()
         run = make_app(tmp_path / "run", monkeypatch, s_routes(), real_failure=True)
         with pytest.raises(ListNotRead):
@@ -1054,3 +1065,13 @@ def test_a_note_that_cannot_be_looked_for_counts_as_there(tmp_path, monkeypatch,
     out = " ".join(capsys.readouterr().out.split())
     assert "everything in scope is complete" not in out, out
     assert "no_tax_section on" in out, out
+
+
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, capsys):
+    app = make_app(tmp_path, monkeypatch, s_routes())
+
+    with pytest.raises(ListNotRead):
+        app.cmd_discover()
+    assert listing.last(app) == listing.STOPPED
+    assert "Discovery complete" not in capsys.readouterr().out
+    assert len(statement_keys(app)) == 4

@@ -303,3 +303,25 @@ def test_a_run_never_remembers_another_bill_as_one_it_could_not_find(history, tm
     assert not rec.get("downloaded_ok")
     assert not list(tmp_path.glob("*.pdf"))
     assert _seen(page) == []
+
+
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
+    from unittest.mock import Mock
+    from paperpull_core import listing, testkit
+
+    app = testkit.receipt_app(app_mod, tmp_path, default_start_date="")
+    page = Mock()
+    button = page.get_by_role.return_value.first
+    page.get_by_role.return_value.count.return_value = 1
+    button.is_visible.return_value = True
+    button.is_disabled.return_value = False
+    button.click.side_effect = TimeoutError
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "_panel_dates", lambda page: ["2025-06-30"])
+
+    testkit.check_partial_listing(app, mode)
+    assert len(app.discovery.data) == 1
+    assert listing.last(app) == listing.STOPPED

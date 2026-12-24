@@ -87,7 +87,7 @@ class Document:
         self.downloaded_ok = kw.get("downloaded_ok", False)
         self.href = href
         self.row_index = row_index
-        self.page_number = int(page_number or kw.get("page_number", 1))
+        self.page_number = int(page_number or 1) if page_number is not None else None
         self.confidence = confidence
         self.state = kw.get("state", State.DISCOVERED.value)
         self.pdf_filename = kw.get("pdf_filename", "")
@@ -322,7 +322,7 @@ class App:
             return False
         return True
 
-    def cmd_discover(self, quiet: bool = False) -> int:
+    def cmd_discover(self, quiet: bool = False, *, finish: bool = True) -> int:
         # A listing that stops on the way, however it stops, is noted as one
         # that stopped, for Resume (paperpull_core.listing).
         listing.started(self)
@@ -338,7 +338,8 @@ class App:
                 # clean, as a Resume after it does (paperpull_core.listing).
                 raise SystemExit(0)
         self.check_session(page)
-        raw_docs = site.collect_download_docs(page)
+        unread = []
+        raw_docs = site.collect_download_docs(page, unread=unread)
         log.info("PG&E: %d bill row(s) across the history", len(raw_docs))
         n_new = 0
         for rd in raw_docs:
@@ -365,7 +366,7 @@ class App:
                 rec["state"] = State.DISCOVERED.value
                 self.discovery.update(doc.key, rec, save=False)
                 n_new += 1
-            else:
+            elif doc.page_number is not None:
                 # The row can move between runs as bills post. Its position
                 # is refreshed, its state and history are not touched.
                 self.discovery.update(doc.key, {"row_index": doc.row_index,
@@ -374,9 +375,14 @@ class App:
         self.discovery.save()
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
-        listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
-        if not quiet:
+        if unread:
+            print("\n!! The PG&E bill history could not be read whole.")
+            print("   " + unread[0].capitalize() + ".")
+            listing.read_partial(self, finish=finish)
+        else:
+            listing.read_whole(self)
+        if not quiet and not unread:
             docs = [Document.from_dict(v) for v in self.discovery.data.values()]
             print(f"\nDiscovery complete. Documents known: {len(docs)} ({n_new} new)")
             years = {}
@@ -572,14 +578,16 @@ class App:
     def cmd_pilot(self):
         self.stats["mode"] = "pilot"
         print("PILOT MODE - limited supervised test run.\n")
-        self.cmd_discover()
+        self.cmd_discover(finish=False)
         docs = self._select(limit=self.args.max_docs or self.config.get("pilot_count", 5))
         if not docs:
+            listing.finish_partial(self)
             print("\nNo documents in scope to pilot. Run --diagnose.")
             return
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
         self._pilot_report(docs)
+        listing.finish_partial(self)
 
     def _pilot_report(self, docs: List[Document]):
         print("\n" + "=" * 70)
@@ -619,10 +627,11 @@ class App:
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
         self.stats["mode"] = mode_name
-        self.cmd_discover()
+        self.cmd_discover(finish=False)
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
+        listing.finish_partial(self)
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"

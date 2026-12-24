@@ -56,6 +56,7 @@ class FakeBusiness(B.Business):
         super().__init__(variant)
         # The statements address answers a sign-in page while this is set.
         self.signed_out = False
+        self.report_loads = 0
         self.routed, self.requested = [], []
         context.on("request", lambda r: self.requested.append(r.url))
         context.route("**/*", self._answer)
@@ -78,6 +79,7 @@ class FakeBusiness(B.Business):
                 B.SETTINGS, "<main><h1>Account access</h1><a href='/businessmanage/users'>"
                             "Manage users</a></main>"))
         elif path == B.REPORTS and self.reports_page:
+            self.report_loads += 1
             route.fulfill(status=200, content_type="text/html", body=self.page_html())
         elif path == B.LIST and req.method == "POST" and self.list_answers:
             self.unmarked += (req.headers or {}).get("x-csrf-token") != "invented-token"
@@ -170,6 +172,47 @@ def _run(monkeypatch, context, tmp_path, *flags, capsys, cfg=None):
 
 
 # -- the run -----------------------------------------------------------------
+
+@pytest.mark.parametrize("sign_in", [False, True], ids=["browser error page", "sign-in page"])
+def test_a_reports_page_that_does_not_open_leaves_the_statement_record_alone(
+        business, tmp_path, monkeypatch, capsys, sign_in):
+    fake, context = business
+    page = context.new_page()
+    page.goto(B.STATEMENTS)
+
+    def answer(route):
+        if sign_in:
+            route.fulfill(status=200, content_type="text/html",
+                          body=_moved_to("/signin", "<main>Sign in</main>"))
+        else:
+            route.abort("connectionrefused")
+
+    context.route(site.REPORTS_PAGE, answer)
+    _attach(monkeypatch, context)
+    args = paypal_docs.build_parser().parse_args(["--config", str(B.config(tmp_path))])
+    app = paypal_docs.App(args)
+    view = site.Reports(page)
+    view.take([(200, [{"reports": [B.ROWS[0]], "hasMore": False}])])
+    raw, = site.listing_of(view)
+    app._record_rawdoc(raw, site.REPORTS_PAGE)
+    doc, = app._select()
+    app._record(doc, paypal_docs.State.FAILED, notes="Earlier attempt")
+    paths = app.paths.discovery_json, app.paths.progress_json
+    before = [p.read_bytes() for p in paths]
+
+    with pytest.raises(SystemExit):
+        app.process([doc])
+
+    out = capsys.readouterr().out
+    if sign_in:
+        assert "Sign in again" in out
+    else:
+        assert page.url.startswith("chrome-error:")
+        assert "business statements page did not load" in out
+        assert "Sign in again" not in out
+    assert [p.read_bytes() for p in paths] == before
+    assert not B.statements(tmp_path) and not fake.pressed
+
 
 def test_a_business_accounts_ready_statements_are_pressed_for_and_saved(
         business, tmp_path, monkeypatch, capsys):
@@ -604,19 +647,23 @@ def test_a_business_runs_failure_file_counts_the_business_pages_own_selectors(
 
 # -- a list of more than one page ---------------------------------------------------
 
-def test_a_list_of_two_pages_is_paged_by_its_own_next_control(business, tmp_path,
-                                                              monkeypatch, capsys):
+@pytest.mark.parametrize("previous", [True, False], ids=["with Previous", "Next only"])
+def test_a_list_of_two_pages_is_paged_by_its_own_next_control(
+        business, tmp_path, monkeypatch, capsys, previous):
     fake, context = business
     later = B.OTHER_ID + "6"
     fake.pages = [B.ROWS, [B.row(later, "May 1, 2031 - May 31, 2031")]]
     fake.next = True
+    fake.previous = previous
     fake.shown[later] = B.shown("May 1, 2031 - May 31, 2031", "Jun 2, 2031", "PDF", "Ready",
                                 "download")
     fake.served[later] = B.MAY
     said, result, _ = _run(monkeypatch, context, tmp_path, "--all", "--yes", capsys=capsys)
     saved = B.statements(tmp_path)
-    assert saved.get("2031-05-31 PayPal Monthly Statement.pdf") == B.MAY, said
-    assert len(saved) == 3 and not result["stopped"]
+    assert saved == {**B.FILED, "2031-05-31 PayPal Monthly Statement.pdf": B.MAY}, said
+    assert result["new_files"] == 3 and not result["stopped"]
+    if previous:
+        assert fake.report_loads == 2
     assert fake.flags == []
 
 

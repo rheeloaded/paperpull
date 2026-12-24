@@ -628,6 +628,29 @@ def test_no_setting_that_names_a_computer_travels_for_any_provider():
     assert not seen, seen
 
 
+def test_ubuntu_history_import_is_explicit_and_keeps_the_source(panel, tmp_path, monkeypatch):
+    # File work is synchronous in this synthetic panel.
+    async def run_here(fn, *args):
+        return fn(*args)
+    monkeypatch.setattr(app_module.to_thread, "run_sync", run_here)
+    old = old_computer(tmp_path)
+    data = export()
+    snapshot = {p.relative_to(old): p.read_bytes() for p in old.rglob("*") if p.is_file()}
+    monkeypatch.setattr(app_module, "_ubuntu", lambda: True)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "Ubuntu data"))
+    ubuntu_settings = tmp_path / "ubuntu-config/settings.json"
+    monkeypatch.setattr(app_module, "_settings_path", lambda: ubuntu_settings)
+    root = app_module.apps_root()
+    assert not root.exists()
+    assert plan(data)["rows"]
+    assert not root.exists()
+    bring(data)
+    again = bring(data)
+    assert all(row.get("new", 0) == 0 for row in again["rows"])
+    assert (root / "Bank Statements/progress.json").is_file()
+    assert {p.relative_to(old): p.read_bytes() for p in old.rglob("*") if p.is_file()} == snapshot
+
+
 @pytest.mark.parametrize("folder", ["Alex Muster", "", "..", "../outside", "a/b", "a\\b",
                                      " trailing ", False])
 def test_ing_home_folder_travels_only_as_a_safe_relative_name(folder):

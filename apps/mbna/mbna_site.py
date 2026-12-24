@@ -59,9 +59,12 @@ URLS = {
     "login": BASE + "/waw/mbna/login",
 }
 
+RECORDING_ADVICE = ("Then check the recording for private details and attach it "
+                    "to issue #205.")
+
 # Diagnose writes this down, so a survey file says it came from a shell.
 NOT_MAPPED = ("MBNA is not built yet. This first build only opens "
-              "the site for a sign-in, and Record and Diagnose.")
+              "the site for a sign-in, and Record and Diagnose. " + RECORDING_ADVICE)
 
 
 def not_built_words() -> str:
@@ -73,9 +76,7 @@ def not_built_words() -> str:
         "nothing. This first build opens the site for you to sign in, and "
         f"nothing more. To help build it, sign in, then {after_sign_in(record=True)}, "
         "and click your way to one document the way you always do, then stop "
-        "the recording. The recording.json it writes in this provider's "
-        "Diagnostics folder is what the real app is built from. Read it "
-        "through, then attach it to issue #205 on GitHub. Every run but the "
+        f"the recording. {RECORDING_ADVICE} Every run but the "
         "sign-in, Record and the support report stops until it is built.")
 
 

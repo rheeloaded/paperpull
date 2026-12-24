@@ -1,16 +1,8 @@
 # Adding a provider
 
-No one person has accounts everywhere, so PaperPull grows when people add the
-providers *they* use. This guide walks you through building a new downloader
-app, using the same pattern every existing app shares. Budget a few evenings.
-Most of the work is figuring out how one specific site lays out its
-statements.
-
-If you just want a provider to *exist* but can't build it yourself, open a
-[provider request](https://github.com/rheeloaded/paperpull/issues/new/choose)
-instead, someone with that account may pick it up.
-
----
+[Start with the two ways to help](contribute/README.md). This page is
+the technical guide for someone building a provider. Claim it first and
+budget a few evenings. Never copy another app's working directory.
 
 ## The three non-negotiables
 
@@ -20,10 +12,10 @@ breaks any of them can't be merged.
 1. **Read-only, always.** Your app may only navigate, read a document list, and
    download PDFs the provider already generated. It must **never** click a
    control that pays, transfers, redeems, enrolls, disputes, or changes any
-   setting. Every clickable control is gated by two regexes in your
-   `*_site.py`: a blocklist (`FORBIDDEN_CONTROL_RE`) *and* a document allowlist
-   (`SAFE_DOC_CONTROL_RE`). A control must pass **both**. There is no code path
-   anywhere that submits a form or confirms a dialog, keep it that way.
+   setting. Never submit a form, confirm a dialog or change read status.
+   For every new press check the actual context, blocklist and allowlist
+   for all labels. Existing apps use several approaches. See
+   [SECURITY.md](../SECURITY.md) before borrowing one.
 2. **Never handle credentials.** The user signs in themselves in a real browser
    window, and your app *attaches* to that already-signed-in session over the Chrome
    DevTools Protocol. Your code never sees a password, never types into a login
@@ -37,14 +29,13 @@ breaks any of them can't be merged.
 
 ## How an app is built (60-second tour)
 
-Each app is a generic engine plus **one** provider-specific file:
+A provider usually spans at least three files.
 
-- `*_docs.py` / `*_receipts.py`, the engine: discovery, delete-safe state, PDF
-  validation, folders, the CLI (`--login/--discover/--pilot/--all/--resume/
-  --verify/--rename/--diagnose/--record`). **You rarely touch this.**
-- `*_site.py`, **everything provider-specific**: URLs, selectors, how to reach
-  the documents, how to list them, how to download one, plus the safety guards.
-  **This is the file you write.**
+- `*_docs.py` or `*_receipts.py` runs commands, manages discovery,
+  delete-safe state, validation and filing. Check its account keys and
+  delivery path for this provider.
+- `*_site.py` describes URLs, selectors, history and safety guards.
+  Some providers also have separate modules for particular routes.
 - `storage.py`, a short `AppSpec` declaration of your folders and CSV columns
   (step 4), and `document_rules.json`, the editable rules that turn a
   document's title into the summary in its file name.
@@ -64,103 +55,38 @@ Each app is a generic engine plus **one** provider-specific file:
 - `login.bat` opens that browser with a debugging port, and the app attaches
   to it over the Chrome DevTools Protocol.
 
-So your job is really to answer three questions for your provider, inside
-`*_site.py`:
-
-> **1. Where are the documents?** (navigate there)
-> **2. What documents exist?** (read the list, dates + titles)
-> **3. How do I download one?** (click/fetch → save a PDF)
-
----
-
-## Which provider is a good first build?
-
-Some sites are much friendlier than others. If this is your first PaperPull app,
-pick one that looks **easy**, and save the hard ones for later.
-
-**Easy (great first build)**, a portal that:
-- keeps you signed in across normal navigation (`page.goto` works, a
-  server-side cookie session), **and**
-- lists statements in a plain HTML table or list, **and**
-- has a direct "Download PDF" link that fires a real browser download, **and**
-- doesn't block a browser PaperPull drives (no endless "are you human" loop).
-
-Closest templates: **`redcard`**, **`tmobile`**, **`dominion`**. If your
-provider looks like these, you can likely be done in an afternoon.
-
-**Medium**, statements split across a year or period dropdown or pagination,
-several document types to classify, or a download that opens a blob in a new
-tab you have to `fetch()` (see `navyfederal`).
-
-**Hard (not a first project)**, bot detection that blocks Chromium (needs real
-Edge, `walmart`, `verizon`), an in-memory SPA session where `page.goto` logs
-you out (`amex`), print-only receipts with no download button, captured via
-`printToPDF` (`walmart`, `target`), or a portal whose session expires fast and
-silently (`redcard`).
-
-Not sure which bucket yours is in? Sign in, poke around the statements page for
-ten minutes, and check: does refreshing the URL keep you logged in, and does a
-statement have a real download link? Two yeses = easy.
-
 ## Step by step
 
-### 1. Clone the closest existing app
+### 1. Start a disabled shell
 
-Pick the app most like your provider and copy its folder to `apps/<yourslug>/`:
+Follow [the decision guide](contribute/decision-guide.md#for-the-assistant).
+The [generator](../tools/new_app.py) uses reviewed files from a first
+shell, builds the launchers, adds untested rows and a panel card, and
+registers the new name with the cross-app tests. It selects one
+[reference](app-patterns.md#representative-starting-points) for the
+observed behavior. A PDF button alone doesn't tell you how a file
+arrives, how far back the list goes or when a session expires.
 
-- **Receipts** (retailers), clone `amazon` or `target`.
-- **Statements** (banks, brokerages, cards, utilities, telecoms), clone
-  `redcard`, `tmobile` or `dominion` when the page lists statements with a
-  download link, or `fidelity` or `tsp` when the page fetches its list from
-  the site's own API.
+### 2. Check the settings
 
-Rename the two entry files to `<yourslug>_docs.py` / `<yourslug>_site.py` and do
-a find-and-replace of the old slug/name (watch for the provider's **full** name,
-e.g. "American Express" as well as "Amex", the token substitution misses it).
+The folder name, called the slug, determines the entry script. Confirm
+the port in `config.example.json` is unique across examples and below
+`paperpull_core.ports.PEOPLE_PORTS`. For a local command-line run, make
+a private `config.json` beside the example if missing. Use a fresh output
+folder and separate browser profile. Don't reuse another account's.
+Use `python paperpull.py --root apps <slug> login` from the checkout to
+avoid running an installed version. The browser belongs to the person.
 
-An app ships exactly two double-click files, `setup.bat` and `login.bat`
-(plus their `.command` twins, generated by `tools/make_unix_launchers.py`).
-Everything else, pilot, all, resume, verify, diagnose, is run through the
-repo-level `paperpull <yourslug> <command>`, which finds your app by its
-folder and the slug in its `*_docs.py` name. There is nothing to add for
-that, and please do not copy in `run_*.bat` files from an old checkout. A
-test refuses them.
+### 3. Observe one path
 
-### 2. Pick a free CDP port + set config
-
-Each app uses its own debugging port so several signed-in browsers can be open
-at once. Check the `cdp_url` in each `apps/*/config.example.json` for the
-ports already taken and use the next free one in your `config.example.json`
-and local `config.json`. Leave `output_dir` and `profile_dir` as `.` and
-`./browser-profile`, which is this app's own folder.
-
-### 3. Sign in and explore the live DOM
-
-This is where the real work is. Run `login.bat`, sign in yourself, open your
-statements page, and **leave the browser open**. Then attach and inspect, the
-download mechanism is the key unknown every time. Write a throwaway probe (see
-any app's history) or use `paperpull <yourslug> diagnose`, and answer:
-
-- What URL holds the document list? Does the session **survive `page.goto`**
-  (server-side cookie session) or only survive **click-navigation** (in-memory
-  SPA token, like Amex)?
-- How is the list structured, a table? cards? a year/period dropdown?
-  pagination or "load more"?
-- **How does a download actually happen?** This varies a lot (see Tips below).
-
-The quickest way to answer all three is a recording. Add your app in the
-panel with **Add a provider** and open its page. Click **More**, then **Get
-help**, sign in with **Open sign-in window** there, then press **Record
-steps** and click your way to one document. `recording.json` in the app's `Diagnostics` folder
-lists each press and every answer the page asked the site for, and typed
-values are never captured. [testing-a-provider.md](testing-a-provider.md)
-walks through it, and a recording is also how someone who has the account
-can help when you don't.
-
-**Take the document where the page already gets it.** When the recording
-shows the PDF arriving in an answer the page asked for, or as a blob, fetch
-it the same way from inside the page rather than waiting on a browser
-download. Under automation a download event is the least reliable way in.
+After sign-in, [record a trip](testing-a-provider.md#record-one-trip-to-a-document)
+in the panel or use the same command with `record` in place of `login`.
+[Check the recording](testing-a-provider.md#check-the-recording) and remove
+or hide anything private before attaching it to the provider's issue.
+Record steps observes actions and response shapes.
+Check list evidence, account boundaries, history and file identity yourself.
+If the provider's own page already receives the file, consider the same
+read-only route inside the page. Don't infer safety from one recording.
 
 ### 4. Declare the provider
 
@@ -178,9 +104,9 @@ install never grows a folder it can never fill.
 
 ### 5. Implement the site layer
 
-Rewrite `*_site.py` to answer the three questions. At minimum the engine expects
-these (names vary slightly by base app, match whatever your cloned `*_docs.py`
-calls):
+Map navigation, listing and delivery to the engine. The following are
+examples. An engine may instead use a DocumentRequest and delivery.deliver,
+place existing bytes, or render a receipt.
 
 | Function | Does |
 |---|---|
@@ -196,8 +122,8 @@ calls):
 
 Add provider-specific dangerous verbs to `FORBIDDEN_CONTROL_RE` (e.g. a card
 portal needs `redeem`, `balance transfer`, `cash advance`, and a utility needs
-`autopay`, `budget billing`). The tests in `tests/test_doc_types.py` assert a
-long list of money/account controls are refused. Keep them green.
+`autopay`, `budget billing`). Extend the refusal tests in the shell's
+`tests/test_spec.py` with every money or account control you encounter.
 
 **Anchor the verb stems on both sides.** Every one of the last four
 contributed providers arrived with `edit\s+` or `edit\b` in the blocklist,
@@ -221,30 +147,20 @@ until the guard is in the path.
 
 **Press with `paperpull_core.pressing.click`, not `locator.click()`.** It
 takes the page, the locator, a CSS selector the control matches, a few words
-naming it ("the View bill button for the bill of 2026-09-30") and your app's
+naming it ("the View bill button") and your app's
 word list. It reads the control the way a person sees it, presses it only
 when nothing sits on top of it, and stops the run rather than press when
 something is off. A plain `locator.click()` checks none of that.
 
 ### 7. Test it
 
-From the app folder, with the environment setup-all built active, which is
-`..\..\gui\.venv\Scripts\activate` (or `source ../../gui/.venv/bin/activate`
-on macOS).
+Start with invented tests for each new behavior. Run them from the
+app folder on the setup-all environment. From the repository root run
+the cross-app tests for the slug. Before submission run whole suites.
 
 ```
-python <slug>_docs.py --discover     # lists what it found
-python <slug>_docs.py --pilot        # downloads the newest few, then stops
-python -m pytest tests               # your app's own tests
-```
-
-Then, from the repository root with the same venv, the tests that run
-across every app. The whole core takes a while, so start with the tests
-that name your app, and run everything once before you open the PR.
-
-```
-python -m pytest core -k <slug>
-python tools/run_all_tests.py --suites <slug>,core,core-censuses-1,core-censuses-2,core-browsers
+python -m pytest core/tests -k <slug>
+python tools/run_all_tests.py --suites <slug>,core,core-censuses-1,core-censuses-2,core-browsers,gui
 ```
 
 Each suite runs in a pytest of its own. A pytest that reaches into two, such
@@ -262,23 +178,18 @@ empty file it left, that `new-this-run.txt` is replaced on every download
 run (even an empty one) and kept as it is by Discover, Verify, Rename and a
 dry run (`lists_what_it_saved`), and that `write_run_summary` ends with
 `report_run_result(s)` and `main` returns 130 on Ctrl+C, which is how the
-control panel tells a clean run from a bad one. The last two arrived
-after most contributors had cloned their template, and every provider merged
-since needed them added on the way in. Cloning from an app on the current
-`main` gives you all of it.
+control panel tells a clean run from a bad one.
 
-Verify the pilot PDFs open and look right, then re-run `--pilot` and confirm it
-reports **"already downloaded, skipping"** (delete-safe works).
+Follow [the supervised pilot](contribute/assistant.md#a-supervised-pilot).
+A first shell refuses listing and delivery. Only try a real sample once
+the route has been implemented and reviewed.
 
-### 8. Scrub and open a PR
+### 8. Scrub and open a draft
 
-`git status`, only source should be staged (no profile/config/PDFs/state). Add
-your provider to [PROVIDERS.md](../PROVIDERS.md) and the README's table, with
-its Country as the census expects it, and give it a short line in
-[gui/providers.json](../gui/providers.json) for the panel's welcome list, fill
-in the PR checklist, and open it. See [CONTRIBUTING.md](../CONTRIBUTING.md).
-
----
+Follow [the final checks](contribute/assistant.md#review-submission-or-help)
+and [CONTRIBUTING.md](../CONTRIBUTING.md). Review both provider rows, the
+card in [gui/providers.json](../gui/providers.json), permissions, launchers,
+census entries and every staged file. Report untested parts explicitly.
 
 ## Tips (hard-won, one app at a time)
 
@@ -367,8 +278,7 @@ in the PR checklist, and open it. See [CONTRIBUTING.md](../CONTRIBUTING.md).
   `core/tests/test_every_app_hands_playwright_a_pattern_it_can_read.py`
   follows each pattern back to where it is built and names the one.
 
-Read the `*_site.py` of the app closest to yours, it's the best template, and
-each one's top comment documents that provider's quirks.
+Use the selected reference as an example. Confirm each behavior independently.
 
 Further reading in this folder covers recordings and tester rounds
 ([testing-a-provider.md](testing-a-provider.md)), how a downloaded file is

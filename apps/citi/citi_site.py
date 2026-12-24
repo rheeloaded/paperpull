@@ -525,6 +525,9 @@ class Listing:
     read: List[str] = field(default_factory=list)
     empty: List[str] = field(default_factory=list)
     requested: dict = field(default_factory=dict)
+    # An unfamiliar successful regular list leaves its card unread. Only
+    # a failed request or an unread requested list also stops the command.
+    failed: bool = False
 
 
 def regular_list_read(answer: dict) -> bool:
@@ -571,6 +574,8 @@ def collect_listing(page) -> Listing:
             counts["cards sharing a name"] += 1
             continue
         if not regular_list_read(r):
+            if not 200 <= r.get("status", 0) < 300:
+                out.failed = True
             out.unread.append(acct["label"])
             continue
         if j.get("archivedStatementsEligibleFlag") is False:
@@ -578,6 +583,7 @@ def collect_listing(page) -> Listing:
             continue
         entries = requested_for(page, acct)
         if entries is None:
+            out.failed = True
             out.unread.append(acct["label"])
             continue
         out.read.append(acct["label"])

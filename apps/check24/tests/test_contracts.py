@@ -20,6 +20,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from pypdf import PdfWriter
@@ -31,7 +33,7 @@ import storage  # noqa: F401  binds this provider's AppSpec
 import check24_docs as app_mod
 import check24_site as site
 from paperpull_core import browser as browser_launcher
-from paperpull_core import listing, tabs, testkit
+from paperpull_core import failure, listing, tabs, testkit
 from paperpull_core.run_reporting import ListNotRead
 from paperpull_core.urls import sign_in_address
 
@@ -422,6 +424,43 @@ def test_a_control_that_brings_more_activities_is_never_called_whole(served, pag
         '<meta charset="utf-8"><main>%s</main><script>fetch("/zz/api/activities")</script>' % shows)
     assert len(site.collect_documents(page)) == 1
     assert site.list_is_whole() is whole
+
+
+def test_a_next_button_in_an_activities_footer_is_counted(served, page):
+    give(served, 1, document(11))
+    travel = "/zz/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    served.pages["/user/account/activities.html"] = (
+        '<main><ul><li><a href="%s%s">Reise</a></li></ul></main>'
+        '<footer><button>Next</button></footer><script>fetch("/zz/api/activities")</script>'
+        % (served.product, travel))
+    assert len(site.collect_documents(page)) == 1
+    assert not site.list_is_whole()
+    assert site.facts()["activities"]["with_a_paging_control"] == 1
+
+
+@pytest.mark.parametrize("control", [
+    '<button disabled>Next</button>',
+    '<a role="link" aria-disabled="true">Next</a>',
+], ids=["native", "aria"])
+def test_a_disabled_next_control_in_an_activities_footer_leaves_the_list_whole(served, page, control):
+    give(served, 1, document(11))
+    served.pages["/user/account/activities.html"] = (
+        '<main>%s</main><footer>%s</footer>'
+        '<script>fetch("/zz/api/activities")</script>' % (ROW, control))
+    assert len(site.collect_documents(page)) == 1
+    assert site.list_is_whole()
+
+
+def test_a_next_button_in_a_travel_contract_footer_is_counted(served, page):
+    travel = "/zz/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    give(served, 1, document(11))
+    served.activities[0]["link"]["link"] = served.product + travel
+    served.pages[travel] = (
+        '<main>%s</main><footer><button>Next</button></footer>'
+        '<script>fetch(location.pathname + "/documents")</script>' % LINK)
+    assert len(site.collect_documents(page)) == 1
+    assert not site.list_is_whole()
+    assert site.facts()["contracts"]["with_a_paging_control"] == 1
 
 
 TWICE = """<script>fetch('/zz/api/activities%s').then(() => fetch('/zz/api/activities'))</script>"""
@@ -1330,10 +1369,441 @@ def test_the_pilot_steps_name_columns_the_index_has():
 
 # -- what a failure file says of a link passed over (#290) ----------------------------------------
 
+def mock_activity_pages(monkeypatch, activities, documents, statuses=None):
+    answers = {REAL_ACTIVITIES_URL: (
+        "https://kundenbereich.check24.de/zz/api/activities", {"activities": activities})}
+    for link, rows in documents.items():
+        body = rows if isinstance(rows, dict) else {"success": True, "data": rows}
+        answers[link] = (link.split("?", 1)[0] + "/documents", body)
+
+    page = Mock()
+    session = page.context.new_cdp_session.return_value
+    session.send.return_value = {"frameTree": {"frame": {"id": "main"}}}
+    page.wait_for_function.return_value.json_value.return_value = "rows"
+    visited = []
+
+    def goto(url, **_):
+        if url != "about:blank":
+            paused = session.on.call_args.args[1]
+            paused({"requestId": "page", "frameId": "main", "request": {"url": url, "method": "GET"}})
+            if session.send.call_args.args[0] != "Fetch.continueRequest":
+                return
+            visited.append(url)
+            where, body = answers[url]
+            request = SimpleNamespace(method="GET", url=where)
+            response = SimpleNamespace(url=where, request=request, status=(statuses or {}).get(url, 200),
+                                       headers={"content-type": "application/json"},
+                                       body=lambda: json.dumps(body).encode())
+            listeners = dict(call.args for call in page.on.call_args_list)
+            for event, value in (("request", request), ("response", response), ("requestfinished", request)):
+                listeners[event](value)
+        page.url = url
+
+    page.goto.side_effect = goto
+    monkeypatch.setattr(tabs, "is_own", lambda candidate: candidate is page)
+    return page, visited
+
+
+def test_activity_links_open_travel_and_energy_contracts_on_their_own_hosts(monkeypatch):
+    """The activity and document answers are made up, with the reported link shapes."""
+    travel = "https://zzzzzzzzz.check24.de/zz/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    energy = "https://zzzzzzzzzzzzz.zzzz.check24.de/zzzzz/%08d/zzzzzzz"
+    contracts = [travel] + [energy % n for n in range(2, 6)]
+    insurance = ("https://zzz.check24.de/zzzzzzzzzz/zzz/zorvex-%05d"
+                 "?zzz=1&xxxx=1&yyyy=1&zzzzzzzzzzzz=change&zzzzzzzz=1&xxxxx=1")
+    activities = [activity(1, link=travel, key="travel", label="Reise")]
+    activities += [activity(n, link=energy % n, zzzData={"orderId": "%08d" % n})
+                   for n in range(2, 6)]
+    activities += [activity(n, link=insurance % n, key="insurance") for n in (6, 7)]
+    activities += [
+        activity(8, link="https://zzzzzzzz.check24.de/zzzzzzzzzzzzz?zzzzzz=12345678&zzzzzzzzzzzz=q1",
+                 key="internet"),
+        activity(9, link="https://zzzzzzzz.check24.de/zzzzzzzzzzzzz/zzzzzz?zzzzzzzzzz=1&zzzzzzzzzzzz=",
+                 key="internet")]
+    page, visited = mock_activity_pages(monkeypatch, activities,
+                                        {link: [document(n)] for n, link in enumerate(contracts, 1)})
+    rows = site.collect_documents(page)
+    assert visited == [REAL_ACTIVITIES_URL, *contracts]
+    assert len(rows) == len({row["document_id"] for row in rows}) == 5
+    assert {row["account"] for row in rows} == {
+        "Reise " + contract_id(1)[-4:].upper(), "Strom 0002", "Strom 0003", "Strom 0004", "Strom 0005"}
+    facts = site.facts()
+    assert facts["contracts"]["named_by_the_activity"] == 5
+    activity_paths, _ = page.wait_for_function.call_args_list[0].kwargs["arg"]
+    assert all(re.fullmatch(activity_paths, site._path(link)) for link in contracts)
+    assert facts["skipped"] == {"names_an_action": 2, "another_address": 2}
+    refused, _, internet = facts["each_skipped"]
+    assert refused["times"] == 2
+    assert refused["forms"]["action_in"] == "query value"
+    assert refused["forms"]["action_list"] == "whole words" and refused["forms"]["action_entry"] == 5
+    assert internet["query_value_holds"] == ["numbers", "empty"]
+    assert not site.list_is_whole()
+
+
+def test_an_energy_link_with_the_long_host_label_second_is_read(monkeypatch):
+    link = "https://zzzz.zzzzzzzzzzzzz.check24.de/zzzzz/12345678/zzzzzzz"
+    page, visited = mock_activity_pages(monkeypatch, [activity(1, link=link)], {link: [document(1)]})
+    row, = site.collect_documents(page)
+    assert row["account"] == "Strom 5678"
+    assert visited == [REAL_ACTIVITIES_URL, link] and site.list_is_whole()
+
+
+def test_short_and_deep_travel_links_to_one_contract_keep_its_document(monkeypatch):
+    host = "https://zzzzzzzzz.check24.de"
+    short = host + "/zz/" + contract_id(1)
+    deep = host + "/zz/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    activities = [activity(n, link=link, key="travel", label="Reise")
+                  for n, link in enumerate((deep, short), 1)]
+    document_row = document(1)
+    page, visited = mock_activity_pages(monkeypatch, activities,
+                                        {short: [document_row], deep: [document_row]})
+    row, = site.collect_documents(page)
+    assert visited == [REAL_ACTIVITIES_URL, deep, short] and site.list_is_whole()
+    assert site._refused_load(short, asked=site._route_of(site.contract_of(deep))) == "another_contract"
+
+    page, _ = mock_activity_pages(monkeypatch, activities[:1], {deep: [document_row]})
+    deep_row, = site.collect_documents(page)
+    # A deep route alone may answer with a different PDF with the same details.
+    assert deep_row["document_id"] != row["document_id"]
+    assert dict(deep_row, document_id=row["document_id"]) == row
+
+
+@pytest.mark.parametrize("extra_pdf", [False, True])
+def test_travel_keeps_the_short_routes_id_for_resume(monkeypatch, tmp_path, extra_pdf):
+    host = "https://zzzzzzzzz.check24.de"
+    short = host + "/zz/" + contract_id(1)
+    deep = host + "/zz/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    short_activity = activity(1, link=short, key="travel", label="Reise")
+    deep_activity = activity(1, link=deep, key="travel", label="Reise")
+    page, _ = mock_activity_pages(monkeypatch, [short_activity], {short: [document(11)]})
+    before, = site.collect_documents(page)
+    assert before["document_id"] == "ad37fc61bb223981673898d23e972eb3"
+
+    deep_rows = [document(11, sign=88)]
+    if extra_pdf:
+        deep_rows.insert(0, document(12))
+    page, visited = mock_activity_pages(monkeypatch, [deep_activity, short_activity], {
+        short: [document(11)], deep: deep_rows})
+    site.reset()
+    fetch = Mock(return_value=PDF)
+    monkeypatch.setattr(site, "_fetch", fetch)
+    assert take(page, tmp_path, before) is True
+    fetch.assert_called_once_with(page, host + address(11))
+    assert visited == [REAL_ACTIVITIES_URL, deep, short] and site.list_is_whole()
+    assert len(site.shown()) == 1 + extra_pdf
+
+
+@pytest.mark.parametrize("short_listed", [False, True])
+def test_resume_does_not_take_a_deep_travel_pdf_for_a_missing_short_one(
+        monkeypatch, tmp_path, short_listed):
+    host = "https://zzzzzzzzz.check24.de"
+    short = host + "/zz/" + contract_id(1)
+    deep = host + "/zz/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    activities = [activity(1, link=link, key="travel", label="Reise") for link in (short, deep)]
+    page, _ = mock_activity_pages(monkeypatch, activities, {
+        short: [document(11)], deep: [document(12)]})
+    saved_short, saved_deep = site.collect_documents(page)
+
+    page, _ = mock_activity_pages(monkeypatch, activities if short_listed else activities[1:],
+                                  {short: [], deep: [document(12, sign=99)]})
+    site.reset()
+    fetch = Mock(return_value=_pdf(300))
+    monkeypatch.setattr(site, "_fetch", fetch)
+    assert take(page, tmp_path, saved_short) == site.NOT_LISTED
+    fetch.assert_not_called()
+    assert not (tmp_path / "one.pdf").exists()
+    assert take(page, tmp_path, saved_deep) is True
+    fetch.assert_called_once_with(page, host + address(12, 99))
+
+
+@pytest.mark.parametrize("deep_first", [False, True])
+def test_a_deep_description_does_not_hide_the_short_row_at_the_same_address(monkeypatch, deep_first):
+    host = "https://zzzzzzzzz.check24.de"
+    short = host + "/zz/" + contract_id(1)
+    deep = host + "/zz/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    routes = [deep, short] if deep_first else [short, deep]
+    activities = [activity(1, link=link, key="travel", label="Reise") for link in routes]
+    page, _ = mock_activity_pages(monkeypatch, [activity(1, link=short, key="travel", label="Reise")],
+                                  {short: [document(11, text="Rechnung")]})
+    expected = site.collect_documents(page)
+
+    page, _ = mock_activity_pages(monkeypatch, activities, {
+        short: [document(11, text="Rechnung")], deep: [document(11, text="Unterlagen")]})
+    assert site.collect_documents(page) == expected
+    assert site.list_is_whole()
+
+
+def test_a_deep_first_travel_list_uses_the_short_activity_date(monkeypatch):
+    host = "https://zzzzzzzzz.check24.de"
+    short = host + "/zz/" + contract_id(1)
+    deep = host + "/zz/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    activities = [activity(1, link=deep, key="travel", label="Reise", date="2026-05-01"),
+                  activity(1, link=short, key="travel", label="Reise")]
+    page, _ = mock_activity_pages(monkeypatch, activities, {
+        short: [document(11, day=None)], deep: [document(11, day=None, sign=88)]})
+    row, = site.collect_documents(page, keep=lambda day: day.startswith("2026-02-"))
+    assert row["date"] == "2026-02-01"
+
+
+def test_refresh_uses_the_first_sorted_short_link_when_the_original_is_gone(monkeypatch, tmp_path):
+    host = "https://zzzzzzzzz.check24.de"
+    short = host + "/zz/" + contract_id(1) + "?zzzzzzzz="
+    page, _ = mock_activity_pages(monkeypatch, [activity(1, link=short + "3")],
+                                  {short + "3": [document(11)]})
+    saved, = site.collect_documents(page)
+
+    usable, refused = short + "1", short + "2"
+    page, visited = mock_activity_pages(monkeypatch, [
+        activity(1, link=refused), activity(1, link=usable)],
+        {usable: [document(11, sign=99)], refused: []}, statuses={refused: 403})
+    monkeypatch.setattr(site, "FRESH_SECONDS", -1)
+    fetch = Mock(return_value=PDF)
+    monkeypatch.setattr(site, "_fetch", fetch)
+    assert take(page, tmp_path, saved) is True
+    assert visited == [REAL_ACTIVITIES_URL, usable]
+    fetch.assert_called_once_with(page, host + address(11, 99))
+
+
+@pytest.mark.parametrize("deep_first", [False, True])
+@pytest.mark.parametrize("status, deep_answer", [(503, []), (200, {"success": True, "data": None})])
+def test_a_bad_deep_travel_answer_leaves_the_short_route_usable(
+        monkeypatch, tmp_path, deep_first, status, deep_answer):
+    host = "https://zzzzzzzzz.check24.de"
+    short = host + "/zz/" + contract_id(1)
+    deep = host + "/zz/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    routes = [deep, short] if deep_first else [short, deep]
+    activities = [activity(1, link=link, key="travel", label="Reise") for link in routes]
+    page, _ = mock_activity_pages(monkeypatch, activities, {
+        short: [document(11)], deep: [document(12)]})
+    rows = site.collect_documents(page)
+    assert len(rows) == 2 and site.list_is_whole()
+
+    fresh = document(11, sign=99)
+    page, visited = mock_activity_pages(monkeypatch, activities, {
+        short: [fresh], deep: deep_answer}, statuses={deep: status})
+    monkeypatch.setattr(site, "FRESH_SECONDS", -1)
+    fetch = Mock(return_value=PDF)
+    monkeypatch.setattr(site, "_fetch", fetch)
+    assert take(page, tmp_path, rows[routes.index(short)]) is True
+    fetch.assert_called_once_with(page, host + fresh["download_url"])
+    assert visited == [REAL_ACTIVITIES_URL, *routes]
+    assert not site.list_is_whole()
+    assert site.shown() == {row["document_id"] for row in rows}
+
+
+def test_refresh_asks_for_sign_in_when_deep_travel_also_failed(monkeypatch, tmp_path):
+    host = "https://zzzzzzzzz.check24.de"
+    short = host + "/zz/" + contract_id(1)
+    deep = host + "/zz/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    activities = [activity(1, link=link, key="travel", label="Reise") for link in (deep, short)]
+    page, _ = mock_activity_pages(monkeypatch, activities, {
+        short: [document(11)], deep: [document(12)]})
+    _, row = site.collect_documents(page)
+
+    page, visited = mock_activity_pages(monkeypatch, activities, {short: [], deep: []},
+                                        statuses={short: 403, deep: 503})
+    monkeypatch.setattr(site, "FRESH_SECONDS", -1)
+    with pytest.raises(site.SessionExpired, match="Sign in again") as stop:
+        take(page, tmp_path, row)
+    assert stop.value.guard == "contract_sign_in"
+    assert visited == [REAL_ACTIVITIES_URL, deep, short]
+    page.context.request.get.assert_not_called()
+
+
+def test_refresh_uses_the_short_travel_address_when_the_deep_one_has_expired(monkeypatch, tmp_path):
+    host = "https://zzzzzzzzz.check24.de"
+    short = host + "/zz/" + contract_id(1)
+    deep = host + "/zz/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    activities = [activity(1, link=link, key="travel", label="Reise") for link in (deep, short)]
+    page, _ = mock_activity_pages(monkeypatch, activities, {
+        short: [document(11)], deep: [document(11, sign=88)]})
+    row, = site.collect_documents(page)
+
+    fresh = document(11, sign=99)
+    fresh_address = host + fresh["download_url"]
+    page, visited = mock_activity_pages(monkeypatch, activities, {
+        short: [fresh], deep: [document(11, sign=88)]})
+
+    def get(url, **_):
+        return SimpleNamespace(status=200 if url == fresh_address else 403,
+                               headers={"content-type": "application/pdf"}, body=lambda: PDF,
+                               dispose=Mock())
+
+    page.context.request.get.side_effect = get
+    monkeypatch.setattr(site, "FRESH_SECONDS", -1)
+    assert take(page, tmp_path, row) is True
+    assert (tmp_path / "one.pdf").read_bytes() == PDF
+    page.context.request.get.assert_called_once_with(fresh_address, max_redirects=0, timeout=60000)
+    assert visited == [REAL_ACTIVITIES_URL, deep, short]
+
+
+def test_travel_routes_keep_distinct_pdfs_with_identical_metadata(monkeypatch, tmp_path):
+    host = "https://zzzzzzzzz.check24.de"
+    short = host + "/zz/" + contract_id(1)
+    deep = host + "/zz/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    activities = [activity(1, link=link, key="travel", label="Reise") for link in (short, deep)]
+    page, _ = mock_activity_pages(monkeypatch, activities, {
+        short: [document(11)], deep: [document(12)]})
+    rows = site.collect_documents(page)
+    assert len({row["document_id"] for row in rows}) == 2
+    assert site.list_is_whole()
+
+    fetch = Mock(side_effect=[PDF, _pdf(300)])
+    monkeypatch.setattr(site, "_fetch", fetch)
+    assert take(page, tmp_path, rows[0], name="one.pdf") is True
+    assert take(page, tmp_path, rows[1], name="two.pdf") is True
+    assert [call.args[1] for call in fetch.call_args_list] == [
+        host + address(11), host + address(12)]
+    assert (tmp_path / "one.pdf").read_bytes() == PDF
+    assert (tmp_path / "two.pdf").read_bytes() == _pdf(300)
+
+    # The second PDF keeps its id within the run when the first one is gone.
+    page, _ = mock_activity_pages(monkeypatch, activities, {
+        short: [], deep: [document(12, sign=99)]})
+    monkeypatch.setattr(site, "FRESH_SECONDS", -1)
+    fetch = Mock(return_value=PDF)
+    monkeypatch.setattr(site, "_fetch", fetch)
+    assert take(page, tmp_path, rows[1], name="three.pdf") is True
+    fetch.assert_called_once_with(page, host + address(12, 99))
+
+
+def test_an_empty_short_travel_route_does_not_hide_the_deep_routes_policy(monkeypatch):
+    host = "https://zzzzzzzzz.check24.de"
+    short = host + "/zz/" + contract_id(1)
+    deep = host + "/zz/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    activities = [activity(1, link=link, key="travel", label="Reise") for link in (short, deep)]
+    policy = document(11, name="Versicherungsschein")
+    page, visited = mock_activity_pages(monkeypatch, activities, {short: [], deep: [policy]})
+    row, = site.collect_documents(page)
+    assert row["title"] == policy["name"]
+    assert visited == [REAL_ACTIVITIES_URL, short, deep] and site.list_is_whole()
+
+
+def test_both_travel_routes_contribute_documents_and_refresh_together(monkeypatch, tmp_path):
+    host = "https://zzzzzzzzz.check24.de"
+    short = host + "/zz/" + contract_id(1)
+    deep = host + "/zz/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    activities = [activity(1, link=link, key="travel", label="Reise") for link in (short, deep)]
+    invoice = document(11)
+    terms = document(12, name="Vertragsunterlagen")
+    policy = document(13, name="Versicherungsschein")
+    page, _ = mock_activity_pages(monkeypatch, activities, {
+        short: [invoice, terms], deep: [dict(terms, download_url=address(12, 88)), policy]})
+    rows = site.collect_documents(page)
+    assert [r["title"] for r in rows] == [invoice["name"], terms["name"], policy["name"]]
+    assert site.list_is_whole()
+
+    # The terms now appear only on the other route, at a new address.
+    fresh = dict(terms, download_url=address(12, 99))
+    page, visited = mock_activity_pages(monkeypatch, activities, {
+        short: [invoice], deep: [fresh, policy]})
+    monkeypatch.setattr(site, "FRESH_SECONDS", -1)
+    fetch = Mock(return_value=PDF)
+    monkeypatch.setattr(site, "_fetch", fetch)
+    path = tmp_path / "one.pdf"
+    assert site.download_document(page, "", "", str(path), document_id=rows[1]["document_id"])
+    fetch.assert_called_once_with(page, host + fresh["download_url"])
+    assert path.read_bytes() == PDF
+    assert visited == [REAL_ACTIVITIES_URL, short, deep] and site.list_is_whole()
+
+
+def test_a_deep_travel_duplicate_leaves_the_short_routes_row(monkeypatch):
+    host = "https://zzzzzzzzz.check24.de"
+    short = host + "/zz/" + contract_id(1)
+    deep = host + "/zz/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    activities = [activity(1, link=link, key="travel", label="Reise") for link in (deep, short)]
+    page, _ = mock_activity_pages(monkeypatch, activities[1:], {short: [document(11)]})
+    expected = site.collect_documents(page)
+
+    page, _ = mock_activity_pages(monkeypatch, activities, {
+        short: [document(11)], deep: [document(11), document(11, sign=99)]})
+    assert site.collect_documents(page) == expected
+    assert site.facts()["rows"]["same_rows"] == 2
+    assert not site.list_is_whole()
+
+
+@pytest.mark.parametrize("short_rows, deep_rows", [
+    ([document(11)], [document(12, path=address(11), name="Versicherungsschein")]),
+    ([document(11), document(11, sign=99)], [document(11)]),
+])
+def test_ambiguous_travel_rows_are_left_even_when_another_route_lists_one(
+        monkeypatch, short_rows, deep_rows):
+    host = "https://zzzzzzzzz.check24.de"
+    short = host + "/zz/" + contract_id(1)
+    deep = host + "/zz/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    activities = [activity(1, link=link, key="travel", label="Reise") for link in (short, deep)]
+    page, _ = mock_activity_pages(monkeypatch, activities, {short: short_rows, deep: deep_rows})
+    assert site.collect_documents(page) == []
+    assert not site.list_is_whole()
+
+
+def test_an_energy_contract_looks_for_next_beyond_its_document_links(monkeypatch):
+    link = "https://zzzz.zzzzzzzzzzzzz.check24.de/zzzzz/12345678/zzzzzzz"
+    page, _ = mock_activity_pages(monkeypatch, [activity(1, link=link)], {link: [document(11)]})
+
+    def drawn(script, *, arg, **kwargs):
+        pattern, next_anywhere = arg
+        return SimpleNamespace(json_value=lambda: (
+            "paging" if re.search(pattern, address(11)) and next_anywhere else "rows"))
+
+    page.wait_for_function.side_effect = drawn
+    assert len(site.collect_documents(page)) == 1
+    assert not site.list_is_whole()
+    assert site.facts()["contracts"]["with_a_paging_control"] == 1
+
+
+def test_an_energy_link_that_names_a_create_action_never_reaches_the_browser(monkeypatch):
+    link = "https://zzzzzzzzzzzzz.zzzz.check24.de/zzzzz/12345678/anlegen"
+    page, visited = mock_activity_pages(monkeypatch, [activity(1, link=link)], {link: [document(1)]})
+    assert site.collect_documents(page) == []
+    assert visited == [REAL_ACTIVITIES_URL]
+    assert all(call.args[0] != link for call in page.goto.call_args_list)
+    assert site.facts()["skipped"] == {"names_an_action": 1}
+
+
+def test_a_new_contract_shape_is_only_opened_for_the_contract_requested():
+    page = "https://zzzzzzzzzzzzz.zzzz.check24.de/zzzzz/12345678/zzzzzzz"
+    asked = site._key_of(site.contract_of(page))
+    assert asked and site._refused_load(page, asked=asked) == ""
+    assert site._refused_load(page) == "another_address"
+    for link in (page.replace(".zzzz.", ".yyyy."), page.replace("12345678", "12345679"),
+                 page.replace("/zzzzzzz", "/yyyyyyy")):
+        assert site._refused_load(link, asked=asked) == "another_contract"
+    for link in (page.replace(".de/", ".com/"), page.replace(".de/", ".de.other.test/"),
+                 page.replace(".de/", ".de:8443/"), "http" + page[5:]):
+        assert site._refused_load(link, asked=asked) == "left_check24"
+    assert site._refused_load(page.replace("/zzzzz/", "/login/"), asked=asked) == "sent_to_a_sign_in"
+    assert site._refused_load(page, "POST", asked) == "not_a_plain_load"
+    assert site._refused_load(page + "?zzzzzz=change", asked=asked) == "names_an_action"
+    for suffix in ("?zzzzzzzz=1", "#zzzz", "/documents"):
+        assert site._refused_load(page + suffix, asked=asked) == "another_address"
+
+
+def test_a_failure_file_tells_the_missing_query_value_shapes(tmp_path):
+    class Tab:
+        opened = False
+
+    site.reset()
+    try:
+        link = "https://zzzzzzzz.check24.de/zorvexquilled?vexorb=34700182&quillzorvexx=zx47"
+        site._note_skipped(Tab(), activity(1, key="internet"), "another_address", link)
+        path = failure.write_failure(str(tmp_path), "all", "read every contract",
+                                     "some were passed over", provider="CHECK24",
+                                     extra=site.facts(), say=lambda *a: None)
+        text = Path(path).read_text(encoding="utf-8")
+        (note,) = json.loads(text)["extra"]["each_skipped"]
+        assert note["query_length"] == [6, 12]
+        assert note["query_value_length"] == [8, 4]
+        assert note["query_value_holds"] == ["numbers", "both"]
+        for private in ("zorvexquilled", "vexorb", "34700182", "quillzorvexx", "zx47"):
+            assert private not in text
+    finally:
+        site.reset()
+
+
 def test_a_link_of_a_deeper_path_says_which_form_it_lacks():
-    """The shapes a tester's failure file showed, made up again: a host of
-    the recorded kind with a longer path, a host of another length, and a
-    path that holds a number. None is opened, and each says what it lacks."""
+    """The shapes a tester's failure file showed, made up again. Neither
+    form is opened without a matching activity link."""
     deeper = site.address_shape("https://zzzzzzzzz.check24.de/zz/zzzzzzz/zzzz/zzzzzzz/123abc45defghi6jk7")
     assert deeper["forms"]["host_form"] and not deeper["forms"]["path_form"]
     assert deeper["forms"]["id_at"] == 5
@@ -1399,7 +1869,6 @@ def test_links_of_one_shape_with_different_action_words_are_one_entry_and_a_late
     app's lists must not fill every entry of the failure file. They are one,
     with the others counted, and a later skip for another reason has its own."""
     import glob
-    from paperpull_core import failure
     site.reset()
 
     class Tab:

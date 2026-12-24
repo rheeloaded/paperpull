@@ -1299,7 +1299,7 @@ def scroll_full_page(page, rounds: int = 8, delay_ms: int = 600) -> None:
         pass
 
 
-def expand_all(page) -> None:
+def expand_all(page) -> bool:
     """Click 'See more' / 'Show more' / 'View older statements' repeatedly
     to surface anything the page loads on demand. The label is
     checked against the guard before every click."""
@@ -1307,6 +1307,7 @@ def expand_all(page) -> None:
                      r"^\s*(older|previous)\s+(bills?|statements?)\s*$", re.I)
     for _ in range(30):
         clicked = False
+        failed = False
         for role in ("button", "link"):
             try:
                 loc = page.get_by_role(role, name=pat)
@@ -1318,9 +1319,11 @@ def expand_all(page) -> None:
                         clicked = True
                         break
             except Exception:
+                failed = True
                 continue
         if not clicked:
-            break
+            return not failed
+    return True
 
 
 @dataclass
@@ -1800,13 +1803,14 @@ def collect_download_docs(page, only=()) -> List[RawDoc]:
     its list is never read, the account the page shows first among them."""
     if only:
         return _collect_chosen(page, list(only))
-    expand_all(page)
+    expanded = expand_all(page)
     scroll_full_page(page)
     _box, labels = account_picker(page)
     docs = _Found()
     docs.accounts = {"only_accounts": False, "picker_entries": len(labels),
                      "chosen": len(labels)}
     if len(labels) <= 1:
+        docs.expansion_stopped = expanded is False
         _add_documents(docs, _survey(page), "")
     else:
         _no_twins(labels)
@@ -1842,7 +1846,8 @@ def _read_account(page, docs: _Found, box, labels, label: str) -> None:
     showed = _unproven(page, box, labels, label)
     if showed:
         raise _picker_moved(showed)
-    expand_all(page)
+    if expand_all(page) is False:
+        docs.expansion_stopped = True
     scroll_full_page(page)
     showed = _unproven(page, box, labels, label)
     if showed:

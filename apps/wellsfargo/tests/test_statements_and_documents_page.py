@@ -399,6 +399,38 @@ def test_records_of_no_account_a_listing_of_several_replaces_are_dropped_unless_
     assert app_mod.drop_unaccounted(dict(records), [], lambda rec: False) == 0
 
 
+def test_a_partial_list_uses_the_download_limit_on_the_account_specific_copy(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from paperpull_core import listing, testkit
+    from paperpull_core.run_reporting import ListNotRead
+
+    app = testkit.receipt_app(app_mod, tmp_path, default_start_date="")
+    app.args.max_docs = 1
+    app.args.yes = True
+    app.page = app._on_its_site = object
+    app.check_session = lambda page: None
+    app.download_one = Mock()
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+
+    title = "Account Statement - September 30, 2026"
+    app._record_rawdoc(site.RawDoc(title=title, date_text="2026-09-30"), site.BILLING_URL)
+    [superseded] = app.discovery.data
+    app._record_rawdoc(site.RawDoc(title=title, date_text="2026-08-31"), site.BILLING_URL)
+    older = set(app.discovery.data) - {superseded}
+    docs = site._Found([site.RawDoc(title=title, date_text="2026-09-30", account=MAIN)])
+    docs.expansion_stopped = True
+    monkeypatch.setattr(site, "collect_download_docs", lambda page, only: docs)
+
+    with pytest.raises(ListNotRead):
+        app.cmd_run("all")
+    assert listing.last(app) == listing.STOPPED
+    app.download_one.assert_called_once()
+    assert app.download_one.call_args.args[1].account == MAIN
+    assert superseded not in app.discovery.data
+    assert older <= app.discovery.data.keys()
+
+
 def test_the_key_keeps_the_last_four_so_a_new_nickname_finds_its_records():
     one = app_mod.Document(category="Statement", date="2026-09-30",
                            title="Account Statement - September 30, 2026", account=MAIN)
