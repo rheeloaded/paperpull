@@ -591,13 +591,18 @@ def test_discover_leaves_a_list_not_known_whole_and_says_nothing_was_downloaded(
     pg = open_site(Fake(messages={"2031": "Nothing"}))
     app = _app(tmp_path, pg)
     monkeypatch.setattr(app, "page", lambda: pg)
-    assert app.cmd_discover(quiet=True) >= 0
-    assert app._listing_cut_short and app._period_counts == (1, 0, 0)
     from paperpull_core import listing
+    assert app.cmd_discover(quiet=True, finish=False) == 4
+    assert app._period_counts == (1, 0, 0)
+    assert listing.last(app) == listing.STOPPED
     with pytest.raises(listing.ListNotRead):
-        app._stop_if_cut_short()
+        listing.finish_partial(app)
+    assert not fake.downloads
     with pytest.raises(listing.ListNotRead):
-        app.cmd_discover(quiet=True, alone=True)
+        app.cmd_discover(quiet=True)
+    said = capsys.readouterr().out
+    assert "1 statement period showed no statements" in said
+    assert "Nothing was downloaded by this run." in said
 
 
 def test_a_record_with_a_period_and_no_picker_on_the_page_is_tried_in_the_view_it_has(
@@ -683,8 +688,9 @@ def test_continue_still_downloads_after_a_list_not_known_whole(open_site, tmp_pa
     pg = open_site(fake)
     app = _app(tmp_path, pg)
     monkeypatch.setattr(app, "page", lambda: pg)
-    app.cmd_discover(quiet=True)
     from paperpull_core import listing
+    with pytest.raises(listing.ListNotRead):
+        app.cmd_discover(quiet=True)
     with pytest.raises(listing.ListNotRead):
         app.cmd_resume()
     assert sorted(fake.downloads) == ["r1", "t29", "y29", "y30"]
@@ -1051,6 +1057,28 @@ def test_paginated_new_button_the_link_brought_is_pressed_too():
 def test_paginated_link_to_another_site_is_never_pressed_in_the_opening_view():
     whole, _button, link, _fresh = _paged("https://evil.example/archive")
     assert whole is False and link.call_count == 0
+
+
+@pytest.mark.parametrize("problem, presses", [("lookup", 0), ("guard", 0), ("limit", 30)])
+def test_pagination_without_a_proven_end_is_partial(problem, presses):
+    from unittest.mock import Mock
+
+    page = Mock()
+    button, link = Mock(), Mock()
+    page.get_by_role.side_effect = lambda role, **kwargs: button if role == "button" else link
+    link.count.return_value = 0
+    button.count.return_value = 1
+    button.first.is_visible.return_value = True
+    button.first.inner_text.return_value = "Show more statements"
+    button.first.evaluate.return_value = {"submits": False, "links": []}
+    if problem == "lookup":
+        button.count.side_effect = TimeoutError
+    if problem == "guard":
+        button.first.inner_text.return_value = "Make a payment"
+
+    assert site.expand_all(page) is False
+    assert button.first.click.call_count == presses
+    link.first.click.assert_not_called()
 
 
 def test_an_address_signed_anew_is_no_change_of_rows(open_site):

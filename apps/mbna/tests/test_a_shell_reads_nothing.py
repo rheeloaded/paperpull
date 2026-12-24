@@ -157,7 +157,10 @@ def test_a_run_says_it_is_not_built_and_stops(command, tmp_path, capsys, no_brow
         assert not no_browser
     else:
         assert "MBNA is not built yet" in said
-        assert "then run record," in said and "issue #205" in said
+        assert "then run record," in said
+        for message in (said, site.NOT_MAPPED):
+            assert ("Then check the recording for private details and attach it "
+                    "to issue #205.") in message
         assert len(no_browser) == 1
     result = [line for line in out.splitlines() if line.startswith(PREFIX)]
     assert result, out

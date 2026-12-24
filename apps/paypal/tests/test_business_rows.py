@@ -180,7 +180,7 @@ def test_a_rows_words_name_its_days_only_as_dates_of_their_own():
     assert period.named_in("Monthly statement Aug 1, 2031 - Aug 31, 2031 PDF Ready") == 2
     assert period.named_in("August 2031") == 2 and period.named_in("Aug 2031") == 2
     assert period.named_in("Requested 08/31/2031") == 1
-    assert period.named_in("Aug 11, 2031 - Aug 31, 2031") == 1, "the 1st found inside the 11th"
+    assert period.named_in("Aug 11, 2031 - Aug 31, 2031") == 0, "the 1st found inside the 11th"
     assert period.named_in("Aug 01, 2031 - Aug 31, 2031") == 2
     assert period.named_in("Statement 2031-08-15") == 0, "an ISO day of the month is not the month"
     assert period.named_in("Jul 1, 2031 - Jul 31, 2031 Requested Aug 2, 2031") == 0
@@ -213,9 +213,11 @@ def test_a_row_is_chosen_by_the_days_it_names_never_by_its_place():
     csv = "Aug 1, 2031 - Aug 31, 2031 Sep 2, 2031 CSV Ready Download CSV"
     assert site.choose_row([JULY_ROW, csv, AUGUST_ROW], aug) == (2, 2, "")
     assert site.choose_row([CUSTOM_ROW, AUGUST_ROW], aug) == (1, 2, "")
-    assert site.choose_row([CUSTOM_ROW], aug) == (0, 1, "")
+    # A range that shares only the last day is another statement's.
+    assert site.choose_row([CUSTOM_ROW], aug) == (-1, 0, site.NO_ROW)
     assert site.choose_row([AUGUST_ROW, JULY_ROW, AUGUST_ROW], aug) == (-1, 0, site.MANY_ROWS)
-    assert site.choose_row([CUSTOM_ROW, "Requested 08/31/2031 PDF"], aug) == \
+    assert site.choose_row([CUSTOM_ROW, "Requested 08/31/2031 PDF"], aug) == (1, 1, "")
+    assert site.choose_row(["Requested 08/31/2031 PDF", "Created 08/31/2031 PDF"], aug) == \
         (-1, 0, site.MANY_ROWS)
     assert site.choose_row([JULY_ROW, csv], aug) == (-1, 0, site.NO_ROW)
 
@@ -268,3 +270,33 @@ def test_with_no_download_only_an_address_under_reports_is_asked_for_again(
     assert site.taken_from_the_page(object(), tmp_path / "statement.pdf") is None
     assert bool(calls) is asked, href
     assert site.is_reports_file(href) is asked
+
+
+@pytest.mark.parametrize("written, days", [
+    ("10/31/26 - 11/30/26", ["2026-10-31", "2026-11-30"]),
+    ("10/31/26 - 11/30/26 Until 5:59 PM", ["2026-10-31", "2026-11-30"]),
+    ("9/1/26 - 9/30/26", ["2026-09-01", "2026-09-30"]),
+    ("8/31/26 - 9/30/26\nUntil 6:59 PM", ["2026-08-31", "2026-09-30"]),
+    ("8/31/2026 - 9/30/26", ["2026-08-31", "2026-09-30"]),
+])
+def test_a_two_digit_year_is_read_as_20yy_month_first(written, days):
+    assert site.days_in(written) == days
+
+
+@pytest.mark.parametrize("written", [
+    "2/30/26 - 3/31/26", "13/1/26 - 12/31/26", "1/1/262 - 1/31/262", "1/1/2 - 1/31/2",
+    "1/1/26/1 - 1/31/26", "1/1/26/ - 1/31/26",
+])
+def test_a_two_digit_year_that_is_not_a_day_or_runs_on_is_not_read(written):
+    assert len(site.days_in(written)) < 2
+    assert site.period_of({"duration": written, "createdOn": "2026-12-01"}) is None
+
+
+def test_a_period_written_with_two_digit_years_is_read():
+    assert site.period_of({"duration": "10/31/26 - 11/30/26 Until 5:59 PM"}) == \
+        site.Period("2026-10-31", "2026-11-30")
+    assert site.period_of({"duration": "9/1/26 - 9/30/26"}) == site.Period("2026-09-01", "2026-09-30")
+    assert site.period_of({"duration": "8/31/26 - 9/30/26\nUntil 6:59 PM"}) == \
+        site.Period("2026-08-31", "2026-09-30")
+    assert site.read_row({"fileFormat": "PDF", "reportStatus": "COMPLETED",
+                          "duration": "10/31/26 - 11/30/26 Until 5:59 PM"})[0] == site.READY

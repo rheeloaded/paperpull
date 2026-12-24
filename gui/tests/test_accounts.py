@@ -332,6 +332,27 @@ def test_documents_left_alike_leave_the_row_as_it_would_be_without_them(panel, r
     assert shown["chip"]["text"] == chip and shown["act"]["label"] == "Get new"
 
 
+@pytest.mark.parametrize("new_files, title", [(1, "1 new document saved"), (0, "Nothing new")])
+def test_a_run_over_one_list_of_the_account_is_shown_as_finished(panel, root, new_files, title):
+    """It leaves a due account due, and needs no look."""
+    mark = run_result.new_mark()
+    entry = {"action": "all", "exit_code": 0, "ended": app_module.datetime.now().isoformat(),
+             "result": run_result.parse(run_result.PREFIX + mark + " " + json.dumps({
+                 "manual_review": 0, "failed": 0, "validation_failures": 0, "new_files": new_files,
+                 "part": 1}), mark)}
+    bank = root / "Bank Statements - second"
+    (bank / "progress.json").write_text(json.dumps(_records(45)), encoding="utf-8")
+    _log(bank, entry)
+    row = _rows()[("Bank Statements", "second")]
+    assert (row["state"], row["last_outcome"]) == ("due", "")
+    o = panel.evaluate("""(result) => {
+        Object.assign(RUN, {result, code: '0', action: 'all', again: false, refused: '', saved: [],
+                            provider: 'Bank', kind: 'DOCUMENT', lines: []});
+        return runOutcome();
+    }""", entry["result"])
+    assert (o["tone"], o["title"]) == ("ok", title) and not o.get("attention")
+
+
 @pytest.mark.parametrize("saved, new_files, title, said", [
     (["2026-09-30 Bank Statement.pdf"], 1, "1 new document saved", "Finished. 2 documents"),
     ([], 0, "Nothing new", "Everything else Bank lists in these dates is already saved. 2 documents")])
@@ -989,15 +1010,76 @@ def test_stop_recording_reaches_a_second_persons_own_folder(root):
     """A second person's recording waits in their own folder, so Stop has to
     write there, and only for an account the panel itself found."""
     stop = lambda body: asyncio.run(app_module.api_record_stop(_Req(body)))  # noqa: E731
-    assert stop({"app": "Bank Statements", "account": "second"})["stopping"] is True
-    assert (root / "Bank Statements - second" / "Diagnostics" / ".stop-recording").is_file()
-    assert not (root / "Bank Statements" / "Diagnostics" / ".stop-recording").exists()
-    assert stop({"app": "Bank Statements"})["stopping"] is True
-    assert (root / "Bank Statements" / "Diagnostics" / ".stop-recording").is_file()
+    app_module._RUNS[("Bank Statements", "second")] = {"action": "record", "recording": "0000000000000002"}
+    app_module._RUNS[("Bank Statements", "primary")] = {"action": "record", "recording": "0000000000000001"}
+    assert stop({"app": "Bank Statements", "account": "second", "run": "0000000000000002"})["stopping"] is True
+    assert (root / "Bank Statements - second" / "Diagnostics" / ".stop-recording-0000000000000002").is_file()
+    assert not (root / "Bank Statements" / "Diagnostics").exists()
+    assert stop({"app": "Bank Statements", "run": "0000000000000001"})["stopping"] is True
+    assert (root / "Bank Statements" / "Diagnostics" / ".stop-recording-0000000000000001").is_file()
     for account in ("nobody", "../x", "second/../../x"):
         with pytest.raises(app_module.HTTPException) as e:
-            stop({"app": "Bank Statements", "account": account})
+            stop({"app": "Bank Statements", "account": account, "run": "0000000000000001"})
         assert e.value.status_code == 404
+
+
+RECORDING_STANDIN = r'''
+import json, os
+from pathlib import Path
+here = Path(__file__).resolve().parent
+(here / "seen.json").write_text(json.dumps({
+    "id": os.environ.get("PAPERPULL_RECORDING_ID", "")}), encoding="utf-8")
+'''
+
+
+def test_a_recording_is_told_its_id_and_removes_no_other_stop(base, root):
+    """The panel hands the run the id its Stop will name, which the page is
+    told too. A Stop waiting in the folder for another recording, another
+    account's of the same app say, is left where it is."""
+    bank = root / "Bank Statements"
+    (bank / "bank_docs.py").write_text(RECORDING_STANDIN, encoding="utf-8")
+    (bank / "Diagnostics").mkdir()
+    other = bank / "Diagnostics" / ".stop-recording-00000000000000a1"
+    other.write_text("stop\n", encoding="utf-8")
+    out = run(base, {"app": "Bank Statements", "action": "record"})
+    assert events(out, "done") == ["0"]
+    seen = json.loads((bank / "seen.json").read_text(encoding="utf-8"))
+    assert re.fullmatch(r"[0-9a-f]{16}", seen["id"])
+    assert events(out, "recording") == [seen["id"]]
+    assert other.read_text(encoding="utf-8") == "stop\n"
+
+
+def test_a_stop_names_its_recording_and_a_late_one_for_an_earlier_writes_nothing(root):
+    """A Stop the page sent for the last recording can arrive while the
+    next one runs. It writes nothing, so it cannot end that one."""
+    stop = lambda body: asyncio.run(app_module.api_record_stop(_Req(body)))  # noqa: E731
+    diagnostics = root / "Bank Statements" / "Diagnostics"
+    app_module._RUNS[("Bank Statements", "primary")] = {"action": "record", "recording": "00000000000000b2"}
+    assert stop({"app": "Bank Statements", "run": "00000000000000b1"})["stopping"] is False
+    assert not diagnostics.exists()
+    assert stop({"app": "Bank Statements", "run": "00000000000000b2"})["stopping"] is True
+    assert stop({"app": "Bank Statements", "run": "00000000000000b1"})["stopping"] is False
+    assert sorted(p.name for p in diagnostics.iterdir()) == [".stop-recording-00000000000000b2"]
+
+
+def test_a_stop_pressed_before_the_recording_has_its_id_is_sent_once_it_does(panel):
+    """Stop shows while the run still says Starting, before the panel has
+    said which recording it is. The page holds that Stop and sends it with
+    the id once it comes, rather than drop it or send one for no run."""
+    sent = panel.evaluate("""async () => {
+        const sent = [];
+        window.fetch = async (url, init) => { sent.push([url, JSON.parse(init.body)]); return {}; };
+        recordingApp = 'Bank Statements'; recordingAccount = 'second';
+        recordingRun = null; stopHeld = false;
+        await stopRecording();
+        const before = sent.length;
+        recordingStarted('run2');
+        await new Promise(r => setTimeout(r, 0));
+        return [before, sent];
+    }""")
+    assert sent[0] == 0
+    assert sent[1] == [["/api/record/stop",
+                        {"app": "Bank Statements", "account": "second", "run": "run2"}]]
 
 
 def test_a_second_persons_failure_file_is_offered_for_them(root):
@@ -1644,6 +1726,17 @@ def test_a_run_that_counts_documents_left_unsaved_settles_nothing(base, root):
     assert _rows()[("Bank Statements", "primary")]["settled"] is False
 
 
+def test_a_run_over_one_list_of_the_account_settles_nothing(base, root):
+    """A Scalable Capital run over a portfolio leaves the mailbox unopened."""
+    bank = _took_it_all(root)
+    _noted_the_day_before(bank)
+    _plan(bank, counts={"part": 1})
+    entry = _run_all(base, bank)
+    assert entry["result"]["part"] == 1 and "gaps_left" not in entry
+    assert not app_module._whole_clean_run(entry)
+    assert _rows()[("Bank Statements", "primary")]["settled"] is False
+
+
 def test_a_later_run_that_left_something_undoes_an_earlier_one(base, root):
     bank = _took_it_all(root)
     _noted_the_day_before(bank)
@@ -2151,6 +2244,11 @@ def test_a_run_that_found_nothing_new_takes_a_due_account_off_the_list(state):
     assert q["state"] == "current" and q["checked_quiet"] == _CLEAN["ended"]
 
 
+def test_a_result_with_no_word_of_a_part_is_a_check_as_before():
+    assert app_module._quieted("due", dict(_CLEAN, result=dict(_CLEAN["result"], part=0)), "", 26,
+                               now=_NOW)["state"] == "current"
+
+
 def test_a_gap_is_left_to_the_rule_that_settles_gaps():
     q = app_module._quieted("gap", _CLEAN, "", 26, now=_NOW)
     assert q["state"] == "gap" and not q["checked_quiet"]
@@ -2158,7 +2256,8 @@ def test_a_gap_is_left_to_the_rule_that_settles_gaps():
 
 @pytest.mark.parametrize("change", [{"exit_code": 1}, {"action": "pilot"}, {"closed": True}, {"scope": ["--year", "2025"]},
                                     {"redownload": True}, {"result": {"stopped": 1}}, {"result": {"failed": 2}}, {"result": None},
-                                    {"action": "resume"}, {"result": {"wrong_document": 1}}])
+                                    {"action": "resume"}, {"result": {"wrong_document": 1}},
+                                    {"result": dict(_CLEAN["result"], part=1)}])
 def test_only_a_whole_clean_run_counts_as_a_check(change):
     """A Continue reads no list of its own, so a clean one is no check, as
     the card's "checked" never counts one (#148)."""

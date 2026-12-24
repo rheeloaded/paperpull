@@ -432,6 +432,7 @@ class App:
         site.scroll_full_page(page)
         n_new = 0
         passed_over = False
+        pager_stopped = False
 
         # --- Tax documents: one table per "Tax Year: YYYY" tab -------------
         if doc_types.wanted(doc_types.TAX, self.config):
@@ -493,6 +494,8 @@ class App:
                         rows = [r for r in site.collect_documents(page)
                                 if r.kind == "dated"]
                     if not rows:
+                        if shown:
+                            pager_stopped = True
                         break
                     shown += len(rows)
                     before = n_new
@@ -501,9 +504,14 @@ class App:
                     self.discovery.save()
                     log.info("%s page: %d rows (%d new)", label, len(rows),
                              n_new - before)
-                    if not site.go_older(page):
+                    older = site.go_older(page)
+                    if older is None:
+                        pager_stopped = True
+                    if not older:
                         break
                     self._delay(0.4)
+                else:
+                    pager_stopped = True
                 if not shown:
                     # Every account has statements, and Quarterly Statements
                     # is offered only to one that has them, so a kind chosen
@@ -512,29 +520,34 @@ class App:
                     log.info("Document type %r showed no statement once chosen", label)
                     passed_over = True
 
+        self._list_cut_short = passed_over
         if passed_over:
             # A tax year or a kind of statement passed over, or a kind that
             # showed nothing once chosen, is a part of the list missing, so
             # the list is not noted whole, and the run goes on with what it
             # read and stops at its end rather than finish.
-            self._list_cut_short = True
             print("\n  Wealthfront's document list was not read whole, since a tax year or a")
             print("  kind of statement could not be chosen in its dropdown, or showed no")
             print("  statement once chosen. What was read is kept, and this run stops at its")
             print("  end rather than finish. The next run reads the list again.")
             self.write_failure("read the document list", "some of the list could not be chosen")
         self.discovery.save()
+        if pager_stopped:
+            print("\n!! The Wealthfront statement list could not be paged through.")
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing). A list read
         # in part is not, and the listing stays one that stopped.
-        if not self._list_cut_short:
+        partial = passed_over or pager_stopped
+        if partial:
+            listing.read_partial(self, finish=False)
+        else:
             listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
 
         if not quiet:
             docs = [Document.from_dict(v) for v in self.discovery.data.values()]
             print("\nDiscovery %s. Documents known: %d"
-                  % ("read part of the document list" if self._list_cut_short else "complete",
+                  % ("read part of the document list" if partial else "complete",
                      len(docs)))
             by_cat = {}
             for d in docs:
@@ -557,9 +570,8 @@ class App:
 
     def _stop_if_cut_short(self) -> None:
         """A run that did not read the whole document list did not finish,
-        and must not read as a clean one. Once it has used what came, it
-        leaves on SystemExit the way a run leaves on a sign-out, which the
-        panel reports as a run that stopped."""
+        and must not read as a clean one. Explain a missing kind or year
+        before reporting the list stop."""
         if self._list_cut_short:
             print("\nNot all of Wealthfront's document list was read, so this run stops here")
             print("rather than finish. Everything it saved is kept.")
@@ -570,7 +582,7 @@ class App:
                 _no_statement_yet("No statement showed", "a statement")
             else:
                 print("Run it again later to read the rest.")
-            raise SystemExit(0)
+        listing.finish_partial(self)
 
     def _no_statement_listed(self) -> bool:
         """Whether this account wants statements and no run has listed or
@@ -649,7 +661,7 @@ class App:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
+                log.error("Document download failed: %s", type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
@@ -729,11 +741,11 @@ class App:
                         page.goto(url)
                     except Exception as nav_err:
                         if "download is starting" not in str(nav_err).lower():
-                            log.info("navigation note: %s", nav_err)
+                            log.info("navigation note: %s", type(nav_err).__name__)
                 receipt_pdf.save_download(dl.value, saving_to())
                 saved = True
             except Exception as e:
-                log.info("Direct URL download did not fire (%s); trying the row button", e)
+                log.info("Direct URL download did not fire (%s); trying the row button", type(e).__name__)
 
         # --- fallback: the row's own Download button ----------------------
         if not saved:
@@ -770,7 +782,7 @@ class App:
                 receipt_pdf.save_download(download, saving_to())
                 saved = True
             except Exception as e:
-                log.warning("Row-button download failed: %s", e)
+                log.warning("Row-button download failed: %s", type(e).__name__)
         if not saved:
             # Both attempts are spent, so anything sitting at out_path is the
             # empty shell save_as created and never filled. It must not be left
@@ -811,7 +823,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
@@ -933,13 +946,14 @@ class App:
                 stem = f"{first.stem} ({n} of {total})"
                 max_len = self.config["max_path_length"]
                 if as_named:
-                    extra_path = unique_path(first.parent, stem + ext, max_len)
+                    extra_path = unique_path(first.parent, stem + ext, max_len, owner=doc.key)
                     written.append(extra_path)
                     receipt_pdf.save_download(download, extra_path)
                 else:
                     # Saved first where nothing opens it, and filed only once
                     # its bytes say what it is.
-                    held = unique_path(self.paths.manual_review, _held_name(stem, ext), max_len)
+                    held = unique_path(self.paths.manual_review, _held_name(stem, ext), max_len,
+                                       owner=doc.key)
                     written.append(held)
                     receipt_pdf.save_download(download, held)
                     # A ZIP goes in under a PDF's name too, since open_zip
@@ -960,7 +974,7 @@ class App:
                         written.clear()
                         self._record(doc, State.PDF_SAVED)
                         continue
-                    extra_path = unique_path(first.parent, stem + ".pdf", max_len)
+                    extra_path = unique_path(first.parent, stem + ".pdf", max_len, owner=doc.key)
                     written.append(extra_path)
                     shared_folder.move(held, extra_path)
                 if receipt_pdf.is_zip(extra_path) and (not as_named or ext not in (".zip", ".xlsx")):
@@ -981,7 +995,7 @@ class App:
                 self._record(doc, State.PDF_SAVED)
                 self.stats["new_files"].append(str(extra_path))
             except Exception as e:
-                log.warning("Extra tax file %s failed: %s", href, e)
+                log.warning("Extra tax file failed: %s", type(e).__name__)
                 lacking.append("file %d of %d" % (n, total))
                 # Each name unique_path gave was free, so what is there now is
                 # this attempt's own and nothing names it. It goes, so the
@@ -1141,7 +1155,6 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             scope = ", ".join(self.config.get("document_types", []))
             print(f"This downloads ALL available Wealthfront documents ({scope}).")
@@ -1149,6 +1162,7 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
+        self.stats["mode"] = mode_name
         self.cmd_discover(finish=False)
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
@@ -1161,8 +1175,8 @@ class App:
         # run that stopped before it had the whole list, it says so and stops
         # as a run that stopped, rather than call the run finished
         # (paperpull_core.listing).
-        docs = [d for d in self._select() if not self._already_done(d)]
-        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))
+        docs, waiting = listing.resume_batch(self)
+        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting)
 
 
     def cmd_rename(self):

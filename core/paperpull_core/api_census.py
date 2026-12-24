@@ -49,7 +49,8 @@ import re
 
 from .characters import whole_json
 from .failure import _count, _enum
-from .words import Fixed, shape
+from .urls import sign_in_address
+from .words import Fixed, _fixed_fields, shape
 
 # What a body is, as a word.
 _KINDS = (("json", ("json",)), ("pdf", ("pdf",)), ("html", ("html",)),
@@ -132,16 +133,26 @@ def shape_of(value, depth: int = 0):
         return [Fixed("%d item(s)" % len(value)),
                 shape_of(value[0], depth + 1) if value else None]
     if value is None:
-        return "null"
+        return Fixed("null")
     if isinstance(value, bool):
-        return "bool"
+        return Fixed("bool")
     if isinstance(value, (int, float)):
-        return "number"
+        return Fixed("number")
     if isinstance(value, str):
         # Its length is a fact about the answer's shape. Its content is
         # a fact about the account.
-        return "string"
+        return Fixed("string")
     return type(value).__name__
+
+
+_paused = False
+
+
+def pause(on: bool) -> None:
+    """Read no answer while `on`. Record watches the same page, and a person
+    may sign in again in the middle of it."""
+    global _paused
+    _paused = bool(on)
 
 
 class Requests:
@@ -158,8 +169,8 @@ class Requests:
         self.page = page
         self.limit = max(4, int(limit))
         self.seen: list = []
-        self.counts = {"provider": 0, "elsewhere": 0, "bodies_read": 0,
-                       "too_large": 0, "unreadable": 0}
+        self.counts = _fixed_fields(provider=0, elsewhere=0, bodies_read=0,
+                                    too_large=0, unreadable=0)
         self._is_safe = is_safe_url or (lambda u: True)
         self._started = False
 
@@ -211,7 +222,7 @@ class Requests:
         entry = {
             "path": path_shape(url)[:200],
             "status": _count(response.status),
-            "kind": kind,
+            "kind": Fixed(kind),
         }
         try:
             entry["method"] = _enum(response.request.method, _METHODS, "other")
@@ -227,7 +238,11 @@ class Requests:
         if size:
             entry["bytes"] = _count(size)
 
-        if kind == "json" and self.counts["bodies_read"] < MAX_BODIES:
+        if kind == "json" and (_paused or sign_in_address(url)):
+            # A sign-in's or a token's answer, or any while Record runs, in
+            # which the session may end and a person sign in again (#350).
+            entry["shape"] = "not read"
+        elif kind == "json" and self.counts["bodies_read"] < MAX_BODIES:
             if size > MAX_BODY_BYTES:
                 self.counts["too_large"] += 1
                 entry["shape"] = Fixed("not read, %d bytes" % _count(size))
@@ -240,13 +255,12 @@ class Requests:
                     self.counts["unreadable"] += 1
                     entry["shape"] = "unreadable"
 
-        self.seen.append(entry)
+        self.seen.append(_fixed_fields(**entry))
         while len(self.seen) > self.limit:
             self.seen.pop(0)
 
     def report(self) -> dict:
-        return {"seen": list(self.seen), "counts": dict(self.counts),
-                "limit": self.limit}
+        return _fixed_fields(seen=list(self.seen), counts=dict(self.counts), limit=self.limit)
 
 
 def summarize(report: dict) -> list:

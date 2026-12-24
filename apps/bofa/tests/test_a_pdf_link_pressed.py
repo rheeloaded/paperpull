@@ -490,3 +490,13 @@ def test_every_fact_and_reason_of_the_press_keeps_its_name_and_words():
     said = repr(call.facts)
     for value in ("DOC000000000101", "K-ALPHA-0001", "Everyday Checking", "retrieveDoc", "TOKEN-T"):
         assert value not in said, value
+
+
+def test_record_reads_on_an_overview_under_signin():
+    """Its address says signin, though the page is signed in (#350)."""
+    from paperpull_core import recorder
+    rec = recorder.Recorder(None, is_safe_url=site.is_safe_url,
+                            signed_in_paths=site.SIGNED_IN_PATHS)
+    at = "https://secure.bankofamerica.com"
+    assert not rec._page_at_sign_in(at + "/myaccounts/signin/x.go")
+    assert rec._page_at_sign_in(at + "/login/sign-in/x.go")

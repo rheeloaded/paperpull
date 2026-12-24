@@ -666,9 +666,11 @@ class App:
         # capture that fails leaves a ZERO BYTE file with a convincing
         # statement name in the output folder (the five-ghost-files
         # lesson). The site layer removes its own failures; this guard
-        # catches anything it missed.
+        # catches anything it missed. A workplace statement goes through the
+        # core's delivery, which leaves none, so a file there is one somebody
+        # else put there meanwhile (#333).
         try:
-            if (not saved and out_path.exists()
+            if (not saved and doc.doc_type != site.WORKPLACE_STATEMENT and out_path.exists()
                     and (out_path.stat().st_size == 0
                          or out_path.read_bytes()[:5] != b"%PDF-")):
                 out_path.unlink()
@@ -709,7 +711,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
@@ -821,7 +824,6 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             scope = ", ".join(self.config.get("document_types", []))
             print(f"This downloads ALL available Vanguard documents ({scope}).")
@@ -829,6 +831,7 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
+        self.stats["mode"] = mode_name
         self.cmd_discover()
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
@@ -840,10 +843,11 @@ class App:
         # run that stopped before it had the whole list, it says so and stops
         # as a run that stopped, rather than call the run finished
         # (paperpull_core.listing).
-        docs = self._select(pending_only=True)
+        pending = self._select(limit=0, pending_only=True)
+        docs, waiting_by_limit = listing.resume_batch(self, pending)
         # A mixed archive's statements of the portal or plan that is not open
         # wait for it, and Resume says so rather than call the run complete.
-        here = {d.key for d in self._select(limit=0, pending_only=True)}
+        here = {d.key for d in pending}
         waiting = sum(1 for v in self.discovery.data.values()
                       if (d := Document.from_dict(v)).key not in here
                       and self._in_scope(d) and not self._already_done(d))
@@ -851,13 +855,14 @@ class App:
             print(f"{waiting} statement{' waits' if waiting == 1 else 's wait'} for another "
                   "Vanguard portal or plan. Open its Statements in the signed-in window "
                   "and run Resume again for them.")
-            if not docs:
+            if not docs and not waiting_by_limit:
                 # What a Resume says of the last listing is still said, and a
                 # listing that stopped still stops this run (listing.resume).
                 listing.before_resume(self)
                 listing.after_resume(self)
                 return
-        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))
+        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run),
+                       waiting=waiting_by_limit)
 
 
     def cmd_rename(self):
@@ -1039,7 +1044,7 @@ class App:
             info["stopped"] = {"step": stop.step, "reason": stop.reason, "facts": stop.facts}
             stopped = stop
         except Exception as e:
-            info["error"] = str(e)
+            info["error"] = type(e).__name__
         out = self.paths.diagnostics / "diagnose-documents.json"
         write_shaped(out, info, words)
         if stopped is not None:

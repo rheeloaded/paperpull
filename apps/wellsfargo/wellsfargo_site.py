@@ -1816,13 +1816,13 @@ def _paging_ok(page, el, strict: bool) -> bool:
     return True
 
 
-def expand_all(page, strict: bool = False) -> None:
+def expand_all(page, strict: bool = False) -> bool:
     """Click 'See more' / 'Show more' / 'View older statements' repeatedly
     to surface anything the page loads on demand. The label is
     checked against the guard before every click. `strict` is for the view
     of a period, where a control that would send a form or leave Wells Fargo
     leaves the period unread and every request of the press is guarded as a
-    period press is."""
+    period press is. Return whether expansion reached its end."""
     pat = re.compile(r"^\s*(show|load|view|see)\s+(more|all|older)(\s+(bills?|statements?|documents?))?\s*$|"
                      r"^\s*(older|previous)\s+(bills?|statements?)\s*$", re.I)
     whole = True
@@ -1832,40 +1832,34 @@ def expand_all(page, strict: bool = False) -> None:
         for role in ("button", "link"):
             if role in dead:
                 continue
-            pressing_it = False
             try:
                 loc = page.get_by_role(role, name=pat)
-                if loc.count() > 0 and loc.first.is_visible():
-                    pressing_it = True
-                    label = loc.first.inner_text(timeout=1000) or ""
-                    if is_safe_control(label):
-                        if not _paging_ok(page, loc.first, strict):
-                            if strict:
-                                raise _not_read("a pagination control would send a form or leave Wells Fargo")
-                            whole = False       # more was withheld, so the list is not whole
-                            continue
-                        if strict:
-                            with _StaysOnHost(page):
-                                loc.first.click()
-                                page.wait_for_timeout(1500)
-                        else:
-                            loc.first.click()
-                            page.wait_for_timeout(1500)
-                        clicked = True
-                        if failures < 3:
-                            dead.clear()        # more came, perhaps with a new control
-                        break
-            except Exception:
-                if pressing_it:
-                    # A Show more that was there did not go through. Another
-                    # control is tried, and this one again only after more came.
+                if not loc.count() or not loc.first.is_visible():
+                    continue
+                label = loc.first.inner_text(timeout=1000) or ""
+                if not is_safe_control(label) or not _paging_ok(page, loc.first, strict):
                     whole = False
-                    dead.add(role)
-                    failures += 1
+                    continue
+                if strict:
+                    with _StaysOnHost(page):
+                        loc.first.click()
+                        page.wait_for_timeout(1500)
+                else:
+                    loc.first.click()
+                    page.wait_for_timeout(1500)
+                clicked = True
+                if failures < 3:
+                    dead.clear()        # more came, perhaps with a new control
+                break
+            except Exception:
+                # Try the other role, and try this one again only after more came.
+                whole = False
+                dead.add(role)
+                failures += 1
                 continue
         if not clicked:
-            break
-    return whole
+            return whole
+    return False
 
 
 @dataclass

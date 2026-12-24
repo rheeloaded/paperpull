@@ -56,6 +56,25 @@ def test_a_person_added_now_leaves_every_app_its_own_port(tmp_path):
     assert _port(ibkr / "config.json") == 9284    # its example's, no one else's
 
 
+def test_the_contributor_panel_uses_its_own_sign_in_ports(tmp_path, monkeypatch):
+    def sign_in_ports():
+        root = app_module.apps_root()
+        root.mkdir(parents=True)
+        install = _install(root, "ezpassva")
+        app_module._make_account(install, "spouse", "Jane Doe")
+        return {app_module._sign_in_port({"dir": str(install)}, account)
+                for account in ("primary", "spouse")}
+
+    app_module._write_settings({"apps_root": str(tmp_path / "installed")})
+    installed = sign_in_ports()
+    assert installed == {9274, 9400}
+
+    monkeypatch.setenv("PAPERPULL_CONTRIB_DIR", str(tmp_path / "contributor"))
+    contributor = sign_in_ports()
+    assert contributor.isdisjoint(installed)
+    assert len(contributor) == 2 and None not in contributor
+
+
 def test_an_app_installed_after_a_second_person_takes_a_port_of_its_own(tmp_path):
     root = tmp_path / "installs"
     root.mkdir()

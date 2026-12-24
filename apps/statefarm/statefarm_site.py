@@ -450,7 +450,7 @@ def goto_documents(page) -> bool:
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
             page.wait_for_timeout(5000)
         except Exception as e:
-            log.info("goto %s failed: %s", url, e)
+            log.info("navigation failed: %s", type(e).__name__)
             continue
         dismiss_overlay(page)
         if looks_signed_out(page):
@@ -532,9 +532,9 @@ def reveal_documents(page, limit: int = 20) -> int:
                     pressed += 1
                     page.wait_for_timeout(1200)
                 except Exception as e:
-                    log.info("view documents: %s", e)
+                    log.info("view documents: %s", type(e).__name__)
     except Exception as e:
-        log.info("reveal documents: %s", e)
+        log.info("reveal documents: %s", type(e).__name__)
     if pressed:
         log.info("opened %d row(s) of documents", pressed)
     return pressed
@@ -1595,7 +1595,7 @@ def _fresh_list(page, want: str = "", year: Optional[int] = None,
                 changed.append(1)
                 return
             except Exception as e:
-                log.info("the list call could not be asked for another year: %s", e)
+                log.info("the list call could not be asked for another year: %s", type(e).__name__)
         unchanged.append(1)
         try:
             route.fallback()
@@ -1612,11 +1612,11 @@ def _fresh_list(page, want: str = "", year: Optional[int] = None,
             try:
                 page.route(DOCS_API_RE, ask_for_year)
             except Exception as e:
-                log.info("the list call could not be asked for %s: %s", year, e)
+                log.info("the list call could not be asked for the year: %s", type(e).__name__)
         try:
             page.goto(BILLING_URL, wait_until="domcontentloaded", timeout=60000)
         except Exception as e:
-            log.info("reloading the documents page failed: %s", e)
+            log.info("reloading the documents page failed: %s", type(e).__name__)
             facts["reloaded"] = False
             return facts
         started = time.monotonic()
@@ -1674,7 +1674,7 @@ def _fresh_list(page, want: str = "", year: Optional[int] = None,
             try:
                 page.unroute(DOCS_API_RE, ask_for_year)
             except Exception as e:
-                log.info("the change to the list call could not be removed: %s", e)
+                log.info("the change to the list call could not be removed: %s", type(e).__name__)
         facts["list_answered"] = bool(answered)
         if year is not None:
             facts["list_calls_changed"] = len(changed)
@@ -1950,7 +1950,7 @@ def _capture_docs(page) -> Tuple[list, list, list]:
                 break
         page.wait_for_timeout(1500)
     except Exception as e:
-        log.info("goto document center failed: %s", e)
+        log.info("goto document center failed: %s", type(e).__name__)
     finally:
         try:
             page.remove_listener("response", on_response)
@@ -1965,10 +1965,13 @@ def _capture_docs(page) -> Tuple[list, list, list]:
 _FETCH_JSON = r"""async (arg) => {
     const [u, h] = Array.isArray(arg) ? arg : [arg, {}];
     const headers = Object.assign({accept: 'application/json'}, h || {});
-    const r = await fetch(u, {credentials: 'include', headers});
+    const r = await fetch(u, {credentials: 'include', headers, signal: AbortSignal.timeout(15000)});
     const out = {status: r.status, type: r.headers.get('content-type') || ''};
     if (!r.ok) return out;
-    try { out.body = await r.json(); } catch (e) { out.unreadable = true; }
+    try { out.body = await r.json(); } catch (e) {
+        if (!(e instanceof SyntaxError)) throw e;
+        out.unreadable = true;
+    }
     return out;
 }"""
 
@@ -2095,8 +2098,11 @@ def _years_from(page, url: str, first_year: int, facts: Optional[dict] = None,
         try:
             got_raw = page.evaluate(_FETCH_JSON, [target, headers] if headers else target)
         except Exception as e:
-            log.info("year %d: %s", year, e)
             entry["failed"] = _fetch_failure(e)
+            log.info("the list could not be read for the year: %s", type(e).__name__)
+            if facts is not None:
+                facts["list_unread"] = True
+            empty = 0
             continue
         got_raw = got_raw if isinstance(got_raw, dict) else {}
         body = got_raw.get("body") if isinstance(got_raw.get("body"), dict) else None
@@ -2104,9 +2110,17 @@ def _years_from(page, url: str, first_year: int, facts: Optional[dict] = None,
         entry["type"] = _kind_of(str(got_raw.get("type") or ""))
         if got_raw.get("unreadable"):
             entry["answer"] = "not readable as json"
-        got = _docs_from_api(body) if body else []
+        status = entry["status"]
         entry["listed"] = _listed(body)
+        got = _docs_from_api(body) if 200 <= status < 300 and entry["listed"] else []
         entry["kept"] = len(got)
+        # Older years outside the available history can answer 400 or 404.
+        outside_history = year < this_year and status in (400, 404)
+        if status and not 200 <= status < 300 and not outside_history:
+            if facts is not None:
+                facts["list_unread"] = True
+            empty = 0
+            continue
         out.extend(got)
         # The tester's menu only offers back to 2023 and State Farm only
         # keeps two years, so asking for seven is seven calls for nothing.
@@ -2384,7 +2398,7 @@ def _control_dates(page) -> list:
                 found = _date_of(got) if got is not None else None
             out.append(found or "no date")
     except Exception as e:
-        log.info("control dates: %s", e)
+        log.info("control dates: %s", type(e).__name__)
     return out[:30]
 
 
@@ -2856,7 +2870,7 @@ def _back_to_the_list(page, start_url: str, trace: Optional[list]) -> None:
         page.goto(BILLING_URL, wait_until="domcontentloaded", timeout=60000)
         return
     except Exception as e:
-        log.info("going back to the documents page failed: %s", e)
+        log.info("going back to the documents page failed: %s", type(e).__name__)
     try:
         page.goto("about:blank", timeout=15000)
     except Exception:

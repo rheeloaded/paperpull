@@ -441,7 +441,7 @@ class App:
         self.stats["discovered"] = len(self.discovery.data)
         return n_new
 
-    def _select(self, limit: Optional[int] = None) -> List[Document]:
+    def _select(self, limit: Optional[int] = None, *, pending_for=None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]
         # A document no longer on the list is passed, until a discovery
         # finds it there again.
@@ -451,6 +451,8 @@ class App:
         docs = [d for d in docs if not (self.progress.get(d.key) or {}).get(LEFT_UNREAD)]
         docs.sort(key=lambda d: d.date or "0000", reverse=True)
         limit = limit if limit is not None else self.args.max_docs
+        if pending_for is not None:
+            docs = pending_for(docs)
         # A limit of none or less is no limit.
         return docs[:limit] if limit and limit > 0 else docs
 
@@ -619,7 +621,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
@@ -762,7 +765,6 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             print("This downloads ALL AOK Postfach documents in scope.")
             print("Type YES to continue:")
@@ -771,6 +773,7 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
+        self.stats["mode"] = mode_name
         self.cmd_discover()
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
@@ -784,8 +787,8 @@ class App:
             print(f"{d.date}  {d.summary}  left for a download by hand, as its title "
                   "reads like an account action.")
         self.stats["by_hand"] += len(held)
-        docs = [d for d in self._select() if not self._already_done(d)]
-        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))
+        docs, waiting = listing.resume_batch(self, select=self._select)
+        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting)
 
     def cmd_rename(self):
         """Rename what is already downloaded, without downloading it again.

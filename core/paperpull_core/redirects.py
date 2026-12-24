@@ -85,6 +85,17 @@ def get(client, url: str, is_safe_url, *, hops: int = HOPS, params=None, **kwarg
     raise TooManyRedirects("more than %d redirects" % hops)
 
 
+def leads_to(url: str, headers) -> str:
+    """The address a redirect from `url` points to, or "" for one that says
+    nowhere, for an app that weighs a redirect or says what kind of place it
+    led to, and asks nothing there. `headers` are the answer's, as a mapping
+    or as Chromium's own list of {name, value}."""
+    pairs = (headers.items() if hasattr(headers, "items")
+             else [(h.get("name"), h.get("value")) for h in headers or []])
+    where = next((str(v or "").strip() for k, v in pairs if str(k).lower() == "location"), "")
+    return join_url(url, where) if where else ""
+
+
 def _let_go(resp) -> None:
     """Free a redirect's answer once its Location has been read."""
     try:

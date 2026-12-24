@@ -99,6 +99,7 @@ def keep_owner_out_of_names(config: dict) -> List[str]:
     account number is, so owner_in_filename is ignored and a file naming
     pattern that asks for {owner} is refused, the default used instead.
     Says once which settings were set aside, and returns their names."""
+    from paperpull_core import naming
     from paperpull_core.storage import set_filename_patterns
     set_aside = ["owner_in_filename"] if config.get("owner_in_filename") else []
     cleaned = dict(config, owner="")
@@ -106,6 +107,10 @@ def keep_owner_out_of_names(config: dict) -> List[str]:
         if _names_owner(config.get(key)):
             cleaned[key] = ""
             set_aside.append(key)
+    current_by_kind = naming.kind_filename_patterns()
+    if current_by_kind and any(_names_owner(v) for v in current_by_kind.values()):
+        naming.set_kind_filename_patterns({})
+        set_aside.append("kind_filename_patterns")
     set_filename_patterns(cleaned)
     set_filename_owner("")
     if set_aside:
@@ -845,7 +850,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
@@ -963,7 +969,6 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             scope = ", ".join(self.config.get("document_types", []))
             print(f"This downloads ALL available Alpaca statements and trade confirmations ({scope}).")
@@ -971,6 +976,7 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
+        self.stats["mode"] = mode_name
         self.cmd_discover()
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
@@ -982,8 +988,8 @@ class App:
         # run that stopped before it had the whole list, it says so and stops
         # as a run that stopped, rather than call the run finished
         # (paperpull_core.listing).
-        docs = [d for d in self._select() if not self._already_done(d)]
-        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))
+        docs, waiting = listing.resume_batch(self)
+        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting)
 
 
     def cmd_rename(self):

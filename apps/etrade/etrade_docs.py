@@ -975,7 +975,7 @@ class App:
         try:
             write_shaped(self.paths.diagnostics / "discovery-trace.json", {"discovery": site.DISCOVERY_TRACE[:60]}, words_for('ETRADE', site))
         except Exception as e:
-            log.info("could not write the discovery trace: %s", e)
+            log.info("could not write the discovery trace: %s", type(e).__name__)
         # How many accounts the lists name, which decides whether a file
         # name says the account. An account whose key the page's account
         # list gave no label is one too, never named, so a sign-in of two
@@ -1274,7 +1274,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename, doc.pdf_sha256 = str(quarantine), quarantine.name, digest
@@ -1296,7 +1297,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
@@ -1445,7 +1447,6 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             scope = ", ".join(self.config.get("document_types", []))
             print(f"This downloads ALL available E*TRADE documents ({scope}).")
@@ -1453,6 +1454,7 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
+        self.stats["mode"] = mode_name
         self.cmd_discover()
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
@@ -1464,8 +1466,9 @@ class App:
         # whole list, Resume says so and stops as a run that stopped, rather
         # than call the run finished (paperpull_core.listing). It reads the
         # lists again only once it has something to carry on with.
-        docs = [d for d in self._select() if not self._already_done(d)]
-        listing.resume(self, docs, self._resume_from_the_lists)
+        docs, waiting = listing.resume_batch(self)
+        listing.resume(self, docs, self._resume_from_the_lists,
+                       waiting=0 if docs else waiting)
 
     def _resume_from_the_lists(self, _known):
         """Carry on once the lists are read again. The download chooses a row
@@ -1475,9 +1478,10 @@ class App:
         a stopped run, so Resume reads the lists first, the way Pilot and Run
         do (#36, review). Lists read whole here let the run finish clean."""
         self.cmd_discover(quiet=True)
-        docs = [d for d in self._select() if not self._already_done(d)]
+        docs, waiting = listing.resume_batch(self)
         print(f"The lists, read again, leave {len(docs)} document(s) to take.")
         self.process(docs, dry_run=self.args.dry_run)
+        listing.say_waiting(waiting)
 
 
     def cmd_rename(self):

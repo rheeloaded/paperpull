@@ -6,15 +6,16 @@ body:
   - type: markdown
     attributes:
       value: |
-        Want PaperPull to support a provider you use but you can't build it
-        yourself? Describe it here so someone with that account can pick it up.
-        (If you *can* build it, use the **"I'll build a provider"** template
-        instead.)
+        Search for your provider first. You can just ask or also help test it.
+        If you plan to build it, choose **I'll build a provider**.
+        [How to help](https://github.com/rheeloaded/paperpull/blob/main/docs/contribute/README.md).
+        This is public. No logs, account details, private addresses, screenshots or documents.
+        Check recordings for private details. Remove or hide them before attaching a recording to this issue.
   - type: input
     id: provider
     attributes:
       label: Provider
-      description: The company / service name.
+      description: Public company name and country.
       placeholder: e.g. Chase, Fidelity, PG&E, Comcast, Costco
     validations:
       required: true
@@ -36,9 +37,9 @@ body:
   - type: input
     id: url
     attributes:
-      label: Where you sign in
-      description: The login or account URL (no credentials, just the address).
-      placeholder: e.g. https://www.chase.com
+      label: Public website if known
+      description: Only the public home page. Leave blank if unsure. Never copy a signed-in address.
+      placeholder: https://www.example.com
   - type: textarea
     id: documents
     attributes:
@@ -51,4 +52,14 @@ body:
       label: Can you help?
       options:
         - label: I have an account with this provider and can help test a build.
-        - label: I'm only requesting it; I can't test.
+  - type: textarea
+    id: steps
+    attributes:
+      label: How do you reach a document?
+      description: Use your own words. Skip this if you don't know.
+      placeholder: I choose Bills, then a year. Download PDF opens a new tab.
+  - type: textarea
+    id: results
+    attributes:
+      label: Test results and limitations if you tried a build
+      description: Give the version or tested SHA (version identifier) if known, system, live account status and what worked or was missing. “Not run” is fine.

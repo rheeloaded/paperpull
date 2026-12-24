@@ -552,3 +552,11 @@ def test_pge_bill_a_new_tab_stands_at(then, brings, page, server, monkeypatch):
     assert site._pdf_at(page, base(server) + "/statement.pdf?then=" + then) == \
         (OURS if brings else None)
     assert asked_elsewhere() == [], asked_elsewhere()
+
+
+def test_where_a_redirect_leads_is_read_from_either_form_of_headers():
+    from paperpull_core.redirects import leads_to
+    here = "https://docs.example/a/b"
+    for headers in ({"location": " /c?x=1 "}, [{"name": "Location", "value": "/c?x=1"}]):
+        assert leads_to(here, headers) == "https://docs.example/c?x=1"
+    assert leads_to(here, {}) == leads_to(here, None) == ""

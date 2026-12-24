@@ -31,7 +31,10 @@ What the recording does not show, and how each is handled:
     answer is heard, the list stops with a guard word that says so.
   - Whether the list is whole. It is taken only when the answer itself says
     so, a total that is exactly the entries given, a last page, or no
-    further page. An answer that says nothing of it stops the list.
+    further page. A numbered list with a total is read page by page when
+    the first call names the page field. The pages must agree on a second
+    read. Before asking for an attachment, its page must still agree.
+    A list that cannot be read whole stops.
   - Whether a message is read. Only an entry whose list answer carries a
     read time (readAt) that is filled is taken. An entry with it empty is
     left for the person, counted, never asked for, since AOK may mark a
@@ -68,6 +71,7 @@ import logging
 import os
 import re
 from datetime import datetime
+from time import monotonic
 from typing import List, Optional
 from urllib.parse import parse_qsl, urldefrag, urlsplit
 
@@ -424,11 +428,11 @@ PAGING_BOXES = ("meta", "pagination", "page", "paging")
 INDEX_KEYS = ("page", "pageNumber", "number", "pageIndex", "currentPage")
 # The query parameters of a list call this app can positively explain, by
 # name in lower case and the value each may hold. A list call whose query is
-# empty or holds only these is its first page. Any other parameter, a filter,
-# a token or a folder among them, means this may not be the whole list.
+# empty or holds only these may be its first page. A numbered list uses
+# PAGE_PARAMS to advance, and checks its other parameters in _page_query.
 SIZE_PARAMS = ("size", "pagesize", "limit", "perpage", "per_page", "page_size")
-START_PARAMS = ("page", "pagenumber", "pageindex", "page_number", "offset", "skip", "start",
-                "from")
+PAGE_PARAMS = ("page", "pagenumber", "pageindex", "page_number")
+START_PARAMS = PAGE_PARAMS + ("offset", "skip", "start", "from")
 SORT_PARAMS = ("sort", "orderby", "order", "direction")
 SORT_VALUE_RE = re.compile(r"[A-Za-z0-9_.,:+ -]{1,40}")
 # How long the tab is watched after it is loaded again, so a page that sends
@@ -440,8 +444,9 @@ SUBJECT_KEYS = ("subject", "title")
 # detail call to pace.
 MAX_ENTRIES = 1000
 IDLE_MS = 8000
-# How long a list call that started and has not answered is waited for, and
-# the step it is looked at in.
+PAGING_SECONDS = 60
+# How long a list call that has not finished is waited for, and the step it
+# is looked at in.
 PENDING_WAIT_MS = 5000
 PENDING_STEP_MS = 250
 
@@ -452,10 +457,9 @@ _facts: dict = {}
 # when none was read in this run or the last one stopped. A document is asked
 # for only while it is in it (download_document).
 _SHOWN_READ: Optional[set] = None
-# The tab's address and the list call's address the ids above were read at,
-# query included. A PDF is asked for only while the tab still shows it.
+# The tab and its address, its list calls and the page to check again for
+# each attachment before asking for its PDF.
 _BOUND: Optional[tuple] = None
-_read_at = {"list_url": ""}
 # How many listed entries the last read left aside, by why. Counts only.
 _left = {"unread": 0, "unclear": 0, "own_page": 0, "own_address": 0}
 
@@ -465,7 +469,6 @@ def reset() -> None:
     fresh process. A run starts from it, and so does each test."""
     global _SHOWN_READ, _BOUND
     _SHOWN_READ = _BOUND = None
-    _read_at["list_url"] = ""
     _facts.clear()
     _left.update(unread=0, unclear=0, own_page=0, own_address=0)
     _HEARD.clear()
@@ -500,17 +503,34 @@ def is_postbox(page) -> bool:
         return False
 
 
-_DIALOG_JS = r"""() => Array.from(document.body.querySelectorAll(
+_DIALOG_JS = r"""() => Array.from(document.querySelectorAll(
     '[role="dialog"], [role="alertdialog"], dialog[open]')).some(d =>
   !!(d.offsetWidth || d.offsetHeight || d.getClientRects().length)
     && getComputedStyle(d).visibility !== 'hidden')"""
+
+
+def _has_dialog(page) -> bool:
+    if not is_safe_url(page.url or ""):
+        return False
+    if page.evaluate(_DIALOG_JS):
+        return True
+    main = page.main_frame
+    for frame in page.frames:
+        if frame == main or not frame.evaluate(_DIALOG_JS):
+            continue
+        # A dialog in a frame shows only if its enclosing frames show too.
+        while frame.parent_frame and frame.frame_element().is_visible():
+            frame = frame.parent_frame
+        if frame == main:
+            return True
+    return False
 
 
 def dialog_shown(page) -> bool:
     """Whether a page of AOK's shows a dialog, and nothing more of it. A
     page that cannot say is taken to show one."""
     try:
-        return is_safe_url(page.url or "") and bool(page.evaluate(_DIALOG_JS))
+        return _has_dialog(page)
     except Exception:
         return True
 
@@ -598,7 +618,7 @@ def _finished(page, response) -> bool:
 
 
 def _answer(response):
-    """The JSON of one answer the page's own call got, or a stop."""
+    """The JSON of one list answer, or a stop."""
     try:
         status = response.status
         kind = (response.headers.get("content-type") or "").lower()
@@ -649,6 +669,30 @@ def _is_number(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _plain_number(value: str) -> bool:
+    """Whether a value is a run of the ASCII digits 0 to 9 and nothing else, no
+    longer than the largest whole number a server keeps once its leading zeros
+    are left out (2147483647 is a size for "all of them"). str.isdigit() also takes a superscript two, which
+    int() refuses."""
+    return value.isascii() and value.isdigit() and len(value.lstrip("0")) <= 19
+
+
+def _number_of(value: str) -> int:
+    """The number of a value that _plain_number took. The zeros before it are
+    left out first, so a very long run of them is no longer than the number."""
+    return int(value.lstrip("0") or "0")
+
+
+def _explained(name: str, value: str) -> bool:
+    """Whether one query parameter is positively explained, by its name and
+    the value it may hold, as on the first read of this app."""
+    if name in SIZE_PARAMS and _plain_number(value) and _number_of(value) > 0:
+        return True
+    if name in START_PARAMS and value in ("0", ""):
+        return True
+    return name in SORT_PARAMS and bool(SORT_VALUE_RE.fullmatch(value))
+
+
 def _query_facts(url: str) -> tuple:
     """How many of a list call's query parameters this app can positively
     explain, and how many it cannot. Names and values are never kept."""
@@ -658,12 +702,7 @@ def _query_facts(url: str) -> tuple:
         return 0, 1
     explained = unexplained = 0
     for key, value in pairs:
-        name = key.lower()
-        if name in SIZE_PARAMS and value.isdigit() and int(value) > 0:
-            explained += 1
-        elif name in START_PARAMS and value in ("0", ""):
-            explained += 1
-        elif name in SORT_PARAMS and SORT_VALUE_RE.fullmatch(value):
+        if _explained(key.lower(), value):
             explained += 1
         else:
             unexplained += 1
@@ -693,10 +732,97 @@ def _known_keys(boxes) -> None:
                     "and types only.", "list_keys_unknown")
 
 
-def _query_check(url: str) -> None:
+# Names a list call's query may hold that this app does not explain. A failure
+# file says which one it was only by its place in this list, counted from 1
+# (a file keeps a word off its own list as a row of letters), with the kind of
+# its value and never the value. A name that is not on it is place 0, with the
+# kind of its value, so the file still says how many there were and of what
+# kind.
+NAMED_QUERY_PARAMS = (
+    "filter", "filters", "type", "types", "entrytype", "entry_type", "status", "read", "unread",
+    "readstate", "read_state", "archived", "deleted", "folder", "box", "mailbox", "category",
+    "search", "query", "q", "lang", "language", "locale", "year", "from", "to", "fromdate",
+    "todate", "startdate", "enddate", "since", "until", "before", "after", "cursor", "token",
+    "include", "expand", "fields", "sortby", "sort_by", "sortdirection", "sort_direction",
+    "sort", "order", "orderby", "direction", "page", "pagenumber", "page_number", "pageindex",
+    "size", "pagesize", "page_size", "limit", "offset", "tenant", "insurer", "insured", "person")
+
+
+def _value_kind(value: str) -> str:
+    """What kind of value a query parameter holds, as a fixed word."""
+    if value == "":
+        return "empty"
+    if value.isascii() and value.isdigit():
+        return "number"
+    if value.lower() in ("true", "false"):
+        return "yes or no"
+    if UUID_RE.fullmatch(value):
+        return "id code"
+    if re.fullmatch(r"[A-Za-z_.,:+-]{1,40}", value):
+        return "word"
+    return "other"
+
+
+MAX_NAMED = 20
+
+
+def _answer_numbers(boxes) -> dict:
+    """The page size and the page number the answer itself gives, as whole
+    numbers, for a failure file to say a parameter's value is the same. Absent
+    when the answer does not say."""
+    out = {}
+    for box in boxes or ():
+        for key in ("size", "pageSize"):
+            if _is_number(box.get(key)):
+                out.setdefault("size", box[key])
+        for key in INDEX_KEYS:
+            if _is_number(box.get(key)):
+                out.setdefault("page", box[key])
+    return out
+
+
+def _unexplained_names(url: str, boxes=None, *, all_fields=False) -> list:
+    """The unexplained query parameters of a list call, as {"entry": its place
+    in the fixed list of names counted from 1, or 0 for a name that is not on
+    it, "kind": the kind of its value}, in the order of the call, one for each
+    time a name is given.
+    Never a name off the list and never a value. When the value is a number
+    that is the answer's own page size or page number, the entry also says so,
+    with "size" or "page" true. When the page field cannot be identified,
+    the same shape is available for the entire query."""
+    try:
+        pairs = parse_qsl(urlsplit(url).query, keep_blank_values=True)
+    except ValueError:
+        return []
+    got = _answer_numbers(boxes)
+    out = []
+    for key, value in pairs:
+        name = key.lower()
+        if not all_fields and _explained(name, value):
+            continue
+        entry = {"entry": NAMED_QUERY_PARAMS.index(name) + 1 if name in NAMED_QUERY_PARAMS else 0,
+                 "kind": _value_kind(value)}
+        if _plain_number(value):
+            for word in ("size", "page"):
+                if word in got and got[word] == _number_of(value):
+                    entry[word] = True
+        out.append(entry)
+    return out
+
+
+def _query_check(url: str, boxes=None) -> None:
     explained, unexplained = _query_facts(url)
     _facts.update(query_params=explained + unexplained, query_unexplained=unexplained)
     if unexplained:
+        try:
+            named = _unexplained_names(url, boxes)
+        except Exception:
+            # What is said about a parameter never takes the place of the stop.
+            named = []
+        # A failure file keeps 20 of a list, so the rest are counted.
+        _facts["query_named"] = named[:MAX_NAMED]
+        if len(named) > MAX_NAMED:
+            _facts["query_named_left_out"] = len(named) - MAX_NAMED
         raise _stop("AOK's list was asked for with a parameter this app cannot explain.",
                     "list_query_unknown")
 
@@ -728,9 +854,8 @@ _PAGING_WORDS = ("page", "pagin", "total", "next", "prev", "cursor", "offset", "
                  "count", "link", "more", "continu", "token")
 
 
-def _headers_check(response, shown: int) -> None:
-    """A stop unless every paging header of an answer is understood and proves
-    a single page. A next link in a header is never a whole list."""
+def _headers_check(response, shown: int, *, numbered=False) -> None:
+    """The paging headers understood here only prove a single page."""
     try:
         headers = {str(k).lower(): str(v) for k, v in dict(response.headers).items()}
     except Exception:
@@ -738,12 +863,13 @@ def _headers_check(response, shown: int) -> None:
     for name, value in headers.items():
         if name == "accept-ranges" or not any(w in name for w in _PAGING_WORDS):
             continue
-        plain = value.strip().isdigit()
+        plain = value.strip().isascii() and value.strip().isdigit()
         if name == "link" and re.search(r"rel\s*=\s*[\"']?[^,;]*\bnext\b", value, re.I):
             raise _stop("AOK's list shows a next page or a cursor.", "further_page_shown")
-        if name in ("x-total-pages",) and plain and int(value) <= 1:
+        if not numbered and name == "x-total-pages" and plain and int(value) <= 1:
             continue
-        if name in ("x-total-count", "x-total") and plain and int(value) == shown:
+        if (not numbered and name in ("x-total-count", "x-total") and plain
+                and int(value) == shown):
             continue
         _facts["list_headers_unexplained"] = _facts.get("list_headers_unexplained", 0) + 1
     if _facts.get("list_headers_unexplained"):
@@ -819,7 +945,7 @@ def _whole(boxes, shown: int, url: str = "") -> str:
     """What in the answer says the entries given are all there are, or a
     stop. A sign of a further page, a cursor or a next link, or a page that
     is not the first, is never whole, and signs that disagree stop it."""
-    _query_check(url)
+    _query_check(url, boxes)
     _values_understood(boxes)
     for box in boxes:
         for key, value in box.items():
@@ -870,6 +996,147 @@ def _whole(boxes, shown: int, url: str = "") -> str:
     if not evidence:
         raise _stop("AOK's list does not say it is the whole list.", "list_not_known_whole")
     return evidence
+
+
+def _page_numbers(body):
+    """The five fields of the numbered list seen in #303."""
+    if not isinstance(body, dict) or len(body) != 5 or not isinstance(body.get("content"), list):
+        return None
+    numbers = (body.get("pageNumber", body.get("number")),
+               body.get("pageSize", body.get("size")), body.get("totalPages"),
+               body.get("totalElements"))
+    return numbers if all(_is_number(n) for n in numbers) else None
+
+
+def _page_query(url: str, size: int):
+    """The first call with one page field to advance, keeping the rest as sent."""
+    if not _is_list_url(url) or not is_safe_url(url):
+        return None
+    parts = urlsplit(url)
+    fields = parts.query.split("&")
+    pairs = parse_qsl(parts.query, keep_blank_values=True)
+    names = [name.lower() for name, _ in pairs]
+    pages = [i for i, name in enumerate(names) if name in PAGE_PARAMS]
+    if (len(pages) != 1 or len(fields) != len(names) or len(names) != len(set(names))
+            or parts.fragment or any(name in START_PARAMS and name not in PAGE_PARAMS
+                                     for name in names)):
+        return None
+    for name, (_, value) in zip(names, pairs):
+        if not _explained(name, value) or (name in SIZE_PARAMS and _number_of(value) != size):
+            return None
+    return parts, fields, pages[0]
+
+
+def _page_timeout(deadline: float) -> int:
+    remaining = int((deadline - monotonic()) * 1000)
+    if remaining <= 0:
+        raise _stop("Reading the AOK Postfach pages took too long. Try running again.",
+                    "list_paging_timeout") from None
+    return min(IDLE_MS, remaining)
+
+
+def _page_address(query, number):
+    parts, fields, index = query
+    if number == 0:
+        return parts.geturl()
+    key = fields[index].partition("=")[0]
+    changed = fields[:index] + [f"{key}={number}"] + fields[index + 1:]
+    return parts._replace(query="&".join(changed)).geturl()
+
+
+def _get_list_page(page, address, expected, deadline):
+    """One list answer from the page's own list address."""
+    if not is_safe_url(address):
+        raise _stop("AOK's list address could not be read safely.", "list_unreadable")
+    timeout = _page_timeout(deadline)
+    try:
+        response = page.context.request.get(address, max_redirects=0, timeout=timeout)
+    except Exception:
+        _page_timeout(deadline)
+        raise _stop("AOK's list page could not be read.", "list_unreadable") from None
+    try:
+        body = _answer(response)
+        _remember_body(body, "list_page_shape")
+        if expected is None:
+            entries, boxes, _ = _items_of(body)
+            _headers_check(response, len(entries))
+            _whole(boxes, len(entries), address)
+            _page_timeout(deadline)
+            return entries
+        numbers = _page_numbers(body)
+        if numbers is not None:
+            _headers_check(response, len(body["content"]), numbered=True)
+        _page_timeout(deadline)
+        if numbers != expected:
+            raise _stop("AOK's next list page did not match the expected page and counts.",
+                        "list_not_known_whole")
+        number, size, _, total = expected
+        entries = body["content"]
+        if len(entries) != min(size, total - number * size):
+            raise _stop("AOK's list page does not agree with its total.", "list_total_wrong")
+        return entries
+    finally:
+        try:
+            response.dispose()
+        except Exception:
+            pass
+
+
+def _check_postbox(page, answers, *, single_page=False):
+    _same_list_calls(page, answers, single_page=single_page)
+    if dialog_shown(page):
+        raise _stop("AOK shows a dialog over the Postfach. Answer or close it yourself, "
+                    "then run again.", "dialog_shown")
+    if detect_security_challenge(page):
+        raise _stop("AOK is asking for a code or a check. Answer it yourself in the browser "
+                    "window, open the Postfach, then run again.", "challenge_shown")
+
+
+def _same_page(entries, original):
+    # Keep the types of the read marks when comparing the replies.
+    if json.dumps(entries, sort_keys=True) != json.dumps(original, sort_keys=True):
+        raise _stop("The AOK Postfach changed while it was read. Refresh it and run again.",
+                    "list_changed")
+
+
+def _read_pages(page, guard, before, answers, query, numbers, entries, ids):
+    _, size, pages, total = numbers
+    if total > MAX_ENTRIES:
+        raise _stop("The AOK Postfach holds more than this app reads.", "list_too_large")
+    if size <= 0 or pages != (total + size - 1) // size or len(entries) != size:
+        raise _stop("AOK's list page does not agree with its total.", "list_total_wrong")
+    requests = [(_page_address(query, number), (number, size, pages, total))
+                for number in range(pages)]
+    deadline = monotonic() + PAGING_SECONDS
+
+    def check_postbox():
+        guard.confirm(before)
+        _check_postbox(page, answers)
+
+    def read(address, expected):
+        check_postbox()
+        return _get_list_page(page, address, expected, deadline)
+
+    log.info("Reading the AOK Postfach pages")
+    entries = list(entries)
+    for address, expected in requests[1:]:
+        more = read(address, expected)
+        new_ids = _entry_ids(more)
+        if ids & new_ids:
+            raise _stop("Two AOK entries have the same id.", "entry_id_shared")
+        ids.update(new_ids)
+        entries.extend(more)
+
+    # An entry can move across a page boundary while the total stays the same.
+    log.info("Checking the AOK Postfach pages again")
+    sources = []
+    for number, (address, expected) in enumerate(requests):
+        start = number * size
+        original = entries[start:start + size]
+        _same_page(read(address, expected), original)
+        sources.append((address, expected, original))
+    check_postbox()
+    return entries, sources
 
 
 # The only keys of an entry that are taken for a mark of read, by exact name,
@@ -1169,6 +1436,7 @@ class _Guard:
         self.expected = expected
         self._session, self._main = None, ""
         self._waiting = False       # the one load was let out and is not answered
+        self.main_status = None     # the status the one load was answered with
 
     def _answered(self, event) -> None:
         """One document the tab was answered with, held by the browser until
@@ -1176,6 +1444,7 @@ class _Guard:
         held, redirected = {"requestId": event["requestId"]}, False
         if event.get("frameId") == self._main:
             self._waiting = False
+            self.main_status = event.get("responseStatusCode")
             if event.get("responseErrorReason"):
                 if not self.stopped:        # not one this guard aborted itself
                     self.stopped.append("reload_refused")
@@ -1319,13 +1588,83 @@ def _reload(page, guard, before: str) -> list:
             # still waiting and the shape of what has answered.
             _facts["list_calls_pending"] = list_calls_pending(page)
             _remember_finished(page, heard)
+            # The page's own load was answered before the rest did not settle,
+            # which is worth knowing when it stops here. When it was not, the
+            # tab may still show the page from before, so nothing of it is
+            # counted as the result of the reload.
+            _facts["reload_answer"] = {_answer_word(guard.main_status): True}
+            if _new_document(guard.main_status) and not heard:
+                _facts["after_reload"] = _after_reload(page)
             raise _stop("The AOK postbox did not settle after it was loaded again.",
                         "network_not_idle") from None
+    _facts["reload_answer"] = {_answer_word(guard.main_status): True}
     guard.confirm(before)
     if list_calls_pending(page):
         _remember_finished(page, heard)
     _no_list_pending(page)
     return list(heard)
+
+
+def _new_document(status) -> bool:
+    """Whether the reload's own answer brought a new document, which is when
+    what the tab holds is the page the reload gave. An answer without one, a
+    204 or an error, leaves the page from before in the tab."""
+    return (isinstance(status, int) and not isinstance(status, bool)
+            and ((200 <= status < 300 and status != 204) or 300 <= status < 400))
+
+
+def _answer_word(status) -> str:
+    """The kind of answer the page's own load had, as a fixed word."""
+    if not isinstance(status, int) or isinstance(status, bool):
+        return "not_seen"
+    if 200 <= status < 300:
+        return "ok"
+    if 300 <= status < 400:
+        return "redirect"
+    if 400 <= status < 500:
+        return "client_error"
+    return "site_error" if 500 <= status < 600 else "other"
+
+
+# What the page holds after it was loaded again, as counts only, for a run
+# that heard no list call. Nothing of its words is read.
+_AFTER_RELOAD_JS = r"""() => ({
+  script: document.scripts.length,
+  script_with_an_address: document.querySelectorAll('script[src]').length,
+  style_links: document.querySelectorAll('link[rel~="stylesheet"]').length,
+  images: document.images.length,
+  headings: document.querySelectorAll('h1, h2, h3').length,
+  forms: document.forms.length,
+  frames: document.querySelectorAll('iframe, frame').length,
+  body_children: document.body ? document.body.children.length : 0,
+  title_has_words: !!(document.title || '').trim(),
+  noscript_notice: !!document.querySelector('noscript')
+})"""
+
+
+_AFTER_RELOAD_KEYS = ("script", "script_with_an_address", "style_links", "images", "headings",
+                      "forms", "frames", "body_children", "title_has_words", "noscript_notice")
+
+
+def _after_reload(page) -> dict:
+    """Counts of what the tab holds after the reload, and whether a dialog
+    shows. Empty values where the page cannot say."""
+    out = {}
+    try:
+        out["dialog_shown"] = _has_dialog(page)
+    except Exception:
+        # Not read, which is not the same as a dialog showing.
+        out["page_not_readable"] = True
+    try:
+        got = page.evaluate(_AFTER_RELOAD_JS)
+        if isinstance(got, dict) and is_safe_url(page.url or ""):
+            for key in _AFTER_RELOAD_KEYS:
+                value = got.get(key)
+                if isinstance(value, (bool, int)):
+                    out[key] = value
+    except Exception:
+        pass
+    return out
 
 
 def _remember_finished(page, heard) -> None:
@@ -1352,6 +1691,61 @@ def _no_list_pending(page) -> None:
         _facts["list_calls_pending"] = waiting
         raise _stop("The AOK Postfach was still asking for a list when it was read, so "
                     "what was read cannot be called the whole list.", "list_not_known_whole")
+
+
+def _same_list_answer(answer, original) -> bool:
+    def list_headers(response):
+        # Only the headers that say what the list holds or how it was answered.
+        headers = {name.lower(): value for name, value in response.headers.items()}
+        return {name: value for name, value in headers.items()
+                if name == "content-type" or (name != "accept-ranges"
+                                              and any(w in name for w in _PAGING_WORDS))}
+
+    def list_body(response):
+        body = intake.json_of(response)
+        # Only message order can change. Keep the envelope and every entry.
+        for key in ITEM_KEYS:
+            entries = body.get(key)
+            if isinstance(entries, list):
+                entries.sort(key=lambda entry: json.dumps(entry, sort_keys=True))
+                break
+        return json.dumps(body, sort_keys=True)
+
+    try:
+        return (answer.url == original.url and answer.status == original.status
+                and list_headers(answer) == list_headers(original)
+                and list_body(answer) == list_body(original))
+    except Exception:
+        return False
+
+
+def _same_list_refreshes(page, heard, answers) -> bool:
+    if heard[:len(answers)] != answers:
+        return False
+    refreshes = heard[len(answers):]
+    try:
+        for _ in range(PENDING_WAIT_MS // PENDING_STEP_MS):
+            if heard != watch_requests(page):
+                return False
+            if all(_finished(page, answer) for answer in refreshes):
+                break
+            page.wait_for_timeout(PENDING_STEP_MS)
+    except Exception:
+        return False
+    if heard != watch_requests(page) or not all(_finished(page, answer) for answer in refreshes):
+        return False
+    _no_list_pending(page)
+    return (all(_same_list_answer(answer, answers[-1]) for answer in refreshes)
+            and heard == watch_requests(page))
+
+
+def _same_list_calls(page, answers, *, single_page=False) -> None:
+    heard = list(watch_requests(page))
+    if heard != answers and not (single_page and _same_list_refreshes(page, heard, answers)):
+        _facts["list_answers"] = len(watch_requests(page))
+        raise _stop("The AOK Postfach made another list call while it was read.",
+                    "several_lists")
+    _no_list_pending(page)
 
 
 _KNOWN_BODY = (ITEM_KEYS + TOTAL_KEYS + MORE_KEYS + LAST_KEYS + PAGES_KEYS + INDEX_KEYS
@@ -1440,7 +1834,11 @@ def shape_facts() -> dict:
             if k in ("list_answers", "list_body_shape", "list_body_shape_second", "list_body_shape_third",
                      "list_entry_counts",
                      "list_entry_types", "query_params", "query_unexplained", "entries",
-                     "unread_mark_unclear", "list_values_not_understood", "list_status",
+                     "unread_mark_unclear", "tab_path_segments", "tab_ends_in_inbox",
+                     "tab_has_a_query", "list_values_not_understood", "list_status",
+                     "query_named", "query_named_left_out", "query_fields", "list_pages",
+                     "list_page_shape",
+                     "reload_answer", "after_reload",
                      "list_calls_pending", "entries_need_own_page", "read_values_unknown",
                      "entries_with_other_attachment_keys", "attachments_with_own_address",
                      "entries_only_own_address",
@@ -1455,6 +1853,25 @@ def shown_read() -> Optional[set]:
     return None if _SHOWN_READ is None else set(_SHOWN_READ)
 
 
+def _tab_facts(page) -> None:
+    """How the tab's address looks when it is not the Postfach, as counts and
+    yes or no and never a word of it, so a failure file says what page a run
+    began on."""
+    try:
+        parts = urlsplit(page.url or "")
+        segments = [x for x in parts.path.split("/") if x]
+        _facts["tab_path_segments"] = min(len(segments), 20)
+        _facts["tab_ends_in_inbox"] = segments[-1:] == ["inbox"]
+        _facts["tab_has_a_query"] = bool(parts.query)
+    except Exception:
+        pass
+
+
+_NOT_OPEN = ("The AOK window is not on the Postfach. If a run has just ended, AOK's page may "
+             "still be loading, so wait until the Postfach shows in the window, then run "
+             "again. Otherwise open the Postfach yourself first.")
+
+
 def list_documents(page) -> List[dict]:
     """Every document of the postbox, or a stop that names its guard. The
     list is read whole or not at all."""
@@ -1465,26 +1882,42 @@ def list_documents(page) -> List[dict]:
     if not is_safe_url(page.url or "") or looks_signed_out(page):
         raise _stop("Open the Postfach in the signed-in AOK window.", "postbox_not_signed_in")
     if not is_postbox(page):
-        raise _stop("Open the Postfach in the signed-in AOK window.", "postbox_not_open")
+        _tab_facts(page)
+        raise _stop(_NOT_OPEN, "postbox_not_open")
     if dialog_shown(page):
         raise _stop("AOK shows a dialog over the Postfach. Answer or close it yourself, "
                     "then run again.", "dialog_shown")
     before = page.url or ""
     with _Guard(page, before) as guard:
-        documents = _read_list(page, guard, before)
+        documents, answers, sources = _read_list(page, guard, before)
         # Asked again before anything is accepted, the tab having been held
         # the whole while.
         guard.confirm(before)
     _SHOWN_READ = {d["id"] for d in documents}
-    _BOUND = (before, _read_at["list_url"], page)
+    _BOUND = (before, page, answers, sources)
     return documents
 
 
-def _read_list(page, guard, before: str) -> List[dict]:
+def _entry_ids(entries) -> set:
+    if not all(isinstance(e, dict) for e in entries):
+        raise _stop("AOK's list holds an entry this app does not read.", "entry_unrecognized")
+    ids = [e.get("id") for e in entries]
+    if not all(isinstance(i, str) and UUID_RE.fullmatch(i) for i in ids):
+        raise _stop("AOK's list holds an entry with no id this app takes.", "entry_id_unrecognized")
+    unique = {i.lower() for i in ids}
+    if len(unique) != len(ids):
+        raise _stop("Two AOK entries have the same id.", "entry_id_shared")
+    return unique
+
+
+def _read_list(page, guard, before: str) -> tuple:
     answers = _reload(page, guard, before)
     _facts["list_answers"] = len(answers)
-    _read_at["list_url"] = answers[-1].url or "" if answers else ""
     if not answers:
+        # Heard nothing, so what the page holds is counted, which says whether
+        # it is the postbox that drew no list or another page at its address.
+        if _new_document(guard.main_status):
+            _facts["after_reload"] = _after_reload(page)
         raise _stop("The AOK Postfach made no list call this app knows.", "list_not_found")
     # A refusal is told first, whatever else answered, since signing in again is
     # what helps then. It always stops, so the order of the bodies is theirs.
@@ -1504,19 +1937,35 @@ def _read_list(page, guard, before: str) -> List[dict]:
     _facts["entries"] = len(entries)
     if len(entries) > MAX_ENTRIES:
         raise _stop("The AOK Postfach holds more than this app reads.", "list_too_large")
-    if not all(isinstance(e, dict) for e in entries):
-        raise _stop("AOK's list holds an entry this app does not read.", "entry_unrecognized")
-    ids = [e.get("id") for e in entries]
-    if not all(isinstance(i, str) and UUID_RE.fullmatch(i) for i in ids):
-        raise _stop("AOK's list holds an entry with no id this app takes.", "entry_id_unrecognized")
-    if len({i.lower() for i in ids}) != len(ids):
-        raise _stop("Two AOK entries have the same id.", "entry_id_shared")
+    ids = _entry_ids(entries)
     if not has_boxes:
         raise _stop("AOK's list does not say it is the whole list.", "list_not_known_whole")
-    for answer in answers:
-        _query_check(answer.url or "")
-        _headers_check(answer, len(entries))
-    _facts["whole_by"] = {_whole(boxes, len(entries), answers[-1].url or ""): True}
+    numbers = _page_numbers(body)
+    url = answers[-1].url or ""
+    query = None
+    if len(answers) == 1 and numbers is not None:
+        number, size, pages, _ = numbers
+        _facts["list_pages"] = pages
+        if number == 0 and pages > 1:
+            query = _page_query(url, size)
+        if query is None and (pages > 1 or _query_facts(url)[1]):
+            try:
+                _facts["query_fields"] = _unexplained_names(url, boxes, all_fields=True)[:MAX_NAMED]
+            except Exception:
+                pass
+    if query is None:
+        for answer in answers:
+            _query_check(answer.url or "", boxes)
+            _headers_check(answer, len(entries))
+        _facts["whole_by"] = {_whole(boxes, len(entries), url): True}
+        size = len(entries)
+        page_sources = [(url, None, entries)]
+    else:
+        _headers_check(answers[0], len(entries), numbered=True)
+        entries, page_sources = _read_pages(page, guard, before, answers, query, numbers, entries, ids)
+        _facts["whole_by"] = {"total": True}
+        _facts["entries"] = len(entries)
+        _remember_shape(body, entries)
     states = [_read_state(e) for e in entries]
     if "unknown" in states:
         # A mark of a kind this app does not read ("Y", "N", a date that is
@@ -1535,7 +1984,8 @@ def _read_list(page, guard, before: str) -> List[dict]:
     _facts.update(read=marks.count(True), unread=states.count("unread"),
                   unread_mark_unclear=states.count("unclear"))
     documents, seen, pdfs, others, own_page = [], set(), 0, 0, 0
-    for entry, read in zip(entries, marks):
+    sources = {}
+    for index, (entry, read) in enumerate(zip(entries, marks)):
         if not read:
             continue
         # A message is never opened. Its attachments are taken from the list
@@ -1589,16 +2039,13 @@ def _read_list(page, guard, before: str) -> List[dict]:
             title = subject or re.sub(r"\.pdf$", "", name, flags=re.I).strip() or "Document"
             documents.append({"title": title, "date": date, "category": "", "account": "",
                               "id": ident})
+            sources[ident] = page_sources[index // size]
     _left.update(own_page=own_page, own_address=_facts.get("attachments_with_own_address", 0))
     _facts.update(pdf_attachments=pdfs, other_attachments=others, entries_need_own_page=own_page)
     # The listener has heard the tab the whole while, so a second list, or one
     # still asked for, is found now, before anything is kept.
-    if list(watch_requests(page)) != answers:
-        _facts["list_answers"] = len(watch_requests(page))
-        raise _stop("The AOK Postfach made another list call while it was read.",
-                    "several_lists")
-    _no_list_pending(page)
-    return documents
+    _same_list_calls(page, answers)
+    return documents, answers, sources
 
 
 def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[dict]:
@@ -1632,6 +2079,29 @@ LEFT_UNREAD = "left unread"
 NOT_LISTED = "not listed"
 
 
+def _confirm_source(page, before, answers, source):
+    """Check the page that supplied an attachment just before asking for it."""
+    global _SHOWN_READ, _BOUND
+    address, expected, original = source
+    single_page = expected is None
+    try:
+        _check_postbox(page, answers, single_page=single_page)
+        entries = _get_list_page(page, address, expected, monotonic() + PAGING_SECONDS)
+        _check_postbox(page, answers, single_page=single_page)
+        if (page.url or "") != before or not is_postbox(page):
+            raise _stop("The AOK postbox moved away while its list was read.", "postbox_moved")
+        if single_page and len(entries) == len(original):
+            # The whole inbox fits here. Its original ids are unique, so a
+            # missing or duplicate id in the reread leaves a different set.
+            entries = {e["id"]: e for e in entries
+                       if isinstance(e, dict) and isinstance(e.get("id"), str)}
+            original = {e["id"]: e for e in original}
+        _same_page(entries, original)
+    except ListStopped:
+        _SHOWN_READ = _BOUND = None
+        raise
+
+
 def download_document(page, title, date, path, *, occurrence=0, account="",
                       document_id="") -> bool:
     """The PDF of the attachment whose id is `document_id`, asked for at its
@@ -1649,20 +2119,22 @@ def download_document(page, title, date, path, *, occurrence=0, account="",
         # No whole list was read in this run, a Resume say, so one is read
         # now, and a saved entry is never asked for on an older list's word.
         list_documents(page)
-    if _BOUND is None or _BOUND[2] is not page or (page.url or "") != _BOUND[0]:
+    if _BOUND is None or _BOUND[1] is not page or (page.url or "") != _BOUND[0]:
         # The tab is another tab than the one the list was read from, or shows
         # another address than it was read at, another family member's say, or
         # the same page with another query. What was read says nothing of it.
         raise _halt("The AOK postbox shows another page than the one the list was read "
                     "from. Open the Postfach again and run again.", "postbox_moved")
-    if document_id.lower() not in (_SHOWN_READ or ()):
+    document_id = document_id.lower()
+    if document_id not in (_SHOWN_READ or ()):
         _left["unread"] = _left.get("unread", 0) + 1
         return LEFT_UNREAD
     # A file is never written over. The caller names a path no file has.
     if os.path.exists(path):
         raise _halt("A file is already where the document would be saved.", "file_already_there")
+    before, _, answers, sources = _BOUND
+    _confirm_source(page, before, answers, sources[document_id])
     response = None
-    before = page.url or ""
     try:
         response = page.context.request.get(address, max_redirects=0, timeout=60000)
         status = response.status

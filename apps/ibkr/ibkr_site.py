@@ -105,6 +105,10 @@ URLS = {
 }
 
 LOGIN_URL_MARKERS = ["/sso/login", "/accountmanagement/expire"]
+
+# The Statements page is signed in, whatever its address says, so Record does
+# not take it for a sign-in.
+SIGNED_IN_PATHS = ("/accountmanagement/amauthentication",)
 EXPIRED_TITLE = "your session has expired"
 
 SECURITY_CHALLENGE_MARKERS = [

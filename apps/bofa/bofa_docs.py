@@ -655,7 +655,8 @@ class App:
         quarantine = unique_path(self.paths.manual_review, path.name,
                                  self.config["max_path_length"])
         try:
-            path.replace(quarantine)
+            quarantine = receipt_pdf.move_to_review(
+                path, quarantine, self.config["max_path_length"])
         except OSError:
             quarantine = path
         doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
@@ -832,8 +833,16 @@ class App:
                 review = unique_path(self.paths.manual_review, filename,
                                      self.config["max_path_length"])
                 kept = delivery.place(data, review, journal=self.journal, strict=False)
-                if kept.ok:
-                    doc.pdf_path, doc.pdf_filename = str(review), review.name
+                if not kept.ok:
+                    print("  %s" % kept.say())
+                    self._record(doc, State.FAILED,
+                                 notes="Could not capture the document PDF")
+                    self._write_row(doc, "Capture failed", State.FAILED.value)
+                    self.write_failure('capture the document', 'the document would not render')
+                    self.stats["failed"] += 1
+                    print("  Could not capture this document. Nothing was saved, and the next run tries it again.")
+                    return
+                doc.pdf_path, doc.pdf_filename = str(review), review.name
             self._record(doc, State.NEEDS_MANUAL_REVIEW, notes=why)
             self._write_row(doc, "Wrong document", "Needs Manual Review")
             self.write_failure("check the saved statement", why)
@@ -911,7 +920,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
@@ -1023,13 +1033,13 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             print("This downloads ALL available Bank of America statements.")
             print("Type YES to continue:")
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
+        self.stats["mode"] = mode_name
         self.cmd_discover()
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
@@ -1040,8 +1050,8 @@ class App:
         # Resume reads no list of its own. With nothing listed, or after a
         # run that stopped before it had the whole list, it says so and stops
         # as a run that stopped (paperpull_core.listing).
-        docs = [d for d in self._select() if not self._already_done(d)]
-        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))
+        docs, waiting = listing.resume_batch(self)
+        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting)
 
     def cmd_rename(self):
         """Rename what is already downloaded, without downloading it again.

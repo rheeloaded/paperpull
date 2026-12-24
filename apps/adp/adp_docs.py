@@ -439,7 +439,7 @@ class App:
         self.discovery.update(doc.key, {"source_url": source_url}, save=False)
         return 0
 
-    def cmd_discover(self, quiet: bool = False) -> int:
+    def cmd_discover(self, quiet: bool = False, *, finish: bool = True) -> int:
         # A listing that stops on the way, however it stops, is noted as one
         # that stopped, for Resume (paperpull_core.listing).
         listing.started(self)
@@ -451,7 +451,8 @@ class App:
             self.check_session(page)
             site.goto_documents(page)
         self.check_session(page)
-        docs = site.collect_download_docs(page)
+        unread = []
+        docs = site.collect_download_docs(page, unread=unread)
         for r in docs:
             n_new += self._record_rawdoc(r, site.BILLING_URL)
         self.discovery.save()
@@ -459,10 +460,15 @@ class App:
 
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
-        listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
+        if unread:
+            print("\n!! The ADP statements lists could not be read whole.")
+            print("   " + unread[0].capitalize() + ".")
+            listing.read_partial(self, finish=finish)
+        else:
+            listing.read_whole(self)
 
-        if not quiet:
+        if not quiet and not unread:
             docs = [Document.from_dict(v) for v in self.discovery.data.values()]
             print(f"\nDiscovery complete. Documents known: {len(docs)}")
             by_cat = {}
@@ -584,7 +590,7 @@ class App:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
+                log.error("Document download failed: %s", type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
@@ -620,7 +626,7 @@ class App:
                                        title=doc.title, trace=trace)
         except site.TaxAccessBlocked as e:
             self._tax_blocked = True
-            print("\n  ADP says: " + str(e)[:400])
+            print(f"\n  ADP blocked access to tax statements ({type(e).__name__}).")
             print("  Sign out of ADP in the browser window, sign in again, and run this")
             print("  app once more. The pay statements already downloaded are untouched.")
             # And write it down. A tester signed out, signed back in, ran
@@ -694,7 +700,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
@@ -764,14 +771,16 @@ class App:
     def cmd_pilot(self):
         self.stats["mode"] = "pilot"
         print("PILOT MODE - limited supervised test run.\n")
-        self.cmd_discover()
+        self.cmd_discover(finish=False)
         docs = self._pilot_selection(self.config.get("pilot_count", 5))
         if not docs:
+            listing.finish_partial(self)
             print("\nNo documents in scope to pilot. Run --diagnose.")
             return
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
         self._pilot_report(docs)
+        listing.finish_partial(self)
 
     def _pilot_report(self, docs: List[Document]):
         print("\n" + "=" * 70)
@@ -803,7 +812,6 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             scope = ", ".join(self.config.get("document_types", []))
             print(f"This downloads ALL available ADP Workforce Now documents ({scope}).")
@@ -811,10 +819,12 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
-        self.cmd_discover()
+        self.stats["mode"] = mode_name
+        self.cmd_discover(finish=False)
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
+        listing.finish_partial(self)
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
@@ -822,8 +832,8 @@ class App:
         # run that stopped before it had the whole list, it says so and stops
         # as a run that stopped, rather than call the run finished
         # (paperpull_core.listing).
-        docs = [d for d in self._select() if not self._already_done(d)]
-        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))
+        docs, waiting = listing.resume_batch(self)
+        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting)
 
 
     def cmd_rename(self):

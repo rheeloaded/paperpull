@@ -59,11 +59,15 @@ one, and never uploads, sends or applies for anything.
 
 How it stops rather than guess:
 
-- **A list shown whole.** The list is taken only when its own answer says it
-  is all there: a total that is exactly the entries given, a last page, no
-  further page, or one page. An answer that says none of those, or says
-  there is more, stops the list as `list_not_known_whole` or
-  `further_page_shown`, and nothing is recorded.
+- **A list shown whole.** The app reads a numbered list from page zero
+  through the last page when the answer gives the page size and both totals
+  and the first call names the page field. Every page must agree with those
+  counts and match a second read in the same order. The two reads share
+  one minute for the page requests. Before asking for an attachment, the
+  app checks its page again and stops if it changed, including when a
+  message has become unread. A single answer must show that all entries
+  are there. When the app cannot read the whole list, it stops before
+  recording any entries.
 - **Unread.** Opening a message at AOK may mark it read, so this version
   never opens one. A message is taken only when its list entry carries a
   read mark the app knows by name (`readAt` as a real, plausible date,
@@ -78,9 +82,10 @@ How it stops rather than guess:
 - **One list.** A Postfach that makes more than one list call, the inbox
   and the sent items say, stops the list as `several_lists`. A page that
   makes none stops as `list_not_heard`. A list call that started and has not answered after a short wait stops the list too, and the calls are counted again before anything is kept.
-- **A page that moved.** A tab that is not the Postfach, shows a dialog, or
-  does not end where it began when loaded again stops the run. While the list
-  is read, the tab's own page loads are held to plain GETs on `meine.aok.de`
+- **A page that moved.** A tab that is not the Postfach, shows a dialog
+  even inside an embedded frame, or does not end where it began when
+  loaded again stops the run. While the list is read, the tab's own page
+  loads are held to plain GETs on `meine.aok.de`
   or `api.aok.de`, with no redirect followed, and a form that would be sent
   again is never loaded again. Only the app's own requests are held to those
   two hosts. What AOK's own page does inside itself, its frames, background
@@ -91,6 +96,18 @@ How it stops rather than guess:
   Any other key stops the list as `list_keys_unknown`. That is expected on a
   first run, since the real format is not seen yet. Send the failure file it
   wrote, which says what the list looked like in counts and types only.
+- **A list call's query.** For a numbered list, the app changes the page
+  field alone. Every parameter must be explained, just as for a
+  single-page list. Filters, folders and cursors stop the list. The failure
+  file gives each unexplained field's place on a fixed list (0 for a name
+  off it), its value's kind, and whether it matches the answer's page
+  size or number. If the query prevents the app from reading a numbered list,
+  the failure file gives the page count and the same shapes for the full query.
+- **A tab not yet on the Postfach.** When the window is not at the Postfach,
+  the run stops at once as `postbox_not_open` and says the page may still be
+  loading after a run, so to wait until the Postfach shows and run again. The
+  failure file says how many parts the tab's address has, whether it ends in
+  inbox and whether it has a query, and never a word of it.
 - **A refusal.** A 401 or 403 stops the run and says to sign in again. A
   redirect is never followed. A 429 stops the run. An answer that is a page
   or not a whole PDF stops it.

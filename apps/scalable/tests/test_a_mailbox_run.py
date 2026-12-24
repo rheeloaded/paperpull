@@ -477,6 +477,17 @@ def test_a_pdf_that_prints_another_day_goes_to_manual_review(home):
     assert len(home.failure_files()) == 1
 
 
+def test_a_document_that_could_not_be_kept_for_review_is_a_failed_one(home):
+    """The start of a PDF was counted as in Manual Review, with nothing there (#333)."""
+    home.box.docs = [doc("D-0003", "2031-03-03")]
+    home.box.files["D-0003"] = (200, "application/pdf", pdf_for("D-0003", "2031-03-03")[:60], None)
+    home.open()
+    _code, said = home.run_all()
+    assert home.filed() == [] and home.in_review() == []
+    assert "cut short" in said and "Manual Review" not in said
+    assert [r["state"] for r in home.store("progress.json").values()] == ["Failed"]
+
+
 def test_with_refuse_wrong_documents_a_pdf_of_another_day_is_not_kept(home):
     home.config["refuse_wrong_documents"] = True
     home.write_config()

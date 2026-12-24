@@ -56,6 +56,7 @@ class FakeBusiness(B.Business):
         super().__init__(variant)
         # The statements address answers a sign-in page while this is set.
         self.signed_out = False
+        self.report_loads = 0
         self.routed, self.requested = [], []
         context.on("request", lambda r: self.requested.append(r.url))
         context.route("**/*", self._answer)
@@ -78,6 +79,7 @@ class FakeBusiness(B.Business):
                 B.SETTINGS, "<main><h1>Account access</h1><a href='/businessmanage/users'>"
                             "Manage users</a></main>"))
         elif path == B.REPORTS and self.reports_page:
+            self.report_loads += 1
             route.fulfill(status=200, content_type="text/html", body=self.page_html())
         elif path == B.LIST and req.method == "POST" and self.list_answers:
             self.unmarked += (req.headers or {}).get("x-csrf-token") != "invented-token"
@@ -170,6 +172,47 @@ def _run(monkeypatch, context, tmp_path, *flags, capsys, cfg=None):
 
 
 # -- the run -----------------------------------------------------------------
+
+@pytest.mark.parametrize("sign_in", [False, True], ids=["browser error page", "sign-in page"])
+def test_a_reports_page_that_does_not_open_leaves_the_statement_record_alone(
+        business, tmp_path, monkeypatch, capsys, sign_in):
+    fake, context = business
+    page = context.new_page()
+    page.goto(B.STATEMENTS)
+
+    def answer(route):
+        if sign_in:
+            route.fulfill(status=200, content_type="text/html",
+                          body=_moved_to("/signin", "<main>Sign in</main>"))
+        else:
+            route.abort("connectionrefused")
+
+    context.route(site.REPORTS_PAGE, answer)
+    _attach(monkeypatch, context)
+    args = paypal_docs.build_parser().parse_args(["--config", str(B.config(tmp_path))])
+    app = paypal_docs.App(args)
+    view = site.Reports(page)
+    view.take([(200, [{"reports": [B.ROWS[0]], "hasMore": False}])])
+    raw, = site.listing_of(view)
+    app._record_rawdoc(raw, site.REPORTS_PAGE)
+    doc, = app._select()
+    app._record(doc, paypal_docs.State.FAILED, notes="Earlier attempt")
+    paths = app.paths.discovery_json, app.paths.progress_json
+    before = [p.read_bytes() for p in paths]
+
+    with pytest.raises(SystemExit):
+        app.process([doc])
+
+    out = capsys.readouterr().out
+    if sign_in:
+        assert "Sign in again" in out
+    else:
+        assert page.url.startswith("chrome-error:")
+        assert "business statements page did not load" in out
+        assert "Sign in again" not in out
+    assert [p.read_bytes() for p in paths] == before
+    assert not B.statements(tmp_path) and not fake.pressed
+
 
 def test_a_business_accounts_ready_statements_are_pressed_for_and_saved(
         business, tmp_path, monkeypatch, capsys):
@@ -604,19 +647,23 @@ def test_a_business_runs_failure_file_counts_the_business_pages_own_selectors(
 
 # -- a list of more than one page ---------------------------------------------------
 
-def test_a_list_of_two_pages_is_paged_by_its_own_next_control(business, tmp_path,
-                                                              monkeypatch, capsys):
+@pytest.mark.parametrize("previous", [True, False], ids=["with Previous", "Next only"])
+def test_a_list_of_two_pages_is_paged_by_its_own_next_control(
+        business, tmp_path, monkeypatch, capsys, previous):
     fake, context = business
     later = B.OTHER_ID + "6"
     fake.pages = [B.ROWS, [B.row(later, "May 1, 2031 - May 31, 2031")]]
     fake.next = True
+    fake.previous = previous
     fake.shown[later] = B.shown("May 1, 2031 - May 31, 2031", "Jun 2, 2031", "PDF", "Ready",
                                 "download")
     fake.served[later] = B.MAY
     said, result, _ = _run(monkeypatch, context, tmp_path, "--all", "--yes", capsys=capsys)
     saved = B.statements(tmp_path)
-    assert saved.get("2031-05-31 PayPal Monthly Statement.pdf") == B.MAY, said
-    assert len(saved) == 3 and not result["stopped"]
+    assert saved == {**B.FILED, "2031-05-31 PayPal Monthly Statement.pdf": B.MAY}, said
+    assert result["new_files"] == 3 and not result["stopped"]
+    if previous:
+        assert fake.report_loads == 2
     assert fake.flags == []
 
 
@@ -755,3 +802,160 @@ def test_the_business_diagnose_keeps_no_word_off_the_list(business, tmp_path, mo
     assert links[0]["path"].startswith("/reports/apis/")
     assert fake.pressed == [] and fake.flags == []
     assert fake.nothing_got_past_the_router()
+
+
+# -- a duration written with a two digit year (#368) --------------------------
+
+SHORT_YEAR = [
+    # (id, written duration, the table's own words, statement text, file name)
+    ("1", "10/31/26 - 11/30/26 Until 5:59 PM", "10/31/26 - 11/30/26\nUntil 5:59 PM",
+     B.statement("10/31/2026", "11/30/2026", "10/30/2026",
+                 (("11/03/2026", "Payment received"), ("11/17/2026", "Fee")), "12/25/2026",
+                 kind="Custom account statement"),
+     "2026-11-30 PayPal Statement.pdf"),
+    ("2", "9/1/26 - 9/30/26", "9/1/26 - 9/30/26",
+     B.statement("09/01/2026", "09/30/2026", "08/31/2026",
+                 (("09/03/2026", "Payment received"), ("09/17/2026", "Fee")), "10/25/2026"),
+     "2026-09-30 PayPal Monthly Statement.pdf"),
+    ("3", "8/31/26 - 9/30/26\nUntil 6:59 PM", "8/31/26 - 9/30/26\nUntil 6:59 PM",
+     B.statement("08/31/2026", "09/30/2026", "08/30/2026",
+                 (("09/05/2026", "Payment received"), ("09/20/2026", "Fee")), "10/25/2026",
+                 kind="Custom account statement"),
+     "2026-09-30 PayPal Statement.pdf"),
+]
+
+
+def _short_year_list(fake, which):
+    fake.pages = [[B.row(B.ACCOUNT_ID + i, written, created="2026-12-01T10:15:00Z")
+                   for i, written, _t, _p, _n in which]]
+    fake.shown = {B.ACCOUNT_ID + i: B.shown(table, "Dec 1, 2026", "PDF", "Ready", "download")
+                  for i, _w, table, _p, _n in which}
+    fake.served = {B.ACCOUNT_ID + i: pdf for i, _w, _t, pdf, _n in which}
+
+
+def test_a_list_writing_its_days_with_a_two_digit_year_is_saved(
+        business, tmp_path, monkeypatch, capsys):
+    """A tester's business account wrote its Date range as 10/31/26 -
+    11/30/26 with a second line "Until 5:59 PM", and every such row was
+    refused as an unread period, so nothing was saved (#368)."""
+    fake, context = business
+    _short_year_list(fake, SHORT_YEAR[:2])
+    said, result, _ = _run(monkeypatch, context, tmp_path, "--all", "--yes", capsys=capsys)
+    assert B.statements(tmp_path) == {name: pdf for *_x, pdf, name in SHORT_YEAR[:2]}, said
+    assert sorted(fake.pressed) == sorted(B.ACCOUNT_ID + i for i, *_r in SHORT_YEAR[:2])
+    assert fake.flags == []
+    assert result and result["new_files"] == 2 and not result["stopped"], said
+    assert not result["manual_review"] and not result["wrong_document"]
+    assert not result["failed"] and "unread" not in said
+
+
+def test_two_statements_ending_the_same_day_with_a_two_digit_year_lose_neither(
+        business, tmp_path, monkeypatch, capsys):
+    """The tester's on-demand 9/1/26 - 9/30/26 and scheduled 8/31/26 - 9/30/26
+    end on the same day. The September statement names 8/31, the other's
+    first day, as plainly as its own, so it waits in Manual Review as the
+    same case does with four digit years. Both are kept and neither is
+    filed as the other."""
+    fake, context = business
+    _short_year_list(fake, SHORT_YEAR[1:])
+    said, result, _ = _run(monkeypatch, context, tmp_path, "--all", "--yes", capsys=capsys)
+    assert B.statements(tmp_path) == {SHORT_YEAR[2][4]: SHORT_YEAR[2][3]}, said
+    held = list(B.statements(tmp_path, "Manual Review").values())
+    assert held == [SHORT_YEAR[1][3]], said
+    assert result["manual_review"] == 1 and not result["wrong_document"]
+
+
+# -- a German account's rows, day first with a two digit year (#284) ---------
+
+def _german_statement(first, last, before, moved, due):
+    """The text of a German statement, every day written day first with a
+    four digit year, 01.10.2026. What PayPal's own German statement prints
+    has not been seen, so this is the form the account's list is written in."""
+    from paperpull_core.testkit import text_pdf
+    return text_pdf(["PayPal", "Kontoauszug",
+                     "Zeitraum %s bis %s" % (first, last),
+                     "Anfangssaldo zum %s" % before]
+                    + ["%s %s" % pair for pair in moved]
+                    + ["Endsaldo zum %s" % last, "Faellig am %s" % due])
+
+
+GERMAN = [
+    # (id, written duration, the table's own words, statement text, file name)
+    ("1", "01.07.26 - 30.09.26", "01.07.26 - 30.09.26",
+     _german_statement("01.07.2026", "30.09.2026", "30.06.2026",
+                       (("10.07.2026", "Zahlung erhalten"), ("15.08.2026", "Gebuehr")),
+                       "25.10.2026"),
+     "2026-09-30 PayPal Statement.pdf"),
+    ("2", "01.10.26 - 08.12.26 Bis 20:29", "01.10.26 - 08.12.26\nBis 20:29",
+     _german_statement("01.10.2026", "08.12.2026", "30.09.2026",
+                       (("03.11.2026", "Zahlung erhalten"), ("17.11.2026", "Gebuehr")),
+                       "25.12.2026"),
+     "2026-12-08 PayPal Statement.pdf"),
+    ("3", "01.10.26 - 31.10.26", "01.10.26 - 31.10.26",
+     _german_statement("01.10.2026", "31.10.2026", "30.09.2026",
+                       (("03.10.2026", "Zahlung erhalten"), ("17.10.2026", "Gebuehr")),
+                       "25.11.2026"),
+     "2026-10-31 PayPal Monthly Statement.pdf"),
+    ("4", "01.11.26 - 30.11.26", "01.11.26 - 30.11.26",
+     _german_statement("01.11.2026", "30.11.2026", "31.10.2026",
+                       (("05.11.2026", "Zahlung erhalten"), ("20.11.2026", "Gebuehr")),
+                       "25.12.2026"),
+     "2026-11-30 PayPal Monthly Statement.pdf"),
+]
+
+
+def _german_list(fake, rows=GERMAN):
+    fake.pages = [[B.row(B.ACCOUNT_ID + i, written, created="2026-12-08T21:41:32Z")
+                   for i, written, _t, _p, _n in rows]]
+    fake.shown = {B.ACCOUNT_ID + i: B.shown(table, "08.12.202622:41:32", "PDF", "Bereit",
+                                            "herunterladen")
+                  for i, _w, table, _p, _n in rows}
+    fake.served = {B.ACCOUNT_ID + i: pdf for i, _w, _t, pdf, _n in rows}
+
+
+def test_a_german_list_of_four_rows_is_saved_each_under_its_own_name(
+        business, tmp_path, monkeypatch, capsys):
+    """The four rows a tester's business account showed, the second a period
+    still running (Bis 20:29, as the American Until 5:59 PM) and two of them
+    both starting on 1 October. Each is pressed by its Herunterladen control
+    and saved apart, the running one as a custom statement like the
+    American one is (#284)."""
+    fake, context = business
+    _german_list(fake)
+    said, result, _ = _run(monkeypatch, context, tmp_path, "--all", "--yes", capsys=capsys)
+    assert B.statements(tmp_path) == {name: pdf for *_x, pdf, name in GERMAN}, said
+    assert sorted(fake.pressed) == sorted(B.ACCOUNT_ID + i for i, *_r in GERMAN)
+    assert fake.flags == []
+    assert result and result["new_files"] == 4 and not result["stopped"], said
+    assert not result["manual_review"] and not result["wrong_document"]
+    assert not result["failed"] and "unread" not in said
+
+
+def test_the_correct_german_pdf_is_kept_even_with_a_report_starting_on_january_10(
+        business, tmp_path, monkeypatch, capsys):
+    """01.10.2026 in October's text is the 1st of October. Read month first it
+    was the 10th of January, another report's day, and the right file was
+    refused and, with refuse_wrong_documents set, deleted (#284)."""
+    fake, context = business
+    january = _german_statement("10.01.2026", "31.01.2026", "09.01.2026",
+                                (("12.01.2026", "Zahlung erhalten"),), "25.02.2026")
+    rows = GERMAN[2:3] + [("5", "10.01.26 - 31.01.26", "10.01.26 - 31.01.26", january,
+                           "2026-01-31 PayPal Statement.pdf")]
+    _german_list(fake, rows)
+    said, result, _ = _run(monkeypatch, context, tmp_path, "--all", "--yes", capsys=capsys,
+                           cfg={"refuse_wrong_documents": True})
+    assert B.statements(tmp_path) == {name: pdf for *_x, pdf, name in rows}, said
+    assert not result["wrong_document"] and not result["manual_review"], said
+
+
+def test_a_german_pdf_of_another_month_is_still_refused(
+        business, tmp_path, monkeypatch, capsys):
+    """October's row answers with November's statement. With
+    refuse_wrong_documents set it is destroyed and nothing is filed."""
+    fake, context = business
+    _german_list(fake, GERMAN[2:])
+    fake.served[B.ACCOUNT_ID + "3"] = GERMAN[3][3]       # November's text under October's row
+    said, result, _ = _run(monkeypatch, context, tmp_path, "--all", "--yes", capsys=capsys,
+                           cfg={"refuse_wrong_documents": True})
+    assert B.statements(tmp_path).get("2026-10-31 PayPal Monthly Statement.pdf") is None, said
+    assert result["wrong_document"] == 1, said

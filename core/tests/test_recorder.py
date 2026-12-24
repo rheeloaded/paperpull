@@ -1,7 +1,7 @@
 """The recorder, and the four promises it makes to a tester.
 
-A tester presses Record, clicks their way to a statement, and attaches
-what comes out to a public issue. These are the things that must be true
+A tester presses Record, clicks their way to a statement, and checks
+the recording before attaching it. These are the things that must be true
 of that file, tested against a fake page so no browser is needed.
 
     1. it will not start before the person is signed in
@@ -10,8 +10,10 @@ of that file, tested against a fake page so no browser is needed.
     4. a control is named by role, not by a class or a position
 """
 import json
+import os
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import paperpull_core.recorder as recorder
@@ -36,8 +38,14 @@ class FakeLocator:
 
 
 class FakeFrame:
+    parent_frame = None
+
     def __init__(self, url=""):
         self.url = url
+        self.page = self
+
+    def locator(self, sel):
+        return type("L", (), {"count": lambda self: 0})()
 
 
 class FakePage:
@@ -54,8 +62,13 @@ class FakePage:
         self.evaluated = []
         self.init_scripts = []
         self.main_frame = FakeFrame(url)
+        self.main_frame.page = self
         self.context = self
         self.removed = []
+        self.opened_by = None
+
+    def opener(self):
+        return self.opened_by
 
     def locator(self, sel):
         if "password" not in sel:
@@ -83,13 +96,20 @@ class FakePage:
 
     def remove_listener(self, event, handler):
         self.removed.append(event)
+        if handler in self.handlers.get(event, []):
+            self.handlers[event].remove(handler)
 
     # -- test helpers ----------------------------------------------------
     def fire(self, record):
         self.bindings["__ppRecorderPost"](None, record)
 
     def emit(self, event, *args):
-        for h in self.handlers.get(event, []):
+        if event == "response":       # its request was sent first
+            try:
+                self.emit("request", args[0].request)
+            except Exception:
+                pass
+        for h in list(self.handlers.get(event, [])):
             h(*args)
 
 
@@ -100,7 +120,9 @@ class FakeResponse:
         self.headers = {"content-type": ctype}
         self.status = status
         self._body = body
-        self.request = type("R", (), {"method": method, "post_data": post})()
+        self.request = type("R", (), {"method": method, "post_data": post, "resource_type": "xhr", "url": url,
+                                       "post_data_buffer": post.encode() if isinstance(post, str) else post,
+                                       "frame": FakeFrame("https://bank.example/accounts")})()
 
     def json(self):
         return self._body
@@ -232,16 +254,21 @@ def test_a_signed_in_provider_page_is_allowed():
 def test_the_capture_script_listens_for_nothing_that_could_see_a_keystroke():
     """Not filtered afterwards. There is no listener to filter."""
     listened = set(re.findall(r'addEventListener\("(\w+)"', _CAPTURE_JS))
-    assert listened == {"click", "change", "submit"}, listened
+    # focusin and resize say when to look for a sign-in field, and no key
+    # (#350).
+    assert listened == {"click", "change", "submit", "focusin", "resize"}, listened
     for never in ("keydown", "keyup", "keypress", "input", "beforeinput", "paste"):
         assert never not in listened
 
 
 def test_the_capture_script_never_reads_an_input_value():
-    """el.value would be the typed text. The only `value` it may read is a
-    button's caption attribute, and only for a button."""
+    """The value attribute can hold the contents of a prefilled field. It is
+    read once, as the caption of a button that is an input (#399, round 10)."""
     assert ".value" not in _CAPTURE_JS.replace("el.options[el.selectedIndex]", "")
-    assert "getAttribute(\"value\")" in _CAPTURE_JS
+    assert _CAPTURE_JS.count('getAttribute("value")') == 1
+    at = _CAPTURE_JS.index('getAttribute("value")')
+    assert 'tag === "input" && (kind === "submit" || kind === "button" || kind === "reset")' in \
+        _CAPTURE_JS[at - 200:at]
 
 
 def test_a_field_is_never_named_by_what_is_already_in_it():
@@ -255,9 +282,8 @@ def test_a_field_is_never_named_by_what_is_already_in_it():
     FakePage cannot produce."""
     body = _CAPTURE_JS[_CAPTURE_JS.index("const nameOf"):
                        _CAPTURE_JS.index("const locate")]
-    fallback = [ln for ln in body.splitlines() if "el.innerText" in ln]
-    assert len(fallback) == 1, fallback
-    assert "typed ?" in fallback[0], fallback[0]
+    assert 'typed ? "" : ownText(el)' in body
+    assert 'el.innerText' not in body and 'el.textContent' not in body
     assert 'tag === "textarea"' in body
     assert 'tag === "select"' in body
 
@@ -331,6 +357,109 @@ def test_a_request_is_described_by_names_and_shapes_not_values():
     blob = json.dumps(r.report())
     for value in ("1234.56", "X1", "99887766"):
         assert value not in blob, value
+
+
+def test_a_password_help_preference_with_a_user_id_leaves_later_steps_readable():
+    r, page = rec()
+    page.emit("response", FakeResponse(
+        "https://bank.example/api/preferences", method="POST",
+        post='{"userId":"x","showPasswordHelp":false}', body={"saved": True}))
+    page.fire({"action": "click", "locator": {"how": "role", "role": "link",
+                                              "name": "Statements"}, "label": "Statements"})
+    page.emit("response", FakeResponse("https://bank.example/api/docs", body={"count": 1}))
+
+    report = r.stop()
+    preference, documents = report["requests"]
+    assert preference["shape"] == recorder.NOT_READ
+    assert "sign_in_seen" not in report["dropped"]
+    assert report["steps"][0]["label"] == "Statements"
+    assert documents["shape"] == {"count": "int"}
+
+
+@pytest.mark.parametrize("body", [
+    {"password": "sample"}, {"accountPIN": "sample"}, {"pass_code": "sample"},
+    {"userId": "u", "password1": "sample"},
+    {"username": "u", "otp": "sample"}, {"clientSecret": "sample"}, {"memorableword": "sample"},
+    {"securityAnswer": "sample"}, {"operationName": "LoginMutation", "query": "mutation LoginMutation"},
+    {"operationName": "Authenticate", "variables": {}},
+    *[{key: "sample"} for key in ("pw", "pwd", "passwort", "kennwort", "passphrase", "credential")],
+    [{"operationName": "DocumentList", "extensions": {}}] * 10 + [
+        {"operationName": "AccountSignIn", "extensions": {}}],
+    {"variables": [{"input": {"security_answer": "sample"}}]},
+])
+def test_a_sign_in_body_at_an_ordinary_address_is_not_described(body):
+    r, page = rec()
+    response = FakeResponse("https://bank.example/api/submit?ref=sample",
+                            method="POST", post=json.dumps(body))
+    reads = []
+    response.json = lambda: reads.append(True)
+    page.emit("response", response)
+    (entry,) = r.requests
+    assert entry["shape"] == recorder.NOT_READ
+    assert not {"post_keys", "post_items", "operation", "batch", "query"} & set(entry)
+    assert r.dropped["sign_in_request"] == 1 and reads == []
+
+    follow_up = FakeResponse("https://bank.example/api/continue?reference=January")
+    follow_up.json = lambda: reads.append(True)
+    page.emit("response", follow_up)
+    entry = r.requests[-1]
+    assert "query" not in entry
+    assert entry["shape"] == recorder.NOT_READ
+    assert r.dropped["sign_in_request"] == 2 and reads == []
+
+
+@pytest.mark.parametrize("action", ["click", "select", "check"])
+def test_a_click_or_choice_after_a_sign_in_keeps_no_name_or_choice(action):
+    r, page = rec()
+    page.fire({"action": "sign_in"})
+    page.fire({"action": action, "locator": {"how": "role", "role": "button", "name": "7"},
+               "label": "7", "option": "q", "checked": True})
+    (step,) = r.report()["steps"]
+    assert step["action"] == action
+    assert step["label"] == "" and step["locator"] == {"how": "unresolved"}
+    assert not step.get("option") and "checked" not in step
+
+
+@pytest.mark.parametrize("key", ["answer", "pin", "otp", "secret"])
+def test_an_ambiguous_key_needs_a_sign_in_context(key):
+    r, page = rec()
+    page.emit("response", FakeResponse("https://bank.example/api/data",
+                                      method="POST", post=json.dumps({key: "sample"}),
+                                      body={"count": 1}))
+    assert r.requests[-1]["shape"] == {"count": "int"}
+    assert not r._sign_in_seen
+
+    page.emit("response", FakeResponse("https://bank.example/api/data", method="POST",
+                                      post=json.dumps({"userName": "u", "input": {key: "sample"}})))
+    assert r.requests[-1]["shape"] == recorder.NOT_READ and r._sign_in_seen
+
+
+@pytest.mark.parametrize("media_type, ordinary, signing_in", [
+    ("application/x-www-form-urlencoded; charset=UTF-8",
+     b"answer=Zorvexquill&year=pwd%3DZorvexquill", b"user=u&%70%77%64=Zorvexquill"),
+    ('multipart/form-data; boundary="form-boundary"',
+     b'--form-boundary\r\nContent-Disposition: form-data; name="year"; filename="pwd"\r\n'
+     b'\r\npwd=Zorvexquill\r\n--form-boundary--\r\n',
+     b'--form-boundary\r\nContent-Disposition: form-data; name="attachment"; filename="x"\r\n'
+     b'Content-Type: application/octet-stream\r\n\r\n\xff\r\n'
+     b'--form-boundary\r\nContent-Disposition: form-data; name="passwort"\r\n'
+     b'\r\nZorvexquill\r\n--form-boundary--\r\n'),
+], ids=["urlencoded", "multipart"])
+def test_a_form_body_is_checked_by_its_field_names(media_type, ordinary, signing_in):
+    r, page = rec()
+    reads = []
+    for body in (ordinary, signing_in):
+        response = FakeResponse("https://bank.example/api/data", method="POST",
+                                post=body.decode("utf-8", errors="replace"))
+        response.request.headers = {"content-type": media_type}
+        response.request.post_data_buffer = body
+        response.json = lambda: (reads.append(True), {"count": 1})[1]
+        page.emit("response", response)
+    first, second = r.requests
+    assert first["shape"] == {"count": "int"} and reads == [True]
+    assert second["shape"] == recorder.NOT_READ and r._sign_in_seen
+    assert not {"post_keys", "post_items", "operation"} & set(second)
+    assert "zorvexquill" not in json.dumps(r.report()).lower()
 
 
 def test_html_responses_are_not_recorded_by_default():
@@ -461,7 +590,8 @@ def test_a_hashed_id_is_not_treated_as_stable():
 
 
 def test_role_and_name_come_first_in_the_preference_order():
-    order = [m for m in re.findall(r'how: "(\w+)"', _CAPTURE_JS)]
+    locate = _CAPTURE_JS.split("const locate = ", 1)[1].split("const up = ", 1)[0]
+    order = re.findall(r'how: "(\w+)"', locate)
     assert order[0] == "role"
     assert order.index("testid") < order.index("text")
     assert order[-1] == "unresolved"
@@ -520,9 +650,99 @@ def test_a_new_tab_is_noted_with_whether_it_left_the_provider():
     r, page = rec()
     page.fire({"action": "click", "locator": {"how": "role", "role": "link",
                                               "name": "View"}, "label": "View", "at": 1})
-    page.emit("page", FakePage(url="https://docs.vendor.example/x"))
+    tab = FakePage(url="https://docs.vendor.example/x")
+    tab.opened_by = page
+    page.emit("page", tab)
     assert r.steps[0]["effect"]["new_tab"] is True
     assert r.steps[0]["effect"]["new_tab_off_host"] is True
+
+
+def test_an_unrelated_tab_gets_no_capture_script():
+    r, page = rec()
+    page.fire({"action": "click", "locator": {"how": "role", "role": "link",
+                                              "name": "View"}, "label": "View", "at": 1})
+    for opener in (None, FakePage()):
+        tab = FakePage(url="https://elsewhere.test/")
+        tab.opened_by = opener
+        page.emit("page", tab)
+        assert not (tab.init_scripts or tab.evaluated or tab.bindings or tab.handlers)
+    assert r.steps[0]["effect"]["new_tab"] is False
+
+
+def test_the_first_address_decides_whether_an_unrelated_tab_is_recorded():
+    r, page = rec()
+
+    def navigate(tab, url):
+        tab.url = tab.main_frame.url = url
+        tab.emit("framenavigated", tab.main_frame)
+
+    provider = FakePage(url="about:blank")
+    elsewhere = FakePage(url="chrome://newtab/")
+    for tab in (provider, elsewhere):
+        page.emit("page", tab)
+        assert not (tab.init_scripts or tab.evaluated or tab.bindings)
+
+    navigate(elsewhere, "https://elsewhere.test/")
+    navigate(elsewhere, "https://bank.example/documents")
+    assert not (elsewhere.init_scripts or elsewhere.evaluated or elsewhere.bindings)
+
+    navigate(provider, "https://bank.example/documents")
+    provider.fire({"action": "click", "label": "Download", "at": 1})
+    direct = FakePage(url="https://bank.example/documents")
+    direct.opened_by = FakePage()
+    page.emit("page", direct)
+    direct.fire({"action": "click", "label": "Statements", "at": 1000})
+    assert [step["label"] for step in r.stop()["steps"]] == ["Download", "Statements"]
+
+
+def test_a_fresh_tab_can_download_from_the_provider_before_a_page_commits():
+    r, page = rec()
+    page.fire({"action": "click", "label": "Statements", "at": 1})
+    tab = FakePage(url="about:blank")
+
+    def opener():
+        tab.emit("download", SimpleNamespace(url="https://bank.example/files/statement.pdf",
+                                             suggested_filename="statement.pdf"))
+        return None
+
+    tab.opener = opener
+    page.emit("page", tab)
+    tab.emit("download", SimpleNamespace(url="https://elsewhere.test/files/other.pdf",
+                                         suggested_filename="other.pdf"))
+    effect = r.stop()["steps"][0]["effect"]
+    assert effect["download"] is True
+    assert effect["download_from"] == "https://bank.example/files/statement.pdf"
+    assert effect["download_off_host"] is False
+    assert not (tab.init_scripts or tab.evaluated or tab.bindings)
+    assert "download" in tab.removed
+
+
+@pytest.mark.parametrize("starts_blank", [False, True], ids=["committed", "blank"])
+def test_a_statement_viewer_seen_in_a_provider_popup_can_be_opened_directly(starts_blank):
+    r, page = rec()
+    viewer = "https://docs.vendor.example/statements"
+    popup = FakePage(url="about:blank" if starts_blank else viewer)
+    popup.opened_by = page
+    page.emit("page", popup)
+    if starts_blank:
+        popup.url = popup.main_frame.url = viewer
+        popup.emit("framenavigated", popup.main_frame)
+
+    tab = FakePage(url="about:blank")
+    page.emit("page", tab)
+    tab.url = tab.main_frame.url = viewer
+    tab.emit("framenavigated", tab.main_frame)
+    assert "__ppRecorderPost" in tab.bindings
+    tab.bindings["__ppRecorderPost"](
+        {"page": tab}, {"action": "click", "label": "Statements", "at": 1})
+
+    other = FakePage(url="https://docs.vendor.example/other")
+    page.emit("page", other)
+    assert not (other.bindings or other.handlers)
+
+    (step,) = r.stop()["steps"]
+    assert step["label"] == "Statements"
+    assert step["on_the_providers_own_site"] is False
 
 
 def test_a_tab_the_provider_opened_says_where_it_landed_as_a_shape():
@@ -532,6 +752,7 @@ def test_a_tab_the_provider_opened_says_where_it_landed_as_a_shape():
     page.fire({"action": "click", "locator": {"how": "role", "role": "listitem"},
                "label": "", "at": 1})
     tab = FakePage(url="about:blank")
+    tab.opened_by = page
     page.emit("page", tab)
     tab.main_frame.url = "https://bank.example/documents/48213977?token=Zorvexquill"
     tab.emit("framenavigated", tab.main_frame)
@@ -743,11 +964,15 @@ def test_starting_or_stopping_twice_is_harmless():
     assert r.stop()["kind"] == "paperpull-recording"
 
 
-def _session(tmp_path, monkeypatch, owner):
+def _session(tmp_path, monkeypatch, owner, during_wait=None):
     """One whole record_session, with the wait for the person skipped."""
     import types
     from paperpull_core import recorder as mod
-    monkeypatch.setattr(mod, "_wait_for_stop", lambda page, stop, say: None)
+    def wait(page, stop, say):
+        if during_wait is not None:
+            during_wait(page)
+
+    monkeypatch.setattr(mod, "_wait_for_stop", wait)
     said = []
     site = types.SimpleNamespace(is_safe_url=safe, looks_signed_out=lambda p: False)
     out = mod.record_session(FakePage(), site, tmp_path, provider="Bank",
@@ -768,7 +993,49 @@ def test_with_an_owner_set_it_does_not_say_that(tmp_path, monkeypatch):
     assert not any("cannot be removed" in s for s in said)
 
 
-def test_a_session_writes_the_file_and_says_to_read_it(tmp_path, monkeypatch):
+@pytest.mark.parametrize("word", ["Steps", "Click", "Action", "Json"])
+def test_record_keeps_its_fields_and_actions(tmp_path, monkeypatch, word):
+    def record_one_step(page):
+        page.fire({"action": "click", "locator": {"how": "role", "role": "button"},
+                   "label": f"Alex {word}"})
+        page.emit("response", FakeResponse("https://bank.example/list", body={word: 1}))
+
+    _, out = _session(tmp_path, monkeypatch, f"Alex {word}", record_one_step)
+
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    step, = report["steps"]
+    assert step["action"] == "click"
+    assert step["label"] == "aaaa " + "a" * len(word)
+    request, = report["requests"]
+    assert request["type"] == "json"
+    assert request["shape"] == {"a" * len(word): "int"}
+
+
+@pytest.mark.parametrize("owner", ["Alex Role-Smith", "Alex Unresolved"])
+def test_a_one_character_key_falls_back_to_a_way_of_finding_it_the_owner_does_not_hide(
+        tmp_path, monkeypatch, owner):
+    def record_one_key(page):
+        page.fire({"action": "click", "label": "",
+                   "locator": {"how": "id", "value": "Q", "role": "button"}})
+        page.fire({"action": "click", "label": "",
+                   "locator": {"how": "id", "value": "R"}})
+
+    _, out = _session(tmp_path, monkeypatch, owner, record_one_key)
+
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert [s["locator"]["how"] for s in report["steps"]] == ["role", "unresolved"]
+    assert all("value" not in s["locator"] for s in report["steps"])
+
+
+def test_record_masks_the_announced_path(tmp_path, monkeypatch):
+    folder = tmp_path / "June Price"
+    said, _ = _session(folder, monkeypatch, "June Price")
+
+    assert (folder / "recording.json").is_file()
+    assert f"Wrote {tmp_path / '[name] [name]' / 'recording.json'}" in said
+
+
+def test_a_session_says_to_check_the_file_before_attaching_it(tmp_path, monkeypatch):
     from paperpull_core import recorder as mod
     stop = mod.Recorder.stop
 
@@ -780,19 +1047,42 @@ def test_a_session_writes_the_file_and_says_to_read_it(tmp_path, monkeypatch):
     monkeypatch.setattr(mod.Recorder, "stop", one_step)
     said, out = _session(tmp_path, monkeypatch, owner="Alex Morgan")
     assert Path(out) == tmp_path / "recording.json"
-    assert json.loads(Path(out).read_text(encoding="utf-8"))["kind"] == "paperpull-recording"
-    assert any("Read that file through" in s for s in said)
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert report["kind"] == "paperpull-recording"
+    assert "Read this through before attaching it anywhere." in report["note"]
+    assert "Check the file for private details" in said[0]
+    printed = " ".join(said)
+    check = printed.index("your name, account numbers, addresses or amounts")
+    warning = printed.index("PaperPull hides what it can, but it can miss some.")
+    attach = printed.index("Then attach it to the provider's issue on GitHub.")
+    assert check < warning < attach
+    assert "Remove or hide" in printed[warning:attach]
     assert not any("Nothing was recorded" in s for s in said)
+
+
+def test_a_session_keeps_words_registered_before_it_starts(tmp_path, monkeypatch):
+    set_private_words(["April Bill"])
+
+    def make_a_step(page, *_):
+        page.fire({"action": "click", "label": "April Bill June Price",
+                   "locator": {"how": "role", "role": "button",
+                               "name": "April Bill June Price"}, "at": 1})
+
+    site = type("Site", (), {"is_safe_url": staticmethod(safe)})
+    monkeypatch.setattr(recorder, "_wait_for_stop", make_a_step)
+    out = record_session(FakePage(), site, tmp_path, owner="June Price", say=lambda *_: None)
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert report["steps"][0]["label"] == "aaaaa aaaa aaaa aaaaa"
 
 
 def test_an_empty_session_says_so_and_is_not_called_saved(tmp_path, monkeypatch):
     """The file is written, so the person can see it is empty, but the app
     is told nothing was recorded and ends with NOTHING_RECORDED, so the
-    panel never says a recording was saved and is ready to attach."""
+    panel never says a recording was saved."""
     said, out = _session(tmp_path, monkeypatch, owner="Alex Morgan")
     assert out is None
     assert any("Nothing was recorded" in s for s in said)
-    assert not any("Read that file through" in s for s in said)
+    assert not any("attach" in s for s in said)
 
 
 def test_a_session_refuses_and_writes_nothing_on_a_sign_in_page(tmp_path, monkeypatch):
@@ -805,24 +1095,6 @@ def test_a_session_refuses_and_writes_nothing_on_a_sign_in_page(tmp_path, monkey
     assert out is None
     assert not list(tmp_path.iterdir()), "nothing may be written when it refuses"
     assert any("Not recording" in s for s in said)
-
-
-def test_a_stale_stop_file_does_not_end_the_next_recording_at_once(tmp_path, monkeypatch):
-    """A recording that was interrupted can leave the sentinel behind. The
-    next one must clear it before it starts waiting, or it ends instantly."""
-    import types
-    from paperpull_core import recorder as mod
-    (tmp_path / ".stop-recording").write_text("stale", encoding="utf-8")
-    seen = {}
-
-    def wait(page, stop, say):
-        seen["existed_when_waiting"] = stop.exists()
-
-    monkeypatch.setattr(mod, "_wait_for_stop", wait)
-    site = types.SimpleNamespace(is_safe_url=safe, looks_signed_out=lambda p: False)
-    mod.record_session(FakePage(), site, tmp_path, provider="B", owner="", say=lambda *a: None)
-    assert seen["existed_when_waiting"] is False
-    assert not (tmp_path / ".stop-recording").exists(), "and it is cleaned up after"
 
 
 def test_a_huge_response_body_is_not_fetched_while_the_person_is_clicking():
@@ -968,9 +1240,7 @@ def test_a_file_nested_beyond_all_reason_does_not_run_out_of_stack():
 
 
 def test_the_tester_is_told_what_to_look_at_without_a_maintainer_tool(tmp_path):
-    """The person deciding whether to attach the file is standing in front
-    of the app's console, not the maintainer's checkout, so the check runs
-    at the end of the recording and not only in tools/read_recording.py."""
+    """The console points out possible personal details in the recording."""
     import threading
 
     said = []
@@ -993,8 +1263,9 @@ def test_the_tester_is_told_what_to_look_at_without_a_maintainer_tool(tmp_path):
                          say=said.append)
 
     printed = " ".join(said)
-    assert "Before this file goes anywhere" in printed
+    assert re.search(r"Check the recording for \d+ possible personal details?\.", printed)
     assert "June Field" in printed
+    assert printed.index("June Field") < printed.index("Then attach it to the provider's issue on GitHub.")
     assert json.loads(Path(out).read_text(encoding="utf-8"))["steps"]
 
 
@@ -1017,7 +1288,7 @@ def test_a_clean_recording_does_not_warn_the_tester(tmp_path):
     threading.Timer(0.05, click_then_stop).start()
     record_session(page, Site, tmp_path, provider="Testco", owner="",
                    say=said.append)
-    assert "Before this file goes anywhere" not in " ".join(said)
+    assert "Check the recording for" not in " ".join(said)
 
 # ---------------------------------------------------------------------------
 # Which tab a recording watches
@@ -1361,3 +1632,165 @@ def test_a_shape_that_never_reached_the_control_says_it_was_cut():
     got = clean_structure(_shape({"tag": "body", "children": [
         {"tag": "div"}]}))
     assert got["truncated"] is True
+
+
+# -- a Stop from the panel, whenever it comes (#373) -----------------------------
+
+class _TickingPage(FakePage):
+    """A page that counts the recorder's waits, and does what `on_tick`
+    says on a given one. A wait that goes on too long ends the recording as
+    Ctrl+C would, so a test that never stops fails rather than hangs."""
+
+    def __init__(self, on_tick=None):
+        super().__init__("https://bank.example/documents")
+        self.ticks = 0
+        self.on_tick = on_tick or {}
+
+    def wait_for_timeout(self, ms):
+        self.ticks += 1
+        if self.ticks in self.on_tick:
+            self.on_tick[self.ticks]()
+        if self.ticks > 50:
+            raise KeyboardInterrupt
+
+
+def _record(tmp_path, monkeypatch, page, during_start=None):
+    """Record on `page` with no console, as the panel runs it, and say how
+    many waits passed before the recording stopped."""
+    monkeypatch.setattr(recorder, "can_ask", lambda: False)
+    if during_start is not None:
+        real_start = Recorder.start
+
+        def start(self):
+            real_start(self)
+            during_start()
+
+        monkeypatch.setattr(Recorder, "start", start)
+
+    class Site:
+        is_safe_url = staticmethod(safe)
+
+    record_session(page, Site, tmp_path, provider="Testco", owner="",
+                   say=lambda *a: None)
+    return page.ticks
+
+
+def _panel_run(monkeypatch, run="00000000000000b2"):
+    """Record as the panel starts a recording, told its id, and return the
+    file its Stop is written to."""
+    monkeypatch.setenv(recorder.RECORDING_ENV, run)
+    return ".stop-recording-" + run
+
+
+def _press(path):
+    return lambda: path.write_text("stop\n", encoding="utf-8")
+
+
+def test_a_stop_pressed_before_the_recording_starts_ends_it(tmp_path, monkeypatch):
+    stop = tmp_path / _panel_run(monkeypatch)
+    _press(stop)()
+    assert _record(tmp_path, monkeypatch, _TickingPage()) == 0
+    assert not stop.exists(), "the recording removes its own Stop once it has acted on it"
+
+
+def test_a_stop_pressed_while_the_recording_starts_is_not_lost(tmp_path, monkeypatch):
+    """Stop shows while the run still says Starting, and may be pressed
+    before start() has returned. Nothing removes it before it is read."""
+    stop = tmp_path / _panel_run(monkeypatch)
+    assert _record(tmp_path, monkeypatch, _TickingPage(), during_start=_press(stop)) == 0
+    assert not stop.exists()
+
+
+def test_a_stop_pressed_after_the_recording_starts_ends_it(tmp_path, monkeypatch):
+    stop = tmp_path / _panel_run(monkeypatch)
+    assert _record(tmp_path, monkeypatch, _TickingPage({1: _press(stop)})) == 1
+    assert not stop.exists()
+
+
+def test_a_late_stop_for_an_earlier_recording_does_not_end_the_next(tmp_path, monkeypatch):
+    """A Stop sent for the last recording can land while the next one
+    starts, or be left from it. It is that one's file, so this one goes on
+    until its own Stop comes, and leaves the other where it is."""
+    stop = tmp_path / _panel_run(monkeypatch)
+    earlier = tmp_path / ".stop-recording-00000000000000b1"
+    _press(earlier)()
+    page = _TickingPage({3: _press(stop)})
+    assert _record(tmp_path, monkeypatch, page, during_start=_press(earlier)) == 3
+    assert earlier.exists() and not stop.exists()
+
+
+def test_two_accounts_sharing_a_folder_each_end_only_on_their_own_stop(tmp_path, monkeypatch):
+    """Two accounts of one app share its Diagnostics folder. A Stop for one,
+    pressed and waiting there, neither ends the other nor is removed by the
+    other starting, so the first still ends when it gets to it."""
+    first = tmp_path / ".stop-recording-00000000000000a1"
+    _press(first)()
+    stop = tmp_path / _panel_run(monkeypatch)
+    assert _record(tmp_path, monkeypatch, _TickingPage({2: _press(stop)})) == 2
+    assert first.exists(), "the first account's Stop is still there for it"
+    monkeypatch.setenv(recorder.RECORDING_ENV, "00000000000000a1")
+    assert _record(tmp_path, monkeypatch, _TickingPage()) == 0
+    assert not first.exists()
+
+
+def test_a_terminal_recording_removes_its_stop_so_the_next_is_not_ended_at_once(tmp_path, monkeypatch):
+    """A recording with no id answers the plain file. It removes it once it
+    has acted on it, so the next recording in that folder waits again."""
+    monkeypatch.delenv(recorder.RECORDING_ENV, raising=False)
+    stop = tmp_path / ".stop-recording"
+    assert _record(tmp_path, monkeypatch, _TickingPage({2: _press(stop)})) == 2
+    assert not stop.exists()
+    assert _record(tmp_path, monkeypatch, _TickingPage({4: _press(stop)})) == 4
+
+
+def test_a_terminal_recording_clears_a_stop_left_by_an_interrupted_run(tmp_path, monkeypatch):
+    """A run that was interrupted can leave the plain file behind. A
+    terminal recording has no panel Stop to lose, so it clears that file
+    before it starts and waits for its own Stop, which still counts when it
+    comes during start()."""
+    monkeypatch.delenv(recorder.RECORDING_ENV, raising=False)
+    stop = tmp_path / ".stop-recording"
+    _press(stop)()
+    assert _record(tmp_path, monkeypatch, _TickingPage({3: _press(stop)})) == 3
+    assert not stop.exists()
+    _press(stop)()
+    assert _record(tmp_path, monkeypatch, _TickingPage(), during_start=_press(stop)) == 0
+    assert not stop.exists()
+
+
+def test_a_panel_recording_leaves_a_plain_stop_alone(tmp_path, monkeypatch):
+    plain = tmp_path / ".stop-recording"
+    _press(plain)()
+    stop = tmp_path / _panel_run(monkeypatch)
+    assert _record(tmp_path, monkeypatch, _TickingPage({2: _press(stop)})) == 2
+    assert plain.exists()
+
+
+def test_a_panel_stop_does_not_end_a_terminal_recording(tmp_path, monkeypatch):
+    monkeypatch.delenv(recorder.RECORDING_ENV, raising=False)
+    panel = tmp_path / ".stop-recording-00000000000000b2"
+    _press(panel)()
+    stop = tmp_path / ".stop-recording"
+    assert _record(tmp_path, monkeypatch, _TickingPage({2: _press(stop)})) == 2
+    assert panel.exists()
+
+
+@pytest.mark.parametrize("run", ["../x", "b2/../../x", "not hex", "B2", ""])
+def test_an_id_that_is_not_the_panels_never_names_a_file_elsewhere(tmp_path, monkeypatch, run):
+    monkeypatch.setenv(recorder.RECORDING_ENV, run)
+    assert recorder.stop_file_for(tmp_path) == tmp_path / ".stop-recording"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no FIFOs on this system")
+def test_a_fifo_at_the_stop_path_is_never_read_and_never_ends_the_recording(tmp_path, monkeypatch):
+    """Opening a FIFO to read it blocks until something writes to it, which
+    would hold the recording for good. Only a regular file is a Stop."""
+    stop = tmp_path / _panel_run(monkeypatch)
+    os.mkfifo(stop)
+
+    def press():
+        stop.unlink()
+        _press(stop)()
+
+    assert _record(tmp_path, monkeypatch, _TickingPage({3: press})) == 3
+    assert not stop.exists()

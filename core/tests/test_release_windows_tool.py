@@ -552,4 +552,7 @@ def test_notes_holding_a_code_block_anywhere_are_left_for_the_maintainer():
     # A list item going on, indented, is not code, nor a code span.
     fine = ok + "\n- **Mac**, x\n\n    More on the Mac download, and `paperpull --help`.\n"
     assert rw.windows_notes(fine, "0.74.0") != fine
-    assert rw.release_assets.with_downloads(fine, "0.74.0") == fine
+    ubuntu_line = next(line for line in rw.release_assets.downloads_section("0.74.0").splitlines()
+                       if line.startswith("- **Ubuntu"))
+    current = fine + ubuntu_line + "\n"
+    assert rw.release_assets.with_downloads(current, "0.74.0") == current

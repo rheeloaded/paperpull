@@ -723,7 +723,8 @@ ANSWERS = {
     ("apps/paypal/paypal_site.py", "_FETCH_JS"): IN_PAGE_BESIDE,
     ("apps/schwab/schwab_site.py", "_get_token"): IN_PAGE,
     ("apps/schwab/schwab_site.py", "_gateway_json"): IN_PAGE,
-    ("apps/statefarm/statefarm_site.py", "_FETCH_JSON"): IN_PAGE,
+    ("apps/statefarm/statefarm_site.py", "_FETCH_JSON"):
+        "a listing read inside the page with a fifteen-second deadline through the body read",
     ("apps/stripe/stripe_site.py", "_FETCH_JS"): IN_PAGE_BESIDE,
     ("apps/uber/uber_site.py", "_POST_JS"): (
         "a listing read whole inside the page. A receipt's answer carries its HTML too, of "

@@ -417,8 +417,8 @@ _ALLOWLIST_NAMES = {"is_safe_control", "SAFE_DOC_CONTROL_RE", "SAFE_DOC_CONTROL_
 CLICK_NOTHING = {
     "affirm", "amazonvisa", "amexbanking", "anthem", "aok", "apple", "bbva", "cetera", "check24", "cibc", "citi", "cloudflare", "consorsbank",
     "direkt1822", "dkb", "ezpassva", "fedex", "fidelity", "fidelitydirect", "gap", "github", "homedepot", "ing", "invest529",
-    "irs", "kroger", "lowes", "marinwater", "mbna", "myecp", "mypay", "netbenefits", "nwnatural", "optum",
-    "paylocity", "poppins", "portlandgeneral", "raisin", "renaultbank", "scalable", "sdge", "sonic", "strike", "stripe", "traderepublic", "tsp", "tualatin", "uber", "ubiquiti",
+    "irs", "kroger", "lowes", "marinwater", "mbna", "myecp", "mypay", "netbenefits", "nwnatural", "officedepot", "optum",
+    "paylocity", "poppins", "portlandgeneral", "progressive", "raisin", "renaultbank", "rocketmortgage", "samsclub", "scalable", "sdge", "sonic", "strike", "stripe", "traderepublic", "tsp", "tualatin", "uber", "ubiquiti",
     "ukg", "ups", "verizonmobile", "ziply",
 }
 # Apps that press only controls they find by a selector or by words written

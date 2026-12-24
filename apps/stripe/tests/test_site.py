@@ -177,6 +177,19 @@ def test_discovery_keeps_what_each_page_received_and_pages_to_the_end():
     assert page.listeners == []
 
 
+def test_an_empty_final_page_completes_the_invoice_list():
+    invoices = [{"id": "inv_1", "periodEndExclusive": 1927670400}]
+    page = _Page(_lists(invoices, [], has_more=True), {
+        site.cursor_url(INV_API, "inv_1"): {
+            "status": 200, "url": INV_API, "json": {"data": [], "has_more": False},
+        },
+    })
+    unread = []
+    docs = site.collect_download_docs(page, unread=unread)
+    assert [doc.document_id for doc in docs] == ["inv_1"]
+    assert not unread
+
+
 def test_an_empty_account_lists_nothing_and_says_so_in_diagnose():
     page = _Page(_lists([], []))
     assert site.collect_download_docs(page) == []
@@ -286,3 +299,69 @@ def test_a_list_never_read_is_read_on_a_computer_just_started(tmp_path, monkeypa
     assert site.download_bill(page, None, "2031-01-31", out, href="https://files.stripe.com/old",
                               document_id="inv_1")
     assert page.fetched[-1][0] == "https://files.stripe.com/new"
+
+
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
+@pytest.mark.parametrize("tax_timeout", [False, True])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode, tax_timeout):
+    import stripe_docs
+    from paperpull_core import listing, testkit
+
+    from playwright.sync_api import TimeoutError as BrowserTimeout
+
+    class Page(_Page):
+        def goto(self, url, **kwargs):
+            if tax_timeout and url.endswith(site.TAX_PATH):
+                raise BrowserTimeout("settings page timed out")
+            super().goto(url, **kwargs)
+
+    invoices = [{"id": "in_1", "created": 1751241600}]
+    page = Page(_lists(invoices, [], has_more=not tax_timeout),
+                {site.cursor_url(INV_API, "in_1"): {"status": 503}})
+    app = testkit.receipt_app(stripe_docs, tmp_path, default_start_date="")
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+
+    testkit.check_partial_listing(app, mode)
+    assert len(app.discovery.data) == 1
+    assert listing.last(app) == listing.STOPPED
+
+
+@pytest.mark.parametrize("tax", [[], [_Resp(TAX_API, {})], [_Resp(TAX_API, None, status=404)]])
+def test_an_account_with_no_tax_list_finishes_whole(tmp_path, monkeypatch, tax):
+    import stripe_docs
+    from paperpull_core import listing, testkit
+
+    lists = _lists([{"id": "in_1", "created": 1751241600}], [])
+    lists[site.TAX_PATH] = tax
+    page = _Page(lists)
+    app = testkit.receipt_app(stripe_docs, tmp_path, default_start_date="")
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+
+    app.cmd_discover(quiet=True)
+    assert len(app.discovery.data) == 1
+    assert listing.last(app) == listing.COMPLETE
+
+
+@pytest.mark.parametrize("failure", ["navigation", "server", "continuation"])
+def test_a_failed_page_keeps_the_invoice_it_already_listed(failure):
+    class Page(_Page):
+        def goto(self, url, **kwargs):
+            super().goto(url, **kwargs)
+            if url.endswith(site.TAX_PATH):
+                if failure == "navigation":
+                    raise OSError("navigation failed")
+                if failure == "server":
+                    return _Resp(url, None, status=503)
+
+    invoices = [{"id": "in_1", "created": 1751241600}]
+    lists = _lists(invoices, [], has_more=failure == "continuation")
+    lists[site.TAX_PATH] = []
+    page = Page(lists, {site.cursor_url(INV_API, "in_1"): {"status": 200, "json": {"data": 1}}})
+    unread = []
+    rows = site.list_documents(page, unread=unread)
+    assert [row["id"] for row in rows] == ["in_1"]
+    assert unread

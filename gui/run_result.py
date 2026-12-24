@@ -23,13 +23,15 @@ FIELDS = ("manual_review", "failed", "validation_failures", "new_files")
 # present has to be a count like the rest, so an install the panel has
 # not refreshed yet still reports its run.
 OPTIONAL = ("wrong_document", "stopped", "name_review", "alike", "list_not_read",
-            "rows_waiting")
+            "rows_waiting", "part")
 # Counts the panel says but that never make a run one to look at.
 # Documents that share a type and a date with another are listed again on
 # every run and can never be saved, even once taken by hand from the
 # provider's own page, so a run that counted them would need a look for
-# good, and the row would never again say it is due or overdue.
-SAID_ONLY = ("alike",)
+# good, and the row would never again say it is due or overdue. A run that
+# read one of an account's lists and left another unopened ("part") finished
+# as it was meant to, and only is no check of the account (app._UNSETTLING).
+SAID_ONLY = ("alike", "part")
 # What cannot be shown on one line, the same set as core run_reporting's
 # (core/tests/test_one_line.py holds the two to it). A line feed or a
 # carriage return would end a line of the stream the page reads, the
@@ -118,7 +120,26 @@ def sign_in_plan(line, mark):
         return None
     if not all(isinstance(data.get(k), bool) for k in ("dedicated", "start_is_inside")):
         return None
-    return {k: data[k] for k in ("start", "markers", "inside", "hosts", "dedicated", "start_is_inside")}
+    plan = {k: data[k] for k in ("start", "markers", "inside", "hosts", "dedicated", "start_is_inside")}
+    if "ready" in data:
+        ready = data["ready"]
+        if not isinstance(ready, dict) or not isinstance(ready.get("url"), str) or not ready["url"]:
+            return None
+        # Older installs send a null selector and still require the ready page.
+        if "selector" not in ready or not (ready["selector"] is None
+                                          or (isinstance(ready["selector"], str) and ready["selector"])):
+            return None
+        plan["ready"] = {k: ready[k] for k in ("url", "selector")}
+        if "dialog_selectors" in ready:
+            selectors = ready["dialog_selectors"]
+            if not isinstance(selectors, list) or len(selectors) != 2 or not all(
+                    isinstance(s, str) and s.strip() for s in selectors):
+                return None
+            plan["ready"]["dialog_selectors"] = selectors
+        instruction = ready.get("instruction")
+        if isinstance(instruction, str) and instruction.strip():
+            plan["ready"]["instruction"] = instruction.strip()
+    return plan
 
 
 def exported(line, mark):

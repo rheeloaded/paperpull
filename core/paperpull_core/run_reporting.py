@@ -4,6 +4,8 @@ import os
 import re
 import sys
 
+from .redact import mask_owner
+
 PREFIX = "PAPERPULL_RUN_RESULT "
 
 # The mark the control panel gives a run it starts, and takes a result line
@@ -85,6 +87,11 @@ def nothing_read() -> SystemExit:
                  "Diagnose again.")
     print(words, flush=True)
     return SystemExit(NOTHING_READ)
+
+
+def report_path_line(path) -> str:
+    """Show where the report was written with the owner's name masked."""
+    return "    %s" % mask_owner(str(path))
 
 
 # What cannot be shown on one line of a run's output. A line feed or a
@@ -265,6 +272,12 @@ def report_run_result(stats):
     # They are listed again on every run, so the panel names them but
     # never takes them as a reason to look (gui/run_result.py).
     result["alike"] = int(stats.get("alike", 0) or 0)
+    # A run that read one of the account's lists and left another unopened,
+    # as a Scalable Capital run over a portfolio leaves the mailbox. It
+    # finished, but it is no check of the whole account. Sent only when it is
+    # so, as an app from before it sends nothing.
+    if stats.get("part"):
+        result["part"] = 1
     # A run state the save on the way out could not write holds none of
     # what this run did, so the next run may fetch it all again. Such a run
     # is not one that finished, whatever else it did.

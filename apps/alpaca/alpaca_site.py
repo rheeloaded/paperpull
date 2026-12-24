@@ -1334,7 +1334,7 @@ def goto_documents(page, run: Optional[Run] = None) -> bool:
         _open(page, run or Run()).close()
         return True
     except (SessionExpired, ListStopped, NotLive) as e:
-        log.info("the documents page did not open: %s", e)
+        log.info("the documents page did not open: %s", type(e).__name__)
         return False
 
 
@@ -1630,13 +1630,13 @@ def download_document(page, run: Run, dl_dir, out_path, *, document_id: str, iso
     try:
         opened = _open(page, run)
     except ListStopped as stop:
-        log.info("the list stopped while looking for the document dated %s: %s", day, stop)
+        log.info("the list stopped while looking for the document: %s", type(stop).__name__)
         raise
     try:
         try:
             n = _find_row(page, run, opened, document_id, day, doc_type, trace)
         except ListStopped as stop:
-            log.info("the list stopped while looking for the document dated %s: %s", day, stop)
+            log.info("the list stopped while looking for the document: %s", type(stop).__name__)
             raise
         if n < 1:
             return False
@@ -1644,7 +1644,7 @@ def download_document(page, run: Run, dl_dir, out_path, *, document_id: str, iso
             return _catch_document(page, run, dl_dir, n, document_id, day, doc_type, out_path,
                                    trace, opened=opened)
         except ListStopped as stop:
-            log.info("the document dated %s was not saved: %s", day, stop)
+            log.info("the document was not saved: %s", type(stop).__name__)
             raise
     finally:
         opened.close()

@@ -1,0 +1,32 @@
+{
+  "_comment": "Editable filename summaries for Santander Bank documents. A pattern is matched against the STATUS column of the mortgage list and the DOCUMENTS column of the bank list.",
+  "tax_rules": [
+    {
+      "pattern": "\\b1098\\b",
+      "summary": "1098 Mortgage Interest"
+    },
+    {
+      "pattern": "\\b1099-?int\\b",
+      "summary": "1099-INT"
+    },
+    {
+      "pattern": "\\btax\\b|\\b1099\\b",
+      "summary": "Tax Document"
+    }
+  ],
+  "insurance_rules": [],
+  "statement_rules": [
+    {
+      "pattern": "escrow\\s+analysis",
+      "summary": "Escrow Analysis Statement"
+    },
+    {
+      "pattern": "combined\\s+statement",
+      "summary": "Combined Statement"
+    },
+    {
+      "pattern": "statements?\\b",
+      "summary": "Statement"
+    }
+  ]
+}

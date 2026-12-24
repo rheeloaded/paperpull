@@ -192,7 +192,8 @@ class App:
             "discovered": 0, "statements": 0, "tax_documents": 0,
             "insurance_documents": 0,
             "other": 0, "skipped_completed": 0, "skipped_out_of_scope": 0,
-            "manual_review": 0, "failed": 0, "duplicate_filenames": 0,
+            "skipped_without_number": 0, "manual_review": 0,
+            "failed": 0, "duplicate_filenames": 0,
             "validation_failures": 0, "dates": [], "new_files": [],
         }
 
@@ -470,13 +471,20 @@ class App:
             cards = []
         self._card_count = len(cards)
         total_controls = 0
-        if len(cards) > 1 or (cards and filed):
+        if len(cards) > 1 or (cards and (filed or not cards[0]["digits"])):
             # A run that stopped at a switch, scoped or not, can leave the
             # switcher ahead of the list on show, and no note says so for
             # certain. So no card is read on the switcher's word, and each is
             # reached through a real switch and its waits, the one on show last.
             cards = site.card_on_show_last(page, cards)
             for card in cards:
+                if not card["digits"]:
+                    # The PDF must name its card by number before it can be filed.
+                    log.info("a card without a number was passed over")
+                    self._cards_left.append("a card without a number")
+                    self.stats["skipped_without_number"] += 1
+                    self.stats["manual_review"] += 1
+                    continue
                 switched = site.select_card(page, card)
                 if card.get("turned_off"):
                     self._leave_card(card["label"])
@@ -507,8 +515,8 @@ class App:
                 for r in docs:
                     n_new += self._record_rawdoc(r, page.url)
         else:
-            # When there is only one card (or no switcher), keep account empty ("")
-            # so a one-card archive keeps its keys, file names and summaries as they are.
+            # With a single card that has a number, or no switcher, keep account empty
+            # so a one-card archive keeps its keys, file names and summaries.
             docs = site.collect_download_docs(page, account="")
             if not docs and not site.has_no_statements(page):
                 log.info("no statements found and page did not say so")
@@ -518,7 +526,8 @@ class App:
             for r in docs:
                 n_new += self._record_rawdoc(r, page.url)
 
-        if total_controls == 0 and not site.has_no_statements(page):
+        if total_controls == 0 and not self.stats.get("skipped_without_number") \
+                and not site.has_no_statements(page):
             log.info("no download buttons were ever seen")
             print("\n!! No statement download controls were found. Discovery was not completed.")
             raise SystemExit(0)
@@ -639,11 +648,13 @@ class App:
         for left in self._cards_left:
             print(f"!! Not read: {left}.")
 
-    def _select(self, limit: Optional[int] = None) -> List[Document]:
+    def _select(self, limit: Optional[int] = None, *, pending_for=None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]
         docs = [d for d in docs if self._in_scope(d)]
         docs.sort(key=lambda d: d.date or "0000", reverse=True)
         limit = limit if limit is not None else self.args.max_docs
+        if pending_for is not None:
+            docs = pending_for(docs)
         if limit and len(docs) > limit:
             by_acct = {}
             for d in docs:
@@ -728,7 +739,7 @@ class App:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
+                log.error("Document download failed: %s", type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
@@ -758,14 +769,22 @@ class App:
             if card_count is None:
                 accounts = {d.get("account") for d in self.discovery.data.values() if d.get("account")}
                 card_count = len(accounts) if accounts else 1
+                # An older one-card archive says nothing about the live switcher.
+                if card_count == 1 and self.stats.get("mode") == "resume":
+                    site.close_file_type_dialog(page, quiet=True)
+                    cards = site.list_cards(page)
+                    if cards:
+                        card_count = len(cards)
+                        self.stats["skipped_without_number"] = sum(not c["digits"] for c in cards)
                 self._card_count = card_count
-            if card_count > 1:
-                log.info("record has no account but multiple cards are in switcher")
+            if card_count > 1 or self.stats.get("skipped_without_number"):
+                log.info("an unassigned record was left for review")
                 self._record(doc, State.NEEDS_MANUAL_REVIEW,
-                             notes="Record has no account and multiple cards exist in switcher")
+                             notes="Record has no account and the switcher may have multiple cards "
+                                   "or an account without a number")
                 self._write_row(doc, "Needs Account", "Needs Manual Review")
                 self.stats["manual_review"] += 1
-                print("  Record has no card account on a multi-card account - marked for manual review.")
+                print("  The record could not be matched to a numbered card. Marked for manual review.")
                 return
         else:
             if not site.ensure_card(page, doc.account):
@@ -831,7 +850,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
@@ -847,20 +867,38 @@ class App:
         # list came, so on a sign-in filed by card the PDF itself has to name
         # its card. One that does not is kept for a person to look at, and
         # nothing is called done. With one card no record names a card.
-        if doc.account and not site.names_card(receipt_pdf.pdf_text(out_path), doc.account):
-            quarantine = unique_path(self.paths.manual_review, out_path.name,
-                                     self.config["max_path_length"])
+        if doc.account and not site.names_card(
+                receipt_pdf.pdf_text(out_path), doc.account,
+                require_number_label=site.has_numberless_option(page)):
             try:
-                out_path.replace(quarantine)
-            except OSError:
-                quarantine = out_path
+                quarantine = unique_path(self.paths.manual_review, out_path.name,
+                                         self.config["max_path_length"])
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
+            except OSError as error:
+                note = "The rejected PDF could not be moved to Manual Review"
+                if not isinstance(error, shared_folder.ReviewSourceChanged):
+                    try:
+                        out_path.unlink(missing_ok=True)
+                    except OSError:
+                        note += " or removed from the download folder"
+                    else:
+                        note += " and was discarded"
+                doc.pdf_path = doc.pdf_filename = ""
+                self._record(doc, State.FAILED, notes=note)
+                self._write_row(doc, "Rejected PDF not filed", State.FAILED.value)
+                self.write_failure('validate the saved pdf', 'the rejected pdf could not be moved')
+                self.stats["failed"] += 1
+                print(f"  !! {note}. The download was not filed.")
+                site.close_file_type_dialog(page, quiet=True)
+                return
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
             self._record(doc, State.NEEDS_MANUAL_REVIEW,
-                         notes=f"The PDF does not name {doc.account}")
+                         notes="The PDF does not name the expected card")
             self._write_row(doc, "Card not named", "Needs Manual Review")
             self.write_failure('validate the saved pdf', 'the saved pdf did not validate')
             self.stats["manual_review"] += 1
-            print(f"  !! The PDF does not name {doc.account}, so it may be another card's. "
+            print("  !! The PDF does not name the expected card, so it may be another card's. "
                   "Moved to Manual Review.\n"
                   "     Delete it there to have the next run try again.")
             site.close_file_type_dialog(page, quiet=True)
@@ -968,7 +1006,6 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             scope = ", ".join(self.config.get("document_types", []))
             print(f"This downloads ALL available American Express documents ({scope}).")
@@ -976,6 +1013,7 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
+        self.stats["mode"] = mode_name
         self.cmd_discover()
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
@@ -984,12 +1022,11 @@ class App:
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
-        accounts = {d.get("account") for d in self.discovery.data.values() if d.get("account")}
-        self._card_count = len(accounts) if accounts else 1
         # The switcher can be ahead of the list on show after a list that
         # stopped, and only a run that lists goes through a switch's waits, so
         # with statements filed by card this Resume takes nothing.
-        if accounts and listing.last(self) == listing.STOPPED:
+        if any(d.get("account") for d in self.discovery.data.values()) \
+                and listing.last(self) == listing.STOPPED:
             print("\n!! The last run stopped before it read the whole list. With more than one card the")
             print("   list on show may not be the card on show, so nothing was taken.")
             raise listing.say_unread(self)
@@ -997,8 +1034,8 @@ class App:
         # run that stopped before it had the whole list, it says so and stops
         # as a run that stopped, rather than call the run finished
         # (paperpull_core.listing).
-        docs = [d for d in self._select() if not self._already_done(d)]
-        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))
+        docs, waiting = listing.resume_batch(self, select=self._select)
+        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting)
 
 
     def cmd_rename(self):
@@ -1240,6 +1277,7 @@ class App:
             f"Other documents:           {s['other']}",
             f"Skipped (already done):    {s['skipped_completed']}",
             f"Skipped (out of scope):    {s['skipped_out_of_scope']}",
+            f"Cards skipped without a number: {s.get('skipped_without_number', 0)}",
             f"Needs manual review:       {s['manual_review']}",
             f"Failed:                    {s['failed']}",
             f"Duplicate filenames (#'d): {s['duplicate_filenames']}",

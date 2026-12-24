@@ -210,9 +210,6 @@ class App:
                                  DOCUMENT_INDEX_COLUMNS, self.paths.backups, once=True)
         self.rules = doc_types.load_rules()
 
-        self._listing_cut_short = False
-        self._period_counts = (0, 0)
-        self._period_evidence = []
         self._pw = None
         self._browser = None
         self._context = None
@@ -496,9 +493,7 @@ class App:
                                         "listed_in": doc.listed_in}, save=False)
         return 0
 
-    def cmd_discover(self, quiet: bool = False, alone: bool = False) -> int:
-        # `alone` is a Discover on its own, which says at its end what was not
-        # read. A run that downloads says it after its downloads.
+    def cmd_discover(self, quiet: bool = False, *, finish: bool = True) -> int:
         # A listing that stops on the way, however it stops, is noted as one
         # that stopped, for Resume (paperpull_core.listing).
         listing.started(self)
@@ -526,6 +521,7 @@ class App:
         for r in docs:
             n_new += self._record_rawdoc(r, site.BILLING_URL)
         listed = [d for d in getattr(self, "_listed", []) if d.account]
+        # An exact match can replace a record even after a partial read.
         # A listing of some accounts cannot say whose a record of no
         # account was, so none is dropped while only_accounts is set (#221).
         dropped = 0 if only else drop_unaccounted(
@@ -536,19 +532,20 @@ class App:
         self.discovery.save()
         log.info("Statements & Documents page: %d documents, %d new", len(docs), n_new)
 
-        # The whole list is in, and only now may a Resume that carries on
-        # from it call the run finished (paperpull_core.listing).
         # A period that showed nothing, with nothing saying it has none, may
-        # be one that did not load. Everything found is kept and downloaded,
-        # the list is not called whole, and the run says so at its end.
+        # be one that did not load.
         self._period_counts = site.unproven_periods(docs)
         self._period_evidence = list(getattr(docs, "evidence", []))
-        self._listing_cut_short = any(self._period_counts)
-        if not self._listing_cut_short:
-            listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
+        partial = any(self._period_counts)
+        if partial:
+            if finish:
+                self._say_unread_periods(discover=True)
+            listing.read_partial(self, finish=finish)
+        else:
+            listing.read_whole(self)
 
-        if not quiet:
+        if not quiet and not partial:
             docs = [Document.from_dict(v) for v in self.discovery.data.values()]
             print(f"\nDiscovery complete. Documents known: {len(docs)}")
             by_cat = {}
@@ -566,8 +563,6 @@ class App:
                 print(f"  Date range: {dates[0]} .. {dates[-1]}")
             if self.stats["skipped_out_of_scope"]:
                 print(f"  Skipped as out of scope: {self.stats['skipped_out_of_scope']}")
-        if alone:
-            self._stop_if_cut_short()
         return n_new
 
     def _select(self, limit: Optional[int] = None) -> List[Document]:
@@ -744,7 +739,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
@@ -811,15 +807,11 @@ class App:
 
     # -- modes -------------------------------------------------------------
 
-    def _stop_if_cut_short(self) -> None:
-        """A run that found statement periods it could not read, or that
-        showed nothing with nothing saying they have none, has used what it
-        found, and now says so and leaves as a list not read to its end, so
-        it does not read as a complete run and the panel offers Get new."""
-        if not self._listing_cut_short:
-            return
+    def _say_unread_periods(self, *, discover: bool = False) -> None:
+        """Say what could not be read and keep safe evidence for the failure file."""
         empty, failed, unread = self._period_counts
-        mode = self.stats.get("mode")
+        if not any(self._period_counts):
+            return
         print()
         for count, words in ((empty, "showed no statements and nothing on the page said "
                                      "they have none"),
@@ -827,31 +819,29 @@ class App:
                              (unread, "could not be read")):
             if count:
                 print("%d statement period%s %s." % (count, "" if count == 1 else "s", words))
-        if mode in ("discover", "dry-run"):
-            print("Nothing was downloaded by this run. The list is not known to be whole.")
-        elif mode == "pilot":
-            print("The documents this test chose were downloaded. The list is not known to be whole.")
-        else:
-            print("Everything found was downloaded. The list is not known to be whole.")
+        if discover or self.stats.get("mode") == "dry-run":
+            print("Nothing was downloaded by this run.")
+        print("The list is not known to be whole.")
         self.write_failure("read the statement periods", "a statement period was not read whole",
                            extra={"periods_showed_nothing": empty, "periods_failed_to_load": failed,
                                   "periods_not_read": unread,
                                   "messages": list(self._period_evidence)})
-        raise listing.say_unread(self)
 
     def cmd_pilot(self):
         self.stats["mode"] = "pilot"
         print("PILOT MODE - limited supervised test run.\n")
-        self.cmd_discover()
+        self.cmd_discover(finish=False)
         docs = self._select(limit=self.config.get("pilot_count", 5))
         if not docs:
+            self._say_unread_periods()
+            listing.finish_partial(self)
             print("\nNo documents in scope to pilot. Run --diagnose.")
-            self._stop_if_cut_short()
             return
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
         self._pilot_report(docs)
-        self._stop_if_cut_short()
+        self._say_unread_periods()
+        listing.finish_partial(self)
 
     def _pilot_report(self, docs: List[Document]):
         print("\n" + "=" * 70)
@@ -883,7 +873,6 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             scope = ", ".join(self.config.get("document_types", []))
             print(f"This downloads ALL available Wells Fargo documents ({scope}).")
@@ -891,11 +880,13 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
-        self.cmd_discover()
+        self.stats["mode"] = mode_name
+        self.cmd_discover(finish=False)
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
-        self._stop_if_cut_short()
+        self._say_unread_periods()
+        listing.finish_partial(self)
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
@@ -904,8 +895,8 @@ class App:
         # run that stopped before it had the whole list, it says so and stops
         # as a run that stopped, rather than call the run finished
         # (paperpull_core.listing).
-        docs = [d for d in self._select() if not self._already_done(d)]
-        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))
+        docs, waiting = listing.resume_batch(self)
+        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting)
 
 
     def cmd_rename(self):
@@ -1273,7 +1264,7 @@ def main(argv=None):
             app.cmd_login()
         elif args.discover:
             app.stats["mode"] = "discover"
-            app.cmd_discover(alone=True)
+            app.cmd_discover()
         elif args.pilot:
             app.cmd_pilot()
         elif args.all:

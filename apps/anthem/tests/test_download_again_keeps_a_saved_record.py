@@ -24,7 +24,7 @@ sys.path.insert(0, str(APP))
 
 import storage  # noqa: E402,F401  binds this provider's AppSpec
 import anthem_docs as app_mod  # noqa: E402
-from paperpull_core import saved_copy  # noqa: E402
+from paperpull_core import saved_copy, shared_folder  # noqa: E402
 from paperpull_core.models import State  # noqa: E402
 
 ROW = {"label": "Summary of Benefits and Coverage", "key": "member:900000000000001",
@@ -117,18 +117,18 @@ def test_a_copy_left_where_the_saved_one_was_is_never_vouched_for(build, monkeyp
         app.progress.update(ROW["key"], {"pdf_size": ""})
         app.progress.save()
     Path(before["pdf_path"]).unlink()
-    moving = Path.replace
+    moving = shared_folder._rename_refusing
 
     def refused(self, target):
         if "Manual Review" in str(target):
             raise OSError("another program holds the file open")
         return moving(self, target)
 
-    monkeypatch.setattr(Path, "replace", refused)
+    monkeypatch.setattr(shared_folder, "_rename_refusing", refused)
     after = save(build(redownload=True), FAILING)
     assert Path(after["pdf_path"]).read_bytes() == FAILING, "the attempt left no copy, so this shows nothing"
     assert not after.get("downloaded_ok"), "the record says the attempt's copy is the one saved"
-    monkeypatch.setattr(Path, "replace", moving)
+    monkeypatch.setattr(shared_folder, "_rename_refusing", moving)
     assert a_plain_run_takes_it_again(build)
 
 
@@ -137,3 +137,54 @@ def test_a_first_fetch_put_aside_is_recorded_as_before(build):
     assert after["state"] == State.NEEDS_MANUAL_REVIEW.value
     assert "Manual Review" in after["pdf_path"]
     assert not after.get("downloaded_ok")
+
+
+def test_anthem_refuses_kind_filename_patterns_and_keeps_1095b_names_unchanged(
+    tmp_path, monkeypatch
+):
+    """Anthem files some surfaces by folder name rather than record category,
+    so kind_filename_patterns is refused there, and without it a 1095-B's
+    filename does not change even under a pattern carrying {kind}."""
+    from paperpull_core import naming
+    monkeypatch.setattr("time.sleep", lambda *_a, **_kw: None)
+    monkeypatch.setattr(sys, "argv", ["anthem_docs.py"])
+    base = json.loads((APP / "config.example.json").read_text(encoding="utf-8"))
+    base.update({
+        "owner": "Dana Example",
+        "output_dir": str(tmp_path / "out"),
+        "profile_dir": str(tmp_path / "profile"),
+        "cdp_url": "http://127.0.0.1:9",
+        "delay_min_seconds": 0,
+        "delay_max_seconds": 0,
+        "default_start_date": "",
+    })
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({
+        **base,
+        "kind_filename_patterns": {"Tax Document": "{date:yyyy-mm-dd} Coverage Form"},
+    }), encoding="utf-8")
+    with pytest.raises(SystemExit) as stopped:
+        app_mod.App(app_mod.build_parser().parse_args(["--config", str(cfg)]))
+    assert "kind_filename_patterns" in str(stopped.value)
+    assert naming.kind_filename_patterns() == {}
+
+    # Without kind_filename_patterns, a {kind} pattern must not inject
+    # "Tax Document" into a 1095-B's name.
+    cfg.write_text(json.dumps({
+        **base,
+        "filename_pattern": "{date:yyyy-mm-dd}[ {kind}] {summary}",
+    }), encoding="utf-8")
+    app = app_mod.App(app_mod.build_parser().parse_args(["--config", str(cfg)]))
+    app._on_its_site = lambda: None
+    tax_row = {
+        "label": "1095-B Health Coverage",
+        "key": "member:900000000000099",
+        "doc_id": "900000000000099",
+        "date": "2026-02-15",
+        "folder_attr": "tax_documents",
+    }
+    app._save_collected("member documents", [tax_row], lambda page, row: opening_pdf())
+    app.progress.save()
+    rec = dict(app.progress.get(tax_row["key"]) or {})
+    assert rec["pdf_filename"] == "2026-02-15 1095-B Health Coverage.pdf"
+    assert "category" not in rec

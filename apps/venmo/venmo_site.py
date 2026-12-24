@@ -1367,7 +1367,7 @@ def goto_documents(page) -> bool:
         _guard_profile(page, _where(page))
         return True
     except (SessionExpired, ListStopped) as e:
-        log.info("Statements did not open: %s", e)
+        log.info("Statements did not open: %s", type(e).__name__)
         return False
 
 
@@ -1381,7 +1381,7 @@ def bill_list_opens(page) -> bool:
             _open_month(page, where, months[0])
         return True
     except (SessionExpired, ListStopped) as e:
-        log.info("Statements could not be read: %s", e)
+        log.info("Statements could not be read: %s", type(e).__name__)
         return False
 
 
@@ -1494,7 +1494,7 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
             rows = show_all(page, where, month, heard)
             ready_to_print(page, where, month, heard)
         except ListStopped as stop:
-            log.info("the statement for %s could not be shown: %s", month, stop)
+            log.info("the statement could not be shown: %s", type(stop).__name__)
             if trace is not None:
                 trace.append({"note": "the statement could not be shown", "why": str(stop)[:80]})
             return False

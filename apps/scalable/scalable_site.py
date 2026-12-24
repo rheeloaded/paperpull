@@ -28,7 +28,7 @@ never a value. What it shows, and all this file relies on:
 How this reads it. The person leaves a signed-in tab on the site. A tab
 already on the mailbox is reloaded once, and any other is taken there by
 the address of the site's own mailbox link (mailbox_address), and the
-page's own GetMailbox answer is heard during that load, never asked for. No GraphQL call is ever sent from here, and no mutation. A document is
+page's own GetMailbox answer is heard during that load, never asked for. A document is
 taken only when its own row says read is true. An unread one is counted and
 said as waiting to be opened in Scalable first, and is never fetched, since
 whether fetching its file marks it read is not something the recording can
@@ -41,6 +41,12 @@ from inside the mailbox tab, on that tab's own host only, with no redirect
 followed, and only PDF bytes within the core's size limit are kept. The
 first Pilot proves or refutes it.
 
+Trade confirmations are not in the mailbox. With read_trade_confirmations on,
+and the tab on one portfolio's Transaktionen page, they are read from there
+instead. See the section on the transactions below for what is known of it
+and for the two read-only questions it asks, the only GraphQL calls ever sent
+from here. No mutation ever is.
+
 SAFETY. A broker, with buying and selling, savings plans, deposits and
 withdrawals, a cash account and a paid subscription.
   Strictly READ-ONLY. No function here clicks, types, selects, submits a
@@ -48,7 +54,9 @@ withdrawals, a cash account and a paid subscription.
   in a tab this run opened itself, when no tab of the person's is on
   Scalable Capital's site, loading the mailbox in the person's own
   signed-in tab by the address its own mailbox link gives, on that tab's
-  host, and reloading that tab while it is on the mailbox. A tab on a
+  host, and reloading that tab while it is on the mailbox or, with
+  read_trade_confirmations on, on a portfolio's Transaktionen page, where
+  the pointer is also passed over a few rows and nothing is pressed. A tab on a
   sign-in page or showing a check is never moved. The guard below is what Record marks each control a
   person pressed against. Every host but scalable.capital and its
   subdomains is refused, and a document's file is asked only of the
@@ -56,15 +64,18 @@ withdrawals, a cash account and a paid subscription.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
+import json
 import logging
 import re
 import time
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional
-from urllib.parse import urlsplit, urlunsplit
+from typing import Callable, List, Optional
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
-from paperpull_core import intake
+from paperpull_core import intake, redirects
+from paperpull_core.api_census import path_shape
 from paperpull_core.characters import whole_json
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here.
@@ -107,6 +118,10 @@ HEAR_MS = 30000
 # A mailbox heard longer ago than this is heard again before the next
 # document, since a person may have opened one meanwhile.
 FRESH_SECONDS = 300
+# How long one transaction's document, and one question about one, may
+# take from the asking to the last of its body. This app's own choice.
+FILE_MS = 60000
+ASK_MS = 30000
 
 READ, UNREAD, UNSAID = "read", "unread", "unsaid"
 
@@ -795,12 +810,17 @@ def last_counts() -> dict:
 
 # A document's file asked from inside the mailbox tab, on that tab's own
 # host, https, with the tab's own session and no redirect followed.
-_FILE_JS = r"""async ([path, host]) => {
+_FILE_JS = r"""async ([path, host, ms]) => {
   const t = new URL(path, location.href);
   if (t.protocol !== 'https:' || t.hostname !== host || location.hostname !== host) {
     throw new Error('PaperPull refused an address off the mailbox host');
   }
-  const r = await fetch(t.href, {credentials: 'include', redirect: 'manual', cache: 'no-store'});
+  // With a deadline, the one covers the answer and its whole body.
+  const signal = ms ? AbortSignal.timeout(ms) : null;
+  const late = {status: 0, timeout: true, redirected: false, ct: '', b64: ''};
+  let r, bytes;
+  try { r = await fetch(t.href, {credentials: 'include', redirect: 'manual', cache: 'no-store', signal: signal}); }
+  catch (e) { if (signal && signal.aborted) return late; throw e; }
   if (r.type === 'opaqueredirect' || (r.status >= 300 && r.status < 400)) {
     return {status: r.status, redirected: true, ct: '', b64: ''};
   }
@@ -809,7 +829,7 @@ _FILE_JS = r"""async ([path, host]) => {
     try { if (r.body) await r.body.cancel(); } catch (e) {}
     return {status: r.status, redirected: false, ct: ct, b64: ''};
   }
-  const bytes = await ppRead(r);
+  try { bytes = await ppRead(r); } catch (e) { if (signal && signal.aborted) return late; throw e; }
   let bin = ''; const CH = 0x8000;
   for (let i = 0; i < bytes.length; i += CH) {
     bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
@@ -832,6 +852,8 @@ class Fetched:
         self.data = data
         self.days = list(days)
         self.form = dict(form or {})
+        # The security a transaction's document is about, when it names one.
+        self.isin = ""
 
 
 def file_address(page, path: str) -> str:
@@ -847,15 +869,24 @@ def file_address(page, path: str) -> str:
     return url
 
 
-def _ask_file(page, url: str) -> dict:
+def _ask_file(page, url: str, wait_ms: int = 0, onward: Callable[[], str] = lambda: "") -> dict:
     """One file asked from inside the tab. Raises SessionExpired on a 401, a
-    403 or a redirect, which document_bytes weighs against the mailbox heard
-    again, and intake.TooLarge for a file over the limit."""
-    r = intake.evaluate(page, _FILE_JS, [url, _host(page.url or "")])
+    403 or a redirect, its second argument True for a redirect, which the
+    caller weighs against its list heard again, and intake.TooLarge for a
+    file over the limit. `wait_ms` is its deadline, 0 for none. After a
+    redirect `onward` may give the one address to ask instead, or ""."""
+    r = intake.evaluate(page, _FILE_JS, [url, _host(page.url or ""), wait_ms])
     if not isinstance(r, dict):
         return {"status": 0, "b64": ""}
+    named = onward() if r.get("redirected") else ""
+    if named:
+        return _ask_file(page, named, wait_ms)
     if r.get("redirected") or r.get("status") in (401, 403):
-        raise SessionExpired("Scalable Capital answered %s" % r.get("status"))
+        # What was answered, for a failure file's counts, which a caller that
+        # only weighs the refusal does not look at.
+        _heard["refused_answer"] = r
+        raise SessionExpired("Scalable Capital answered %s" % r.get("status"),
+                             bool(r.get("redirected")))
     return r
 
 
@@ -896,6 +927,11 @@ def document_bytes(page, *, document_id: str, date: str, account: str,
     except Exception as e:
         log.info("a document could not be asked for: %s", type(e).__name__)
         return Fetched(FAILED)
+    return _pdf_of(r, row.get("days") or [row["date"]], row.get("form"))
+
+
+def _pdf_of(r: dict, days, form) -> Fetched:
+    """What _ask_file answered, as the PDF it holds or why there is none."""
     if r.get("status") != 200 or not r.get("b64"):
         return Fetched(FAILED)
     try:
@@ -906,7 +942,7 @@ def document_bytes(page, *, document_id: str, date: str, account: str,
         return Fetched(FAILED)
     if not data.startswith(b"%PDF-"):
         return Fetched(NOT_A_PDF)
-    return Fetched(SAVED, data, days=row.get("days") or [row["date"]], form=row.get("form"))
+    return Fetched(SAVED, data, days=days, form=form)
 
 
 # -- what a document says ----------------------------------------------------------
@@ -953,6 +989,11 @@ def date_forms(iso: str) -> list:
 
 
 SHOWS_ITS_DAY, NOT_ITS_DAY, UNREADABLE = "shows_its_day", "not_its_day", "unreadable"
+# A transaction's document that names another security (names_another_security).
+NOT_ITS_SECURITY = "not_its_security"
+# What only a transaction's document comes to. Its answer was not read, or
+# its day is outside the dates asked for.
+NOT_READ, OUT_OF_DATES = "not_read", "out_of_dates"
 
 # A comma or point between a letter and a digit, as a letter's "München,
 # 15.02.2026" reads when its text comes out of the PDF without the space.
@@ -1013,6 +1054,1071 @@ def day_report(data: bytes, iso: str, form=None) -> dict:
     out["prints_day_before"] = _prints(low, (day - timedelta(days=1)).isoformat())
     out["prints_day_after"] = _prints(low, (day + timedelta(days=1)).isoformat())
     return out
+
+
+# -- the transactions of one portfolio (Transaktionen) ---------------------------
+
+# Trade confirmations are in Scalable's Transaktionen view only, never in the
+# mailbox (#170). This part runs only when read_trade_confirmations is on.
+#
+# What is known, from MelleD's recording of 2026-12-12 and the two questions
+# he copied from the Network tab the same day. Each portfolio has a page of
+# its own, whose path ends in /transactions and whose address carries
+# ?portfolioId=. The page asks one address on its own host, a path ending in
+# api/data, with the same batches as the mailbox's. moreTransactions answers
+# data.account.brokerPortfolio.moreTransactions, a page of at most 50 rows
+# with a total and the next page's cursor, null on the last. Its question
+# carries type, status and searchTerm, the filters, all empty on a list that
+# is not filtered. A row holds its id, its status and lastEventDateTime, and
+# a cash movement is a row like any other, with a document or without one.
+# getTransactionDetails answers one transaction, by the id it is asked with,
+# with documents {id, url, label} and isPending. The page sends it when the
+# pointer passes over a row. 366 rows scrolled by made it send 11, so
+# scrolling alone never shows every transaction's documents.
+#
+# Why this asks, where the mailbox part only listens. A row on the page
+# carries nothing known to say which transaction it is, the page keeps an
+# answer and does not ask twice, and it draws rows as it is scrolled, so
+# passing the pointer over every row could miss one and never know it. The
+# same read-only question asked from inside the page, for one transaction id
+# off the list, is answered for that id or not at all. So the list's first
+# page is heard as the page loads, the rest is asked with the page's own
+# question and the next cursor, and each transaction's documents are asked
+# for by its id. Portland General's, Ziply's and Uber's apps ask the same
+# way. The pointer is passed over a few rows once, pressing nothing, to
+# hear the page's own details question, and that one is asked when it was
+# heard. DETAILS_QUESTION, a shorter one written here, is asked otherwise.
+# Nothing but these two questions can be sent (is_read_question).
+TRANSACTIONS_PATH_RE = re.compile(r"/transactions/?$")
+DATA_PATH_RE = re.compile(r"/(?:api/data|graphql)/?$")
+LIST_OPERATION = "moreTransactions"
+DETAILS_OPERATION = "getTransactionDetails"
+# A details answer gives "./api/download?id=...", as MelleD's read (#170), and
+# the browser's download history showed a file name after it.
+DOWNLOAD_PATH = "/broker/api/download"
+DOWNLOAD_PREFIX = DOWNLOAD_PATH + "/"
+# Which list a document came from, in this install's own records.
+TRADES = "transactions"
+# How long the page may go on loading once its list came, so that a second
+# list question, a filtered one beside the whole one say, is heard too.
+LIST_SETTLE_MS = 1500
+# How long the pointer rests at each place it passes over the rows.
+HOVER_MS = 200
+# The most pages a list may have before the run stops.
+LIST_PAGES_MAX = 1000
+# Transactions not read one after another before the run asks about no more.
+UNREAD_IN_A_ROW = 3
+
+DETAILS_QUESTION = """query getTransactionDetails($personId: ID!, $transactionId: ID!, $portfolioId: ID!) {
+  account(id: $personId) {
+    id
+    brokerPortfolio(id: $portfolioId) {
+      id
+      transactionDetails(id: $transactionId) {
+        id
+        isPending
+        isCancellation
+        lastEventDateTime
+        documents { id url label }
+        security { isin }
+        ... on BrokerSecurityTransaction { securityTransactionHistory: transactionHistory { timestamp } }
+        ... on BrokerCashTransaction { cashTransactionHistory: transactionHistory { timestamp } }
+      }
+    }
+  }
+}"""
+
+# Only the two questions, each a single query under its own name.
+_OPERATIONS_RE = re.compile(r"(?:^|\})\s*(query|mutation|subscription)\b")
+
+
+def _top_fields(text: str) -> set:
+    """The fields a GraphQL text's first selection asks for, without what is
+    inside them, their arguments or the variables."""
+    text = re.sub(r'"(?:[^"\\]|\\.)*"|#[^\n]*', " ", text)
+    depth = inside = 0
+    top = []
+    for c in text:
+        if c in "()":
+            inside += 1 if c == "(" else -1
+        elif inside:
+            continue
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if not depth:
+                break
+        elif depth == 1:
+            top.append(c)
+            continue
+        top.append(" ")
+    return set(re.findall(r"[^\s,]+", "".join(top)))
+
+
+def is_read_question(text, name: str) -> bool:
+    """Whether a GraphQL text is one query under this name, the list's or a
+    transaction's details, holds no mutation or subscription, and asks for
+    nothing beside the account at its top, as both pasted questions do."""
+    if name not in (LIST_OPERATION, DETAILS_OPERATION) or not isinstance(text, str):
+        return False
+    text = text.strip()
+    return (re.match(r"query\s+%s\s*[({]" % name, text) is not None
+            and _OPERATIONS_RE.findall(text) == ["query"]
+            and not re.search(r"\b(?:mutation|subscription)\b", text, re.I)
+            and {"account"} <= _top_fields(text) <= {"account", "__typename"})
+
+
+def portfolio_in(url: str) -> str:
+    """The one portfolioId an address carries, or ""."""
+    try:
+        values = parse_qs(urlsplit(url or "").query).get("portfolioId") or []
+    except ValueError:
+        return ""
+    value = values[0].strip() if len(values) == 1 else ""
+    return value if 0 < len(value) <= 200 else ""
+
+
+def on_transactions(page) -> bool:
+    """Whether the tab is on one portfolio's Transaktionen page, by its
+    address."""
+    try:
+        url = page.url or ""
+        return (is_safe_url(url) and bool(TRANSACTIONS_PATH_RE.search(urlsplit(url).path or ""))
+                and bool(portfolio_in(url)))
+    except Exception:
+        return False
+
+
+def portfolio_label(portfolio_id: str) -> str:
+    """How a portfolio is named in this install's own records and an account
+    folder, by the last four letters or digits of its id."""
+    tail = re.sub(r"[^0-9A-Za-z]", "", portfolio_id or "")[-4:]
+    return "Portfolio %s" % tail if tail else ""
+
+
+def portfolio_ref(portfolio_id: str) -> str:
+    """Which portfolio a document is of, by the whole id, as a hash."""
+    if not portfolio_id:
+        return ""
+    return hashlib.sha256(("portfolio/" + portfolio_id).encode("utf-8")).hexdigest()[:16]
+
+
+def listed_portfolio(page) -> tuple:
+    """The label and the ref of the portfolio the tab shows."""
+    ident = portfolio_in(page.url or "") if on_transactions(page) else ""
+    return portfolio_label(ident), portfolio_ref(ident)
+
+
+class Trades:
+    """What hear_trades took from the page: the list's question, where and
+    with which headers the page asks, and the first page of rows. Kept in
+    memory for one run, and never written down or said."""
+
+    def __init__(self, host, portfolio, url, headers, item, answer):
+        self.host = host
+        self.portfolio = portfolio
+        self.url = url
+        self.headers = headers
+        self.item = item
+        self.person = item["variables"]["personId"]
+        self.first = answer
+
+
+def _tally() -> dict:
+    """The counts of this run's transactions, numbers and yes or no only."""
+    return _heard.setdefault("tally", {})
+
+
+def _count(name: str, by: int = 1) -> None:
+    tally = _tally()
+    tally[name] = tally.get(name, 0) + by
+
+
+def trade_counts() -> dict:
+    """What the transactions read in this run came to, in fixed words, counts
+    and the folders of one address, for the run's output and a failure file. In parts, since a
+    failure file takes twenty names at a level."""
+    tally = _tally()
+    parts = {"list": {}, "details": {}, "files": {}, "answers": {}, "headers": {}}
+    for key in sorted(tally):
+        part, _, name = key.partition(".")
+        if part in parts and name:
+            parts[part][name] = tally[key]
+    return parts
+
+
+def _filters(item: dict) -> dict:
+    """What the list's question asks for besides every transaction, by which
+    of its fields. MelleD's question of an unfiltered list holds type and
+    status, both [], searchTerm "", the page size, the cursor and
+    includeReinvestmentSubtypes true. A field this app does not know that
+    holds nothing filters nothing, and any other may be a date range."""
+    variables = item.get("variables") if isinstance(item.get("variables"), dict) else {}
+    asked = variables.get("input") if isinstance(variables.get("input"), dict) else {}
+    known = {"pageSize", "type", "status", "searchTerm", "cursor", "includeReinvestmentSubtypes"}
+    others = [v for k, v in asked.items() if k not in known]
+    others += [v for k, v in variables.items() if k not in ("personId", "portfolioId", "input")]
+    out = {"type": bool(asked.get("type")), "status": bool(asked.get("status")),
+           "search": bool(asked.get("searchTerm")),
+           "subtypes": asked.get("includeReinvestmentSubtypes", True) is not True,
+           "other": sum(1 for v in others if v not in (None, "", [], {}, False))}
+    return {k: v for k, v in out.items() if v}
+
+
+def _portfolio_answer(item, portfolio: str, person: str, inner: str) -> dict:
+    """What `inner` holds in one answer, bound to the account and the
+    portfolio it was asked for, or ListStopped."""
+    part = "list." if inner == LIST_OPERATION else "details."
+    if not isinstance(item, dict) or item.get("errors"):
+        _count(part + "answered_with_errors")
+        raise ListStopped("the Transaktionen page's question was answered with an error",
+                          "the transactions answered with an error")
+    data = item.get("data")
+    account = data.get("account") if isinstance(data, dict) else None
+    held = account.get("brokerPortfolio") if isinstance(account, dict) else None
+    found = held.get(inner) if isinstance(held, dict) else None
+    if not isinstance(found, dict):
+        _count(part + "unknown_shape")
+        raise ListStopped("an answer of the Transaktionen page was not in the shape this app knows",
+                          "a transactions answer was not in a known shape")
+    if account.get("id") != person or held.get("id") != portfolio:
+        _count(part + "of_another_account" if account.get("id") != person
+               else part + "of_another_portfolio")
+        raise ListStopped("an answer of the Transaktionen page was for another account or portfolio",
+                          "a transactions answer was for another portfolio")
+    return found
+
+
+def read_list_page(item, portfolio: str, person: str) -> dict:
+    """One page of the list, {rows, total, cursor, bad}. A row is {id, date,
+    stamp, print}, its print a hash of what a change of it would change. A
+    row with no id or no day this app reads is counted in `bad` and is never
+    asked about. ListStopped for an answer that is no page of the list."""
+    more = _portfolio_answer(item, portfolio, person, LIST_OPERATION)
+    total, listed, cursor = more.get("total"), more.get("transactions"), more.get("cursor")
+    if (isinstance(total, bool) or not isinstance(total, int) or not isinstance(listed, list)
+            or "cursor" not in more or not (cursor is None or isinstance(cursor, str))):
+        raise ListStopped("a page of transactions held no list, no total or no cursor",
+                          "a page of transactions was not in a known shape")
+    rows, bad = [], 0
+    for t in listed:
+        ident = t.get("id") if isinstance(t, dict) else None
+        day = parse_date(t.get("lastEventDateTime")) if isinstance(t, dict) else ""
+        if not isinstance(ident, str) or not ident.strip() or not day:
+            bad += 1
+            stamp = t.get("lastEventDateTime") if isinstance(t, dict) else None
+            _count("list.without_date" if not stamp else "list.date_is_a_number"
+                   if isinstance(stamp, int) or str(stamp).isdigit()
+                   else "list.date_unknown_form" if not day else "list.without_id")
+            continue
+        marks = json.dumps([t.get("status"), t.get("lastEventDateTime"), t.get("isCancellation")],
+                           default=str)
+        rows.append({"id": ident, "date": day, "stamp": t["lastEventDateTime"],
+                     "print": hashlib.sha256(marks.encode("utf-8", "replace")).hexdigest()[:16]})
+    return {"rows": rows, "total": total, "cursor": cursor or None, "bad": bad}
+
+
+# The only request headers taken from the page's own question, each with the
+# word a failure file has for it. The values live in memory for the run, go
+# to the tab's own host alone, and are never written down or logged.
+_CARRIED_HEADERS = {"authorization": "authorization", "content-type": "content_type",
+                    "accept": "accept", "apollographql-client-name": "client_name",
+                    "apollographql-client-version": "client_version"}
+# What the browser itself adds, so that only the page's own are counted.
+_BROWSERS_OWN = ("cookie", "host", "content-length", "connection", "accept-encoding",
+                 "accept-language", "user-agent", "referer", "origin", "pragma",
+                 "cache-control", "priority", "dnt")
+
+
+def _carried(headers: dict) -> dict:
+    """The named headers of the page's own question, the only ones a question
+    of ours takes from it. Playwright leaves cookies out of these."""
+    return {k.lower(): v for k, v in (headers or {}).items()
+            if k.lower() in _CARRIED_HEADERS and v}
+
+
+def _tally_headers(headers: dict) -> None:
+    """Which of the named headers the page sent, as yes or no, and how many
+    others of its own, which are left out, so a refused question can be
+    understood from the failure file."""
+    names = {k.lower() for k in headers or {}}
+    for name, word in _CARRIED_HEADERS.items():
+        _tally()["headers." + word] = name in names
+    _tally()["headers.others"] = sum(
+        1 for n in names if n not in _CARRIED_HEADERS and n not in _BROWSERS_OWN
+        and not n.startswith((":", "sec-")))
+
+
+def _sent_items(request) -> list:
+    sent = whole_json(request.post_data_json)
+    return sent if isinstance(sent, list) else [sent]
+
+
+class _Guard:
+    """Every redirect of a page the tab loads, looked at before it is
+    followed. A route sees only the first address of a chain, so this pauses
+    the answer itself, in the browser. A redirect of the tab's own page that
+    leads to a sign-in page or off the tab's host is failed, never followed."""
+
+    def __init__(self, page, host: str):
+        self.page, self.host = page, host
+        self.sign_in = self.elsewhere = False
+        self.session = None
+        self.waiting = False
+
+    def _loading(self, request):
+        """Note a load of the tab's own page that has no answer yet."""
+        try:
+            if request.is_navigation_request() and request.frame == self.page.main_frame:
+                self.waiting = True
+        except Exception:
+            self.waiting = True
+
+    def _loaded(self, response):
+        try:
+            request = response.request
+            if (request.is_navigation_request() and request.frame == self.page.main_frame
+                    and not 300 <= response.status < 400):
+                self.waiting = False
+        except Exception:
+            pass
+
+    def __enter__(self):
+        try:
+            self.page.on("request", self._loading)
+            self.page.on("response", self._loaded)
+            self.session = self.page.context.new_cdp_session(self.page)
+            self.frame = self.session.send("Page.getFrameTree")["frameTree"]["frame"]["id"]
+            self.session.on("Fetch.requestPaused", self._paused)
+            self.session.send("Fetch.enable", {"patterns": [
+                {"urlPattern": "*", "resourceType": "Document", "requestStage": "Response"}]})
+        except Exception as e:
+            log.info("the tab could not be guarded: %s", type(e).__name__)
+            self.__exit__()
+            raise ListStopped("the tab's redirects could not be watched",
+                              "the redirects of the tab could not be checked") from None
+        return self
+
+    def _allowed(self, event: dict) -> bool:
+        status = event.get("responseStatusCode")
+        if event.get("frameId") != self.frame or not (
+                isinstance(status, int) and 300 <= status < 400):
+            return True
+        onward = redirects.leads_to((event.get("request") or {}).get("url") or "",
+                                    event.get("responseHeaders"))
+        if any(m in onward.lower() for m in LOGIN_URL_MARKERS):
+            self.sign_in = True
+            return False
+        if not onward or not is_safe_url(onward) or _host(onward) != self.host:
+            self.elsewhere = True
+            return False
+        return True
+
+    def _paused(self, event):
+        try:
+            allowed = self._allowed(event or {})
+        except Exception:
+            self.elsewhere, allowed = True, False
+        ident = (event or {}).get("requestId")
+        try:
+            if allowed:
+                self.session.send("Fetch.continueRequest", {"requestId": ident})
+            else:
+                self.session.send("Fetch.failRequest", {"requestId": ident,
+                                                        "errorReason": "BlockedByClient"})
+        except Exception as e:
+            log.info("a page load could not be answered: %s", type(e).__name__)
+
+    def __exit__(self, *_exc):
+        closes = [lambda: self.page.remove_listener("request", self._loading),
+                  lambda: self.page.remove_listener("response", self._loaded)]
+        if self.session is not None:
+            closes += [lambda: self.session.send("Fetch.disable"), self.session.detach]
+            if self.waiting:
+                # A load still unanswered is ended while it is held, so a late
+                # redirect is never followed once the guard is gone.
+                closes.insert(0, lambda: self.session.send("Page.stopLoading"))
+        for close in closes:
+            try:
+                close()
+            except Exception:
+                pass
+
+
+def _watch(page) -> None:
+    """Note, for the rest of the run, any 429 the tab's own host answers,
+    to a question of ours or of the page's own."""
+    if _heard.get("watched") is page:
+        return
+    host = _host(page.url or "")
+
+    def on_response(r):
+        if r.status == 429 and _host(r.url or "") == host:
+            _heard["slow_down"] = True
+
+    page.on("response", on_response)
+    _heard["watched"] = page
+
+
+def _stop_if_slowed(part: str) -> None:
+    if _heard.get("slow_down"):
+        _count(part + "too_many_requests")
+        raise TooMany(TOO_MANY, "the site answered too many requests")
+
+
+def hear_trades(page, wait_ms: Optional[int] = None) -> Trades:
+    """Reload the person's Transaktionen tab and hear its own list question
+    and the first page of its answer. Nothing is pressed, and the tab is
+    never taken to another page. Raises NotThere, SessionExpired or
+    ListStopped, the last for a list the page filters too."""
+    wait_ms = HEAR_MS if wait_ms is None else wait_ms
+    if looks_signed_out(page):
+        raise SessionExpired("the tab shows a sign-in page")
+    if not on_transactions(page):
+        raise NotThere("the tab is not on a portfolio's Transaktionen page")
+    host, portfolio = _host(page.url), portfolio_in(page.url)
+    _watch(page)
+    lists, got = [], {}
+
+    def on_response(r):
+        try:
+            req = r.request
+            if (req.method != "POST" or not is_safe_url(r.url or "") or _host(r.url) != host
+                    or not DATA_PATH_RE.search(urlsplit(r.url).path or "")):
+                return
+            items = _sent_items(req)
+        except Exception:
+            return
+        for i, item in enumerate(items):
+            if not isinstance(item, dict) or not isinstance(item.get("variables"), dict):
+                continue
+            variables = item["variables"]
+            name = item.get("operationName")
+            if variables.get("portfolioId") != portfolio:
+                continue
+            if (name == DETAILS_OPERATION and r.status == 200
+                    and is_read_question(item.get("query"), name)):
+                _heard["details_question"] = item["query"]
+            if name != LIST_OPERATION:
+                continue
+            asked = variables.get("input")
+            if not isinstance(asked, dict) or asked.get("cursor"):
+                # A later page of the list, which this app asks for itself.
+                _count("list.later_pages_heard")
+                continue
+            if r.status in (401, 403):
+                got["refused"] = True
+                return
+            if r.status != 200:
+                # No answer, so never taken for a list that still reads.
+                got["unread"] = True
+                _tally()["list.last_status"] = r.status
+                return
+            try:
+                body = whole_json(intake.json_of(r))
+                answers = body if isinstance(body, list) else [body]
+                if len(answers) != len(items):
+                    raise ValueError("batch")
+                lists.append((item, answers[i], r.url, _carried(req.headers)))
+                _tally_headers(req.headers)
+            except Exception:
+                got["unread"] = True
+
+    page.on("response", on_response)
+    try:
+        with _Guard(page, host) as guard:
+            try:
+                page.reload(wait_until="domcontentloaded", timeout=wait_ms)
+            except Exception as e:
+                log.info("the transactions did not load: %s", type(e).__name__)
+            waited = 0
+            while waited < wait_ms and not lists and not (
+                    got or _heard.get("slow_down") or guard.sign_in or guard.elsewhere or looks_signed_out(page)):
+                page.wait_for_timeout(250)
+                waited += 250
+            if lists:
+                page.wait_for_timeout(LIST_SETTLE_MS)
+                if not (_heard.get("details_question") or _heard.get("slow_down")):
+                    _pass_over_rows(page)
+        signed_out = guard.sign_in or got.get("refused")
+    finally:
+        try:
+            page.remove_listener("response", on_response)
+        except Exception:
+            pass
+    _stop_if_slowed("list.")
+    if guard.elsewhere:
+        raise ListStopped("the Transaktionen page was sent on to another address, which was not followed",
+                          "the transactions page was redirected to another address")
+    if signed_out or looks_signed_out(page):
+        raise SessionExpired("the Transaktionen page answered with a refusal")
+    if not on_transactions(page) or portfolio_in(page.url) != portfolio:
+        raise NotThere("the tab left the portfolio's Transaktionen page")
+    if not lists:
+        if got.get("unread"):
+            raise ListStopped("the list of transactions could not be read",
+                              "the list of transactions could not be read")
+        raise ListStopped("the page did not ask for its list of transactions within %d seconds"
+                          % (wait_ms // 1000), "the page did not ask for its transactions")
+    whole = [x for x in lists if not _filters(x[0])]
+    if not whole:
+        for field, value in _filters(lists[0][0]).items():
+            _tally()["list.filter_" + field] = value
+        raise ListStopped("the page asked for a filtered list. Clear every filter and the search "
+                          "on it, then run this again", "the list of transactions is filtered")
+    item, answer, url, headers = max(whole, key=lambda x: _page_size(x[0]))
+    if (not is_read_question(item.get("query"), LIST_OPERATION)
+            or not isinstance(item["variables"].get("personId"), str)
+            or not item["variables"]["personId"]):
+        raise ListStopped("the page's own list question was not one this app knows",
+                          "the list question was not in a known shape")
+    trades = Trades(host, portfolio, url, headers, item, answer)
+    _tally()["details.question_from_page"] = bool(_heard.get("details_question"))
+    _heard["trades"] = trades
+    return trades
+
+
+def _page_size(item: dict) -> int:
+    size = item["variables"]["input"].get("pageSize")
+    return size if isinstance(size, int) and not isinstance(size, bool) else 0
+
+
+def _pass_over_rows(page) -> None:
+    """Move the pointer down the middle of the page, pressing nothing, until
+    the page has asked for a transaction's details of its own or the foot of
+    the window is reached. Finding none is no failure."""
+    try:
+        wide, high = page.evaluate("() => [window.innerWidth, window.innerHeight]")
+        for tenths in range(3, 10):
+            page.mouse.move(wide / 2, high * tenths / 10)
+            page.wait_for_timeout(HOVER_MS)
+            if _heard.get("details_question") or _heard.get("slow_down"):
+                return
+    except Exception as e:
+        log.info("the pointer could not be moved: %s", type(e).__name__)
+
+
+# One of the two questions, asked from inside the tab at the address the page
+# asks its own, on the tab's own host, with no redirect followed.
+_ASK_JS = r"""async ([url, host, headers, body, ms]) => {
+  const t = new URL(url);
+  if (t.protocol !== 'https:' || t.hostname !== host || location.hostname !== host) {
+    throw new Error('PaperPull refused an address off the page host');
+  }
+  // The one deadline covers the answer and its whole body.
+  const signal = AbortSignal.timeout(ms);
+  let r;
+  try {
+    r = await fetch(t.href, {method: 'POST', credentials: 'include', redirect: 'manual', signal: signal,
+      headers: Object.assign({'content-type': 'application/json'}, headers), body: JSON.stringify(body)});
+  } catch (e) { if (signal.aborted) return {status: 0, timeout: true}; throw e; }
+  if (r.type === 'opaqueredirect' || r.redirected) return {status: 0, redirected: true};
+  let data = null;
+  if (r.status === 200) {
+    try { data = await ppJson(r); } catch (e) {
+      if (signal.aborted) return {status: 0, timeout: true};
+      if (ppRefused(e)) throw e;
+    }
+  }
+  return {status: r.status, redirected: false, data: data};
+}"""
+
+
+def _here(page, portfolio: str) -> None:
+    """NotThere or SessionExpired unless the tab still shows the portfolio."""
+    if looks_signed_out(page):
+        raise SessionExpired("the tab shows a sign-in page")
+    if not on_transactions(page) or portfolio_in(page.url) != portfolio:
+        raise NotThere("the tab left the portfolio's Transaktionen page")
+
+
+def _ask(page, trades: Trades, name: str, query: str, variables: dict):
+    """One question's answer item. Raises SessionExpired on a 401, a 403 or a
+    redirect, which the caller weighs against the list heard again, and
+    ListStopped for anything else that is no answer."""
+    _here(page, trades.portfolio)
+    if not is_read_question(query, name):
+        raise ListStopped("a question that is not a known read was not sent",
+                          "a question that is not a known read was not sent")
+    part = "list." if name == LIST_OPERATION else "details."
+    _stop_if_slowed(part)
+    body = [{"operationName": name, "variables": variables, "query": query}]
+    try:
+        r = intake.evaluate(page, _ASK_JS, [trades.url, trades.host, trades.headers, body, ASK_MS])
+    except Exception as e:
+        _here(page, trades.portfolio)
+        _count(part + "no_answer")
+        raise ListStopped("a question about the transactions got no answer (%s)" % type(e).__name__,
+                          "a question about the transactions got no answer") from None
+    r = r if isinstance(r, dict) else {}
+    status = r.get("status")
+    if r.get("timeout"):
+        _count(part + "timeout")
+        raise ListStopped("a question about the transactions got no answer in time",
+                          "a question about the transactions got no answer in time")
+    if r.get("redirected") or status in (401, 403):
+        _count(part + ("redirected" if r.get("redirected") else "refused"))
+        raise SessionExpired("Scalable Capital answered %s" % status)
+    if status == 429:
+        _heard["slow_down"] = True
+        _stop_if_slowed(part)
+    if status != 200:
+        _count(part + "other_status")
+        _tally()[part + "last_status"] = status if isinstance(status, int) else 0
+        raise ListStopped("a question about the transactions was answered with status %s" % status,
+                          "a question about the transactions was answered with another status")
+    data = r.get("data")
+    if not isinstance(data, list) or len(data) != 1:
+        _count(part + "unknown_shape")
+        raise ListStopped("a question about the transactions was answered in a shape this app does "
+                          "not know", "a transactions answer was not in a known shape")
+    return data[0]
+
+
+TOO_MANY = "Scalable Capital asked for fewer requests"
+
+
+class TooMany(ListStopped):
+    """The site answered a question with 429. The run stops at the first."""
+
+
+class FilesTooMany(RuntimeError):
+    """The site answered a document's file with 429. The run stops at the
+    first, and the list it read stays read."""
+
+    reason = "the site answered too many requests"
+
+
+class NotHeardAgain(ListStopped):
+    """The list, heard again after a refusal, was not read. It says nothing
+    of the one transaction or document that was refused, and every later one
+    would meet the same, so the run stops."""
+
+
+def _hear_again(page) -> list:
+    """The first page of the list, heard again after a refusal, as rows that
+    were really read from an answer of the known shape. That alone shows the
+    session still holds. Not asked for once a request to slow down was heard."""
+    _stop_if_slowed("list.")
+    try:
+        trades = hear_trades(page)
+        return read_list_page(trades.first, trades.portfolio, trades.person)["rows"]
+    except TooMany:
+        raise
+    except ListStopped as e:
+        raise NotHeardAgain(str(e), e.reason) from None
+
+
+def _ask_weighed(page, name: str, query: str, variables: dict):
+    """_ask, and after a refusal once more with the page's list heard again,
+    since a long run can outlive what the page signed its questions with. A
+    session that has ended is refused the list too and stops the run."""
+    from paperpull_core import refused
+    trades = _heard.get("trades") or hear_trades(page)
+    try:
+        return _ask(page, trades, name, query, variables)
+    except SessionExpired:
+        _here(page, trades.portfolio)
+        refused.list_again(lambda: _hear_again(page), SessionExpired, NotHeardAgain,
+                           stops=(NotThere, TooMany))
+    try:
+        return _ask(page, _heard["trades"], name, query, variables)
+    except SessionExpired:
+        _here(page, trades.portfolio)
+        raise ListStopped("a question about the transactions was refused while the list still reads",
+                          "a question about the transactions was refused") from None
+
+
+def list_trades(page, pause: Callable[[], None] = lambda: None) -> tuple:
+    """Every row of the portfolio's list, newest first, and whether the list
+    is whole. The first page is heard as the tab reloads (hear_trades) and
+    each later one is asked with the page's own question, only its cursor
+    changed, `pause` called before each. Whole means it ended with no cursor,
+    every row was read and the totals agree. MelleD's list gives the number of
+    rows on each page as its total and not that of the whole list (#170), so
+    either meaning is taken, as long as every page keeps to it. A row listed
+    twice may have pushed another off its page, so it leaves the list not
+    whole whatever the totals say. Raises
+    NotThere, SessionExpired or ListStopped."""
+    trades = hear_trades(page)
+    person, portfolio = trades.person, trades.portfolio
+    one = read_list_page(trades.first, portfolio, person)
+    total, rows, seen, cursors = one["total"], [], {}, set()
+    bad = twice = again = 0
+    pages, moved, by_page = 0, False, True
+    while True:
+        pages += 1
+        bad += one["bad"]
+        by_page = by_page and one["total"] == len(one["rows"]) + one["bad"]
+        moved = moved or one["total"] != total
+        fresh = 0
+        for r in one["rows"]:
+            if r["id"] not in seen:
+                seen[r["id"]] = r
+                rows.append(r)
+                fresh += 1
+            else:
+                again += 1
+                twice += seen[r["id"]]["date"] != r["date"]
+        cursor = one["cursor"]
+        if cursor is None:
+            break
+        if cursor in cursors or not (fresh or one["bad"]) or pages >= LIST_PAGES_MAX:
+            _tally().update({"list.pages": pages, "list.rows": len(rows)})
+            raise ListStopped("the list of transactions went round instead of ending",
+                              "the list of transactions did not end")
+        cursors.add(cursor)
+        pause()
+        variables = copy.deepcopy(trades.item["variables"])
+        variables["input"]["cursor"] = cursor
+        one = read_list_page(_ask_weighed(page, LIST_OPERATION, trades.item["query"], variables),
+                             portfolio, person)
+    if bad and not rows:
+        raise ListStopped("no transaction on the list had an id and a date this app reads",
+                          "no transaction had a date this app reads")
+    whole = not bad and not again and (by_page or (not moved and len(rows) == total))
+    _tally().update({"list.pages": pages, "list.rows": len(rows), "list.total": total,
+                     "list.without_id_or_date": bad, "list.listed_twice": twice, "list.listed_again": again,
+                     "list.total_changed": moved, "list.total_is_of_each_page": by_page,
+                     "list.whole": whole})
+    rows.sort(key=lambda r: r["date"], reverse=True)
+    return rows, whole
+
+
+def trades_look(page) -> dict:
+    """What Diagnose says of a Transaktionen page, its first page heard as a
+    run hears it, in counts. Nothing is asked."""
+    trades = hear_trades(page)
+    one = read_list_page(trades.first, trades.portfolio, trades.person)
+    _tally().update({"list.rows": len(one["rows"]), "list.total": one["total"],
+                     "list.without_id_or_date": one["bad"], "list.has_next": bool(one["cursor"])})
+    return trade_counts()
+
+
+def _document_url(url: str, tab_url: str) -> str:
+    """A document's address against the tab's. The tab's path may end in a
+    slash (TRANSACTIONS_PATH_RE) that a relative address does not count, so
+    one that leads nowhere known with it is read without it."""
+    full = _join(tab_url or "", url.strip())
+    try:
+        at = urlsplit(tab_url or "")
+        if at.path.endswith("/") and not urlsplit(full).path.startswith(DOWNLOAD_PATH):
+            return _join(urlunsplit((at.scheme, at.netloc, at.path.rstrip("/"), "", "")), url.strip())
+    except ValueError:
+        return ""
+    return full
+
+
+def download_path(url, tab_url: str) -> tuple:
+    """A document's address as (path and query on the tab's own host, ""),
+    or ("", why not) in a word of ours. Only https, the tab's own host and
+    /broker/api/download with an id, or a path under it."""
+    if not isinstance(url, str) or not url.strip():
+        return "", "missing"
+    full = _document_url(url, tab_url)
+    try:
+        parts = urlsplit(full)
+    except ValueError:
+        return "", "unknown"
+    if not full or not is_safe_url(full) or _host(full) != _host(tab_url or ""):
+        return "", "other_host"
+    path = parts.path or ""
+    if path == DOWNLOAD_PATH:
+        # With no file name, the id is all that says which document.
+        return (path + "?" + parts.query, "") if parse_qs(parts.query).get("id") else ("", "without_id")
+    if (not path.startswith(DOWNLOAD_PREFIX) or len(path) <= len(DOWNLOAD_PREFIX)
+            or re.search(r"(?:^|/)\.{1,2}(?:/|$)|\\|%2e|%2f|%5c|%00", path, re.I)):
+        return "", "other_path"
+    return path + ("?" + parts.query if parts.query else ""), ""
+
+
+def _folders_of(url: str) -> list:
+    """An address's path part by part, the one thing a repair needs. A part
+    on the core's word list as itself, and "other" for any that is not."""
+    parts = [p for p in urlsplit(url).path.split("/") if p]
+    shapes = [p for p in path_shape(url).split("/") if p]
+    return [s if s == p and s.isalpha() and s.islower() else "other"
+            for s, p in zip(shapes, parts)]
+
+
+def read_details(item, ident: str, portfolio: str, person: str, tab_url: str) -> dict:
+    """One transaction's answer, bound to the id it was asked with, or
+    ListStopped. {pending, documents, date, days, isin, whole}. `days` holds every
+    day its history and its last event say, which its PDF may print, and
+    `whole` is False when a document had no id, no address or one that is
+    not on the site's own download path, each left out and counted."""
+    found = _portfolio_answer(item, portfolio, person, "transactionDetails")
+    if found.get("id") != ident:
+        _count("details.of_another_transaction")
+        raise ListStopped("an answer was for another transaction than the one asked about",
+                          "a details answer was for another transaction")
+    listed, pending = found.get("documents"), found.get("isPending")
+    if not isinstance(listed, list) or not isinstance(pending, bool):
+        _count("details.without_document_list" if not isinstance(listed, list)
+               else "details.pending_not_said")
+        raise ListStopped("a transaction's answer did not say its documents or whether it is pending",
+                          "a details answer was not in a known shape")
+    documents, whole = [], True
+    for d in listed:
+        doc_id = d.get("id") if isinstance(d, dict) else None
+        if (not isinstance(doc_id, str) or not doc_id.strip()
+                or doc_id in [x["id"] for x in documents]):
+            whole = False
+            _count("details.documents_without_id")
+            continue
+        path, why = download_path(d.get("url"), tab_url)
+        if why:
+            whole = False
+            _count("details.address_" + why)
+            if why == "other_path":
+                _tally().setdefault("details.address_path",
+                                    _folders_of(_document_url(d["url"], tab_url)))
+            continue
+        label = d.get("label")
+        documents.append({"id": doc_id, "path": path,
+                          "label": label if isinstance(label, str) else ""})
+    days = row_days(found.get("lastEventDateTime"))
+    for key, value in found.items():
+        if key.lower().endswith("transactionhistory") and isinstance(value, list):
+            for step in value[:50]:
+                days += row_days(step.get("timestamp")) if isinstance(step, dict) else []
+    security = found.get("security")
+    isin = security.get("isin") if isinstance(security, dict) else ""
+    return {"pending": pending, "documents": documents, "whole": whole,
+            "cancelled": found.get("isCancellation") is True,
+            "date": parse_date(found.get("lastEventDateTime")),
+            "days": list(dict.fromkeys(days)), "isin": isin if isinstance(isin, str) else ""}
+
+
+def trade_details(page, ident: str) -> Optional[dict]:
+    """One transaction's documents, asked for by its id, or None when its
+    answer could not be read, which is counted and leaves the list not
+    whole. Raises NotThere or SessionExpired, and ListStopped when
+    UNREAD_IN_A_ROW in a row could not be read, when the site answers 429
+    (TooMany) and when the list heard again was not read (NotHeardAgain)."""
+    trades = _heard.get("trades") or hear_trades(page)
+    variables = {"personId": trades.person, "transactionId": ident, "portfolioId": trades.portfolio}
+    _count("details.asked")
+    try:
+        item = _ask_weighed(page, DETAILS_OPERATION,
+                            _heard.get("details_question") or DETAILS_QUESTION, variables)
+        found = read_details(item, ident, trades.portfolio, trades.person, page.url or "")
+    except (TooMany, NotHeardAgain):
+        raise
+    except ListStopped:
+        _count("details.unread")
+        _heard["unread_in_a_row"] = _heard.get("unread_in_a_row", 0) + 1
+        if _heard["unread_in_a_row"] >= UNREAD_IN_A_ROW:
+            _heard["unread_in_a_row"] = 0
+            raise
+        log.info("a transaction was not read")
+        return None
+    _heard["unread_in_a_row"] = 0
+    _count("details.read")
+    _count("details.pending", int(found["pending"]))
+    _count("details.cancelled", int(found["cancelled"]))
+    _count("details.documents", len(found["documents"]))
+    _count("details.without_documents", int(not found["documents"]))
+    _heard.setdefault("details", {})[ident] = found
+    return found
+
+
+def trade_document_bytes(page, *, transaction_id: str, document_id: str, account_ref: str,
+                         wanted: Callable[[dict], bool] = lambda found: True) -> Fetched:
+    """One transaction's document, at the address this run's own answer for
+    that transaction gives it, never one an earlier run kept. `wanted` is
+    asked with what that answer holds (read_details), before the file is. A
+    redirect is followed once, and only to an address download_path takes with
+    the same id, as the one with the file's name in it may be. Raises
+    NotThere, SessionExpired or ListStopped. A file refused with a 401, a 403
+    or any other redirect has the page's list heard again (paperpull_core.refused),
+    and a list that still reads leaves the refusal this document's own. A 429
+    is FilesTooMany, which stops the run as a question's does."""
+    from paperpull_core import refused
+    if looks_signed_out(page):
+        raise SessionExpired("the tab shows a sign-in page")
+    if not on_transactions(page):
+        raise NotThere("the tab is not on a portfolio's Transaktionen page")
+    if portfolio_ref(portfolio_in(page.url)) != account_ref:
+        return Fetched(OTHER_ACCOUNT)
+    found = (_heard.get("details") or {}).get(transaction_id) or trade_details(page, transaction_id)
+    if found is None:
+        _count("files.not_read")
+        return Fetched(NOT_READ)
+    if not wanted(found):
+        return Fetched(OUT_OF_DATES)
+    document = next((d for d in found["documents"] if d["id"] == document_id), None)
+    if document is None and not found["whole"]:
+        # A document the answer names was left out of it, for its address or
+        # for its id, so this one is not known to be gone.
+        _count("files.not_read")
+        return Fetched(NOT_READ)
+    if document is None or found["pending"]:
+        _count("files.no_longer_listed")
+        return Fetched(GONE)
+    url = file_address(page, document["path"])
+    if not url:
+        return Fetched(OFF_HOST)
+    if _heard.get("slow_down"):
+        _count("files.too_many_requests")
+        raise FilesTooMany(TOO_MANY)
+    _count("files.asked")
+    sent_on, named, asked = [], [], [url]
+    seen = {}       # what the tab saw of the file's own response, for the counts only
+
+    def onward():
+        """The address to ask after a redirect, when it is the same
+        document's and nothing has asked the run to slow down."""
+        if not named or _heard.get("slow_down"):
+            return ""
+        _count("files.sent_on_to_a_file")
+        asked.append(named[0])
+        sent_on.clear()
+        return named[0]
+
+    def on_response(r):
+        """Where a redirect points, as one word, and its address when it is
+        this document's under the download path too."""
+        try:
+            if r.url == asked[-1] and isinstance(r.status, int):
+                seen["status"] = r.status
+                seen["ct"] = (r.headers or {}).get("content-type", "")
+            if 300 <= r.status < 400 and r.url == asked[-1]:
+                onward = redirects.leads_to(r.url, r.headers)
+                ids = [parse_qs(urlsplit(u).query, keep_blank_values=True).get("id") for u in (url, onward)]
+                if (not named and onward != url and ids[0] == ids[1] and len(ids[0] or ()) == 1
+                        and download_path(onward, page.url or "")[0]):
+                    named.append(onward)
+                sent_on.append("sign_in" if any(m in onward.lower() for m in LOGIN_URL_MARKERS)
+                               else "other_host" if not is_safe_url(onward)
+                               else "same_host" if _host(onward) == _host(url) else "provider_host")
+        except Exception:
+            sent_on.append("unknown")
+
+    page.on("response", on_response)
+    try:
+        r = _ask_file(page, url, FILE_MS, onward)
+    except intake.TooLarge:
+        return Fetched(TOO_LARGE)
+    except SessionExpired as e:
+        if e.args[1:] == (True,):
+            _count("files.redirected_to_" + (sent_on[0] if sent_on else "unknown"))
+        else:
+            _count("files.refused")
+        _count_answer(_as_seen(_heard.pop("refused_answer", None), seen))
+        refused.list_again(lambda: _hear_again(page), SessionExpired, NotHeardAgain,
+                           stops=(NotThere, TooMany))
+        log.info("a document was refused while the transactions still read")
+        return Fetched(REFUSED)
+    except Exception as e:
+        log.info("a document could not be asked for: %s", type(e).__name__)
+        _count("files.failed")
+        _count("answers.error_" + _error_word(e))
+        return Fetched(FAILED)
+    finally:
+        try:
+            page.remove_listener("response", on_response)
+        except Exception:
+            pass
+    if r.get("status") == 429:
+        _count("files.too_many_requests")
+        _count_answer(_as_seen(r, seen))
+        raise FilesTooMany(TOO_MANY)
+    if r.get("timeout"):
+        _count("files.timeout")
+    got = _pdf_of(r, found["days"], None)
+    _count("files." + ("pdf" if got.outcome == SAVED else got.outcome))
+    if got.outcome in (FAILED, NOT_A_PDF):
+        _count_answer(_as_seen(r, seen))
+    got.isin = found["isin"]
+    return got
+
+
+def _as_seen(answer, seen: dict):
+    """An answer as the page's own request gave it, with the status and the
+    content type the tab's listener saw for the file's response where the
+    request gave none, as for a redirect it was told not to follow and for a
+    body that never ended. Only their counted words are ever kept."""
+    if not isinstance(answer, dict) or not seen:
+        return answer
+    out = dict(answer)
+    if not out.get("status"):
+        out["status"] = seen.get("status", 0)
+    if not out.get("ct"):
+        out["ct"] = seen.get("ct", "")
+    return out
+
+
+def _error_word(e: BaseException) -> str:
+    """What kind of error stopped a file's question, as one of this file's
+    words and never its class name or its message."""
+    names = {c.__name__ for c in type(e).__mro__}
+    return ("timeout" if "TimeoutError" in names
+            else "closed" if any("Closed" in n for n in names)
+            else "network" if "OSError" in names
+            else "value" if names & {"ValueError", "TypeError", "KeyError"}
+            else "other")
+
+
+def _type_word(content_type) -> str:
+    """A content type as one known word, never the header's own text."""
+    t = str(content_type or "").split(";")[0].strip().lower()
+    return ("none" if not t else "pdf" if t == "application/pdf"
+            else "json" if t == "application/json" or t.endswith("+json")
+            else "html" if t in ("text/html", "application/xhtml+xml")
+            else "other")
+
+
+def _count_answer(r) -> None:
+    """What a file's answer that gave no PDF looked like, as counts of fixed
+    words: its status as a number, its content type as a known word, and
+    whether its body was empty or could not be decoded. Never an address,
+    an id, a header's value or any text of the body. They are counted apart
+    from the files' own, since a failure file takes twenty names at a level."""
+    if not isinstance(r, dict):
+        return
+    status = r.get("status")
+    # A number is a value here, since a failure file's names lose their digits.
+    _tally()["answers.last_status"] = (
+        status if isinstance(status, int) and not isinstance(status, bool) and 0 <= status <= 599
+        else 0)
+    _count("answers.type_" + _type_word(r.get("ct")))
+    b64 = r.get("b64")
+    if status == 200 and not r.get("timeout"):
+        if not b64:
+            _count("answers.body_empty")
+        elif not isinstance(b64, str) or not _decodes(b64):
+            _count("answers.body_invalid")
+
+
+def _decodes(b64: str) -> bool:
+    try:
+        intake.decode(b64, validate=True)
+    except intake.TooLarge:
+        return True
+    except ValueError:
+        return False
+    return True
+
+
+_ISIN_RE = re.compile(r"\b[A-Z]{2}[A-Z0-9]{9}[0-9]\b")
+
+
+def _is_isin(text: str) -> bool:
+    """Whether twelve characters are an ISIN by their own check digit."""
+    digits = "".join(str(int(c, 36)) for c in text)
+    odd = digits[-1::-2]
+    even = digits[-2::-2]
+    return (sum(map(int, odd)) + sum(sum(divmod(2 * int(c), 10)) for c in even)) % 10 == 0
+
+
+def names_another_security(data: bytes, isin: str) -> bool:
+    """Whether a PDF prints an ISIN and never the transaction's own. A PDF
+    that prints none, as a cash movement's does, says nothing either way."""
+    text = (_text_of(data) or "").upper()
+    printed = {m for m in _ISIN_RE.findall(text) if _is_isin(m)}
+    return bool(isin and printed and isin.upper() not in printed)
 
 
 def path_counts(page) -> dict:

@@ -41,8 +41,14 @@ def safe(url):
 
 
 class FakeFrame:
+    parent_frame = None
+
     def __init__(self, url="", boom=False):
         self._url, self._boom = url, boom
+        self.page = self
+
+    def locator(self, sel):
+        return type("L", (), {"count": lambda self: 0})()
 
     @property
     def url(self):
@@ -60,17 +66,20 @@ class FakeRequest:
     def __init__(self, method="POST", post=None, kind="xhr", frame=None):
         self.method = method
         self.post_data = post
+        self.post_data_buffer = post.encode() if isinstance(post, str) else post
         self.resource_type = kind
         self.frame = frame
+        self.url = PROVIDER
 
 
 class RaisingPost(FakeRequest):
-    post_data = _Raises()
+    post_data = post_data_buffer = _Raises()
 
     def __init__(self, **kw):
         kw.pop("post", None)
         FakeRequest.__init__(self, **kw)
         del self.__dict__["post_data"]
+        del self.__dict__["post_data_buffer"]
 
 
 class RaisingFrame(FakeRequest):
@@ -138,6 +147,11 @@ class FakePage:
         self.bindings["__ppRecorderPost"](None, record)
 
     def emit(self, event, *args):
+        if event == "response":       # its request was sent first
+            try:
+                self.emit("request", args[0].request)
+            except Exception:
+                pass
         for h in self.handlers.get(event, []):
             h(*args)
 
@@ -252,7 +266,7 @@ def test_an_operation_name_that_is_not_text_is_left_out(name):
 
 def test_an_operation_name_and_keys_are_shaped_and_cut():
     rec, page = recording()
-    item = {"operationName": "x" * 500 + MERCHANT, LETTERS: 1}
+    item = {"operationName": "x" * 500 + MERCHANT, "query": "q", LETTERS: 1}
     item.update({"k%02d" % i: i for i in range(40)})
     page.emit("response", graphql([item]))
     one = rec.requests[0]["post_items"][0]
@@ -264,13 +278,15 @@ def test_an_operation_name_and_keys_are_shaped_and_cut():
 @pytest.mark.parametrize("body", ['[{"operationName": "%s",' % MERCHANT, "[" + SURNAME, "[1,]",
                                   "[" * 100000 + "]" * 100000],
                          ids=["cut", "word", "comma", "deep"])
-def test_a_body_that_will_not_parse_costs_only_its_names(body):
+def test_a_body_that_will_not_parse_is_not_read(body):
+    """Its names cannot be told, so neither it nor its answer is read (#399)."""
     rec, page = recording()
     page.emit("response", graphql(None, {"a": 1},
                                   FakeRequest(post=body, frame=FakeFrame(PROVIDER))))
     entry = rec.requests[0]
-    assert entry["method"] == "POST" and entry["shape"] == {"a": "int"}
+    assert entry["method"] == "POST" and entry["shape"] == recorder.NOT_CHECKED
     assert not {"batch", "post_items", "post_keys"} & set(entry)
+    assert rec.dropped["unchecked_request"] == 1 and not rec._sign_in_seen
     assert "unreadable_response" not in rec.dropped
     assert rec.steps[0]["effect"]["requests"] == 1
     assert_none_came_out(rec.stop())
@@ -281,16 +297,17 @@ def test_a_body_over_the_limit_is_not_read(monkeypatch):
     rec, page = recording()
     page.emit("response", graphql([{"operationName": "op", "pad": "x" * 100}] * 50))
     entry = rec.requests[0]
-    assert "batch" not in entry and "post_items" not in entry and entry["shape"] == {"data": {}}
+    assert "batch" not in entry and "post_items" not in entry
+    assert entry["shape"] == recorder.NOT_CHECKED
 
 
-def test_a_body_that_cannot_be_read_keeps_the_answer_as_a_list():
+def test_a_body_that_cannot_be_read_leaves_the_answer_unread():
     rec, page = recording()
     page.emit("response", graphql(None, [{"a": 1}, {"a": 2}],
                                   RaisingPost(frame=FakeFrame(PROVIDER))))
     entry = rec.requests[0]
     assert "batch" not in entry and entry["method"] == "POST"
-    assert entry["shape"] == ["list of 2", {"a": "int"}]
+    assert entry["shape"] == recorder.NOT_CHECKED
     assert "unreadable_response" not in rec.dropped
 
 
@@ -586,7 +603,7 @@ def test_the_providers_own_answer_needs_no_frame_or_kind():
     the provider's own host need to."""
     rec, page = recording()
     response = FakeResponse("https://bank.example/api/docs", body={"a": 1})
-    response.request = type("R", (), {"method": "GET", "post_data": None})()
+    response.request = FakeRequest(method="GET", frame=FakeFrame(PROVIDER))
     page.emit("response", response)
     assert rec.requests[0]["shape"] == {"a": "int"}
 
@@ -609,7 +626,8 @@ def test_the_new_fields_read_as_themselves_and_the_file_is_a_fixed_point():
 
 def test_the_recorder_still_subscribes_to_the_same_events():
     rec, page = recording()
-    assert set(page.handlers) == {"framenavigated", "response", "download", "page"}
+    assert set(page.handlers) == {"framenavigated", "request", "response", "requestfailed",
+                                  "download", "page"}
 
 
 # -- review repairs --------------------------------------------------------------

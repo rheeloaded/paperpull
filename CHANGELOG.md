@@ -9,6 +9,506 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Wells Fargo keeps the documents it finds and reports a partial list when a
+  statement period or the rest of a page cannot be read.
+
+## [0.82.0] - 2026-12-23
+
+PaperPull has a package for Ubuntu 24.04 LTS, `paperpull_0.82.0_amd64.deb`
+on the release page, which signs in with Google Chrome. pypdf moves to 7.4.2
+for a security fix. The account holder's name stays out of diagnostic files and
+recordings from the moment the config loads, and Record steps keeps
+passwords, codes and keypad keys out of a recording. When a provider's list
+stops partway, the run says so and still downloads what it found. AOK,
+comdirect, PayPal, American Express and CHECK24 read their lists more
+completely, ING can file your own account under a folder you name, a
+document kind can have its own file name pattern, and a new guide shows how
+to add a provider with an AI assistant. A Windows copy installed with the
+installer before 0.78.0 takes this version once manually, with
+`PaperPull-0.82.0-setup.exe` from the release page, and one on 0.78.0 or
+later updates from the panel.
+
+### Security
+- **The packages and the server image take pypdf 7.4.2 (#409, thanks
+  @jsoberg).** pypdf 6.21.4 has CVE-2026-150312, where a crafted PDF's CMap
+  entries can use excessive memory while loading. It was fixed in 7.2.0.
+  PaperPull reads each PDF in a separate process with a two-minute and 1 GB
+  limit whenever that process can start. The installers, the server image and
+  every requirements file now ask for at least 7.4.2, and the refreshed locks
+  also update the packages pypdf and the panel depend on. In a source
+  checkout, an app with its own environment keeps the older pypdf until that
+  app's setup runs again.
+
+### Added
+
+- PaperPull has a desktop package for Ubuntu 24.04 LTS amd64, with Google Chrome stable for provider sign-in.
+- **ING can file your own account's documents under a folder name you choose
+  (#397, thanks @tobintax).** Set `home_account_folder` in ING's config. By
+  default they are filed and named as before.
+- **A document kind can have its own file name pattern (#376, thanks
+  @appchamp).** `kind_filename_patterns` in an app's config gives a kind,
+  such as Tax Document, its own pattern, checked as strictly as the other
+  name patterns. A pattern that names fixed folders needs `kind_folders`
+  off.
+- **Rocket Mortgage, a first shell for a tester (#387, thanks @ValoraProperties).**
+  Add it from the panel, sign in with Open sign-in window, then press Record
+  steps (More, then Get help) and make one trip to a document. The shell
+  opens Rocket Mortgage's site, presses nothing and lists or downloads
+  nothing yet.
+- The new guide to adding a provider shows how to run the panel without
+  refreshing your installed apps or reusing their sign-in windows. Record
+  steps reminds you to check the recording and remove or hide private
+  details before attaching it to the provider's issue on GitHub.
+
+### Fixed
+
+- AOK checks the Postfach list before each PDF, even in a single-page inbox,
+  and stops if the list changed. A single-page inbox can return the same
+  messages in a different order without stopping the download. Run All checks
+  numbered pages twice and stops if a dialog appears, including inside a
+  frame, or if paging cannot finish safely (#303, thanks @OberstK).
+- AOK downloads continue when the tab refreshes a single-page inbox and
+  returns the same list during the check before a PDF.
+- AOK downloads continue when a single-page inbox refresh finishes within five
+  seconds and returns the same messages, even in a different order.
+- T-Mobile waits for slow bill batches before finishing and reports when the
+  bill history could only be read partway.
+- Stripe keeps saving later invoices when a refused invoice leaves the list
+  and accepts an empty final page. Wells Fargo uses limited download slots
+  for the account's statements when they replace older records. AT&T accepts
+  redirected bill history, T-Mobile finishes when Show more is disabled,
+  and PG&E accepts a bill history picker with no numbered pages.
+- Stripe keeps saving later invoices when an invoice download and the tax
+  settings page are refused. T-Mobile reaches older bills past batches without
+  detailed bills. PG&E keeps a fully read history complete if it cannot return
+  to page one, and AT&T accepts an empty history response.
+- AT&T keeps pending bills after a failed history read. PG&E and State Farm
+  keep reachable older documents, and Stripe saves invoices when its tax page
+  refuses to open.
+- When a provider's list stops partway through, PaperPull downloads the eligible
+  documents it found and asks you to read the list again. PG&E keeps the bills
+  in view if the first page cannot open. Empty years, accounts without tax
+  forms and unavailable ADP worker IDs can finish normally.
+- PayPal finds and downloads statements when Next or Previous opens a new
+  statements page.
+- Record steps keeps later request details and answers private after a sign-in
+  sends a user ID and a numbered password field (#399).
+- Record steps protects codes prompted for in alerts, keeps provider downloads
+  and known statement viewers opened in fresh tabs, and preserves control
+  names after ordinary preferences requests and on buttons with counts (#399).
+- Record steps leaves a key unnamed on every page: one letter or digit in any
+  script, on its face, in its name, in its picture, or in a radio button's
+  value or beside it. It never records a key's place among other keys, its row
+  on a pad, which form a key sent, its name in an address, a letter chosen
+  with a radio button, or the choice in a dropdown beside a password prompt. A
+  PIN pad of buttons, links or pictures, a pad named "Enter your PIN", and a
+  password shown as it is typed hide request details and later control names,
+  also in pages opened after them. A request is checked by its field names
+  without decoding any value, and one whose names cannot be checked is not
+  read. A name that only mentions a password, such as showPasswordHelp, hides
+  that request alone. A search in an address leaves as its shape, and a status
+  line that repeats a search is not read. Icon buttons named in words, buttons
+  such as Download or a Next that sends a page number, links such as "3
+  Documents", Chase dashboards, statement filters and page navigation stay
+  readable. Tabs that first land off the provider's site need a recorded
+  opener. Record still reads a JSON answer whole before keeping only its
+  shape, keeps other address values that are on PaperPull's word list, and
+  cannot recognize every way a page can draw a keypad or echo a search, so
+  read the file before you share it (#399).
+- Record steps follows provider tabs you open yourself, starts fresh after
+  you stop, and protects fields labeled PIN code (#399).
+- comdirect stops for PostBox approval prompts, leaves documents with split
+  unread badges untouched, and includes read documents with split titles.
+- comdirect leaves PostBox documents with split “Nicht gelesen” badges unread.
+- comdirect reads past ordinary PostBox panels, stops for active sidebar
+  filters and prompts to approve or scan with a photoTAN app or reader, and
+  leaves documents with split or adjacent unread badges untouched (#259,
+  thanks @OberstK).
+- American Express keeps amounts on the next line out of statement card
+  numbers and resumes downloads from an unmasked card ending when the
+  switcher lists no options.
+- American Express reaches numbered cards from Overview and skips accounts
+  without a number, including on Resume. Discover, Run All and Resume stop
+  when cards share an ending. Card switches recognize masked endings with
+  a hyphen. The app checks grouped card numbers at their ends even across
+  line breaks and discards a wrong-card PDF if Manual Review cannot take it
+  (#400, thanks @chasedeluca).
+- CHECK24 Resume skips a missing short-route travel PDF even if a deep-route
+  PDF has matching details. Short-route documents keep their dates and refresh
+  their links when the activity address changes.
+- CHECK24 keeps travel documents available from the short route when the deep
+  route repeats them or gives an expired link. It asks you to sign in again
+  if the short route refuses access during a download.
+- CHECK24 reads documents from both travel routes and from energy contracts
+  on its other subdomains. It keeps separate travel PDFs with matching details,
+  remembers previously listed short-route documents, and can refresh and
+  download them if the deep route fails. It ignores disabled Next controls
+  when checking for more results (#290), thanks @OberstK.
+
+- The Ubuntu installer is smaller after removing unused Tcl/Tk libraries and scripts.
+- On Ubuntu, the panel shows update and removal notices in its usual style
+  and quits once current work finishes. PaperPull opens sign-in tabs only in
+  the Chrome session it verified, even when the account's folder name contains
+  spaces, and shows which sign-in button to press and when the window has
+  closed. Accounts following the default Documents folder follow a new
+  Documents folder when you set one and return to the default when you clear it.
+- **PayPal no longer skips the later of two reports with the same dates
+  (#384).** A report made before its period ended can hold less than one made
+  after, and both carry the same dates. When two ready reports share their
+  dates and one may have been made before the period ended, the run now stops
+  before downloading and asks you to save each of them manually from PayPal's
+  statements page, keeping any copy you already saved. Copies made after the
+  period ended are still saved once, as before.
+- **Stop recording can be pressed again when the panel cannot confirm it was
+  passed on (#382).** The button used to stay on Stopping for good if the
+  stop was refused, could not be written, or got no answer. It now comes back
+  after an answer that is not a confirmation, or after ten seconds, and says
+  the recording may still be running.
+- Cross-drive moves to Manual Review preserve file metadata on macOS and
+  publish complete files on shares that only support plain rename. PayPal
+  leaves a replacement statement alone and records the original review copy
+  when one was saved (#362).
+- On shares that refuse new folders, only complete copies appear under their
+  Manual Review names. PayPal keeps the original if the share cannot publish
+  the copy safely. Moves across drives also stop before copying a file that
+  PaperPull can tell it cannot remove (#362).
+- If another file takes a name in Manual Review, PaperPull keeps it and puts
+  the incoming document under the next free name (#362).
+- **Scalable Capital keeps both failure reasons in one file when three
+  consecutive document refusals stop a run (#170).**
+- Declining or leaving the Run All prompt unanswered keeps the previous run's
+  summary and list of saved files.
+- **More apps keep exception text out of their logs (#308).** They show the
+  kind of error without including a path, address or page text from it.
+- Downloads and Rename reserve deleted files' names for their documents,
+  including companion files and copies in Manual Review. New index rows keep
+  their data after a header edit in Excel. On case-insensitive drives,
+  Rename can change capitalization even when files trade names.
+- NetBenefits restores a deleted combined statement under its recorded name
+  when you use Download again from another plan it covers.
+- Rocket Mortgage Record steps requires a sign-out control and accepts
+  document pages with a sign-in address in a query parameter. Diagnose
+  leaves response bodies unread.
+- macOS sign-in launchers print a follow-up command you can run from any folder,
+  even if you opened a symlinked app folder. It uses the same Python as sign-in
+  when the app's own Python lacks execute permission or the checkout still has
+  a Windows environment.
+- The panel waits for you to finish TAN verification and open comdirect's
+  PostBox. On newer installs it also waits for documents to show, leaves browser
+  prompts for you during the check, and retries brief connection failures (#336).
+- PaperPull masks the account holder's name in diagnostic and recording
+  announcements, pilot summaries and refusal logs, including accented names
+  written with combining marks. Record and Diagnose keep their report fields,
+  and a document refusal still says what was checked.
+- Chase Diagnose keeps the documents page field, NetBenefits Diagnose follows
+  Tax Forms even when Tax is in the owner's name, and Capital One keeps the
+  wording of search errors while masking the owner's name.
+
+- **PayPal keeps your statement records and files when it cannot check the
+  reports list (#346, #307).** Resume goes back to page one when only Next is
+  available. Paging can continue once a Loading row clears, and a table that
+  never draws leaves the statement's record alone. PaperPull keeps reading
+  when Next opens a new page. The list can arrive before the page finishes
+  loading. If the reports page fails after PayPal shows business settings, the
+  run names the settings page. Diagnose uses the same monthly answer throughout.
+
+## [0.81.0] - 2026-12-20
+
+Santander Bank in the United States is a new app, contributed and run on a
+real account by a tester, and Progressive, Office Depot and Sam's Club get
+first shells to record steps with. PayPal reads a German business account's
+statement rows, and a business statement's dates written like 10/31/26, month
+first with slashes and a two-digit year. Strike accepts the header of a
+European account's annual transactions CSV in euros, though no row of one has
+been seen yet, and Republic Services takes the infopro invoice address. Resume
+with a document limit skips finished documents first and says how many the
+limit leaves for the next run. A Stop pressed as a recording starts is no
+longer lost, and a Stop meant for another recording no longer ends this one.
+AOK and comdirect say what to do when they cannot read the list, and AOK,
+comdirect, CHECK24, Scalable Capital and Strike say more in their failure
+files. A Windows copy installed with the installer before 0.78.0 takes this
+version once manually, with `PaperPull-0.81.0-setup.exe` from the release
+page, and one on 0.78.0 or later updates from the panel.
+
+### Added
+
+- **Progressive, Office Depot and Sam's Club, first shells for a tester (#369,
+  #370, #371, thanks @JaymeCurtiss).** Add one from the panel, sign in with
+  Open sign-in window, and press Record steps (More, then Get help) for one
+  trip to a document, which is what the real app is built from later. Each
+  one only opens the provider's own site, presses nothing and lists or
+  downloads nothing yet.
+- **Santander Bank in the United States (#354, #353, thanks @ae-17).** A new
+  app, `santanderus`, for mortgage statements and tax forms and for checking
+  and savings statements, contributed by @ae-17 and run in full on their own
+  account. You sign in, and a run opens the two statements pages by address
+  in that tab. It presses only a mortgage statement's own ID, a bank
+  statement's own PDF icon and the list's page arrows. A tab that shows a PDF
+  is read and closed only when the browser says the statements page opened
+  it, and a form that would go to a payment or another action is not let
+  through. With the checks added in review, all 40 documents on their account
+  were saved, 14 mortgage statements, two tax forms and 24 checking and
+  savings statements, and a second Run All skipped every one. One press had
+  stopped a run because Santander's page had only just finished its work, and
+  a press of a mortgage document now waits until the page is still. When one of the two pages shows no list, as it may for somebody with no
+  such account, the run saves what the other lists and says at its end how to
+  leave that page out. That part has not been seen on a real account. A run
+  takes checking and savings first and the mortgage last, since a tester was
+  signed out when the checking and savings page was opened after about a
+  minute and a half of mortgage downloads, and the other order was not.
+  The `santander` app is still the German card.
+
+### Fixed
+
+- **Resume with a document limit skips finished documents first (#379).**
+  It takes up to the limit in unfinished documents and says how many the
+  limit leaves for another run, before it starts downloading.
+- **A Santander (Germany) dry run no longer records the notices it would leave
+  for you to save manually.**
+- **Strike accepts a European account's annual transactions CSV, and its failure
+  file says which names it holds (#305, thanks @OberstK).** The annual CSV
+  has 11 columns where the monthly one has 12, and it names its id Transaction
+  ID, its time Time (UTC) and adds a Status column. A tester pasted the exact
+  header and it is now accepted for the annual entry, whole and in order, and
+  never for a month. Only the euro form has been seen, so a dollar twin is
+  still turned down. Every row is checked as before for its width, its quotes
+  and whether the file is whole, and its time is checked against the year.
+  No row of the annual file has been seen, so its time is read the way a
+  monthly row's is, and a time written any other way is refused with the check
+  named "date" in the failure file, with no value from the row. When the
+  first line of a file that is turned down looks like a Strike header, the
+  failure file still says which of Strike's own column names each of its
+  cells is, by its place in the app's own list, now also when the first cell
+  is Transaction ID. It never writes a cell's text. Verify also refuses an
+  annual CSV saved beside a monthly statement, as the download does.
+- **PayPal reads a German business account's statement rows (#284, thanks
+  @OberstK).** The four rows of a German account could not be read, since
+  their days are written day first, such as 01.10.26 - 31.10.26. Dotted dates
+  are now always read day first, in the list, in a row and in the saved PDF.
+  A period still running, written Bis 20:29, is saved as a custom statement as
+  the American Until 5:59 PM is, and a row's Herunterladen button is pressed as
+  Download is. A row that shows a range is chosen only when both days fit,
+  and when more than one row fits nothing is pressed. A German report listed
+  with no period is left for you to save, since the day it was made cannot be
+  matched safely. A German statement that prints 01.10.2026 is not taken
+  for a report starting on the 10th of January and deleted. What a German
+  statement's own text prints has not been seen.
+- **Republic Services accepts the invoice PDF address of an infopro folder
+  (#286, thanks @crazyhorse90210).** An account's invoice PDF opened at an
+  address with the folders invoices and infopro before the year and a month
+  of two digits, and the run stopped. Exactly that form is now accepted, on
+  the same PDF host and with the same file name as before, which must hold
+  this invoice's own number. Like the other spellings of the address, it is
+  taken by its file name only when no payment answer was heard at all after
+  the whole wait, and a payment answer that does not vouch for the invoice
+  still stops it. Anything under that address other than exactly this invoice's
+  recorded form is refused whatever the payment service says. A run that saw no payment request at all
+  takes it this way.
+- **A Scalable Capital trade confirmation that cannot be had now says how, in
+  the failure file (#170, thanks @MelleD).** On a real account the first
+  document of Try the newest few first was not taken, and the failure file
+  only said it failed. It now adds the status the site answered with as a
+  number, the kind of file it said it was (pdf, json, html, other or none),
+  whether the body was empty or could not be read, and for a request that
+  threw, the kind of error as one of a few fixed words. A refusal and a
+  request to slow down are counted too. It still never holds an address, an id, a header or any text of the
+  answer. Nothing about what is asked for or where changed, so a run that
+  failed this way still fails until that answer is understood.
+- **CHECK24 says why it passed over a contract's link (#290, thanks @OberstK
+  and @GiuseppeGroth).** On 0.80.0 a real account listed 9 activities and the
+  run passed over all 9, 7 for another address and 2 for naming an action. The
+  failure file showed the shapes of the links, but not which rule refused
+  them, and those shapes are not enough to tell whether the pages are
+  contracts' document pages, so the accepted forms are unchanged and nothing
+  more is opened. The file now says, for each link passed over, whether its
+  host, its path and its query have the recorded forms, which part of its path
+  looks like a contract's number, and, for one that names an action, whether
+  it was in the path, a query name, a query value or the fragment, and which
+  entry of the app's own word lists matched, never a word of the link. These
+  come in one record of their own, so no older field of a passed over link is
+  lost. A
+  recording of one contract each of travel, energy and internet is what
+  settles the forms.
+- **PayPal reads a business statement's dates written with a two-digit year**
+  (#368, thanks @jpfieber), such as 10/31/26 - 11/30/26. Those statements were
+  refused before, and the run stopped.
+- **AOK's failure file says what the Postfach held when a run heard no list (#303, thanks @OberstK).**
+  On 0.79.0 a run stopped with no list call heard, on a page of two links
+  and a few words, while Diagnose a minute earlier had read the list. The
+  file could not say what that page was. It now keeps how the page's own load
+  was answered, as ok, redirect, client error, server error or not seen, and
+  counts of what the page held, such as scripts, stylesheets, headings and
+  whether a dialog shows, with no text from the page. When a list call is
+  refused for a parameter this app cannot explain, the file also says which
+  entry of a fixed list of names that parameter is, with the kind of its value
+  and never the value, for up to 20 of them and a count of any more. What the
+  next files showed is told in the entry below.
+- **AOK says more when it cannot read the list (#303, thanks @OberstK).**
+  A run started while AOK's page was loading again after the last run stopped
+  because the Postfach was not open. It still stops at once, and now says that
+  the page may still be loading, to wait until the Postfach shows, and run
+  again. Other runs heard the list and stopped on two settings of its request
+  that the app does not know. They still stop it, since one could be leaving
+  documents out. The failure file now says what kind of value each has and
+  whether it equals the page size or the page number, and never the value.
+- **comdirect's failure file says what kind of dialog stopped a run that shows its rows (#259, thanks @OberstK).**
+  On 0.79.0 a run stopped on a dialog although the PostBox's 11 rows were
+  showing, and the file could not say which dialog it was. It now keeps counts
+  of the dialogs on the page and how the ones that are no row's own menu
+  are laid out, such as inside the main part of the page or beside it, fixed
+  in place, covering the window, and holding a field, a button or a link.
+  It keeps no word of a dialog and presses nothing in it. An unknown dialog
+  over a list is still never answered, and the next entry says what the later
+  files showed.
+- **comdirect says to open the PostBox and enter the TAN first (#259, thanks
+  @OberstK).** comdirect asks for a TAN when the PostBox is opened and not at
+  sign-in, so a run started before that found no documents and blamed a
+  notice on the page. The message now says to open the PostBox, enter the TAN,
+  wait until the documents show and run again. When the PostBox is already
+  open, it says to check that the page has finished loading. The failure file
+  says whether the tab was at the PostBox. The app still opens no address
+  itself, never touches the TAN step and closes no notice.
+- **A Stop pressed while the recording itself starts is no longer lost
+  (#373).** The recording used to clear the stop request after it had started,
+  which could delete one made in between, and then wait for a Stop that never
+  came. Each Stop is now a file named for its recording, which that recording
+  removes only once it has acted on it. A late Stop from the previous
+  recording no longer ends the next, nor does one account's Stop end another
+  account's recording in the same folder, and a Stop that names no recording
+  is refused. A recording started from a terminal clears a stop file left by
+  an interrupted run before it starts, so it is not ended at once.
+
+## [0.80.0] - 2026-12-17
+
+CHECK24 becomes an app that lists and downloads documents, ready for its first
+try on a real account, and Scalable Capital can read trade confirmations.
+Republic Services, Strike and norisbank have fixes from testers' reports that
+still need a try on their accounts, and 20 apps take care not to replace a
+file that appears while a document is on its way. A Windows copy installed
+with the installer before 0.78.0 takes this version once by hand, with
+`PaperPull-0.80.0-setup.exe` from the release page, and one on 0.78.0 or later
+updates from the panel.
+
+### Added
+
+- **Scalable Capital can read trade confirmations from Transaktionen (#170,
+  thanks @MelleD).** They are never in the mailbox, so there is a new setting,
+  `read_trade_confirmations`, off by default. With it on, a run started with
+  the tab on a portfolio's Transaktionen page reads that portfolio's whole
+  list, asks for each transaction's documents by its id, and saves them. A
+  Pilot stops asking once it has enough. With it off, or with the tab on any
+  other page, a run reads the mailbox as before. It presses nothing and asks
+  only the two read-only questions the page itself asks, the next part of the
+  list and one transaction's details. A document is filed only when it prints
+  a day of its own transaction and, where the transaction gives its security's
+  ISIN, does not name only another on its first five pages. What cannot be
+  read is counted, and the run then says it did not read the whole list. A
+  later run asks only about transactions that are new, changed, pending, under
+  30 days old or whose PDFs have not been saved. On @MelleD's account a first
+  version read the list and found the documents, but refused them all for the
+  form of their address, and took the whole list for part of one. Both are
+  corrected from what @MelleD sent, and no document has been saved on a real
+  account yet. @MelleD, would you turn it on, open Transaktionen, run Try the
+  newest few first, and tell us whether the PDFs are the right ones? Please
+  attach the failure file if one is written.
+- **CHECK24, each contract's documents (#290, thanks @OberstK for the
+  recording and @GiuseppeGroth for the request).** The first shell is now an
+  app that lists and downloads the documents of the contracts in the
+  Kundenbereich. You sign in and leave the window open. The app opens your
+  page of activities and then each contract's own page by its address, in a
+  tab of its own, listens to the documents list that page asks for, and asks
+  for each PDF at the address its row gives. Nothing is pressed, and that tab
+  itself goes only to the page of activities or to a contract's page of
+  exactly the recorded form. A document is known by its contract and its own
+  row, and two rows that cannot be told apart are left and counted. The
+  recording shows one contract, and other products may have other pages. Such
+  a contract is passed over and counted, the rest is saved, and the run ends
+  as one that did not read the whole list, with a failure file that says why
+  in counts. Untested. @OberstK and @GiuseppeGroth, would you run Diagnose and
+  then a Pilot, and send the Diagnose files and any failure file here? Thank
+  you.
+
+### Fixed
+
+- **norisbank opens Nachrichten itself, and looks again at the row it chose
+  (#294, thanks @MelleD).** A signed-in norisbank tab that is on the site but
+  not on Nachrichten is sent there by its address, and the run waits for rows
+  to arrive and for their number to stay the same for three seconds before it
+  reads them. Nothing is pressed, no document is opened, and a tab that shows
+  a sign-in page, a password field, a dialog or a code prompt, or is on
+  another site, is never moved. Where the mailbox still cannot be reached the
+  run stops as before. A tab left on a sign-in page no longer counts as a
+  second mailbox tab. The row a document is downloaded from is now held as one
+  element and read again before its menu and before Herunterladen are pressed,
+  so a list seen to have changed stops the run. A change in the instant
+  between that look and the press can still be missed. Not yet tested on a
+  real account.
+
+- **Strike accepts a European account's statement CSV (#305).** Thanks to
+  @OberstK for the header. A euro account's CSV names its money columns Amount
+  EUR and Fee EUR, and every month was refused for it. Now that header is
+  accepted as well as the dollar one, and no other. Every row is still checked
+  for its width, its date and its month or year. No euro row has been seen
+  yet, so its date is read the way a dollar row's is, and a row that does not
+  read fails with the check named "date" and no value from the row. A dollar
+  or euro file that ends inside a quoted note, or has text right after a
+  closing quote, is now refused, since such a note could hide a row of another
+  month.
+
+- **Record leaves a sign-in alone when the session ends while it runs
+  (#350).** Record never starts on a page with a password field, but one
+  already running read the names of the fields a new sign-in sent. It never
+  wrote down a value. Now, as soon as a tab shows a field for a password or a
+  code, what a request sends and what an answer holds are no longer looked at
+  for the rest of the recording, and it says to sign in first and record
+  again. The shape of an address, or of an answer already on its way, may
+  still be written. A request to a sign-in or token address, one sent from
+  such an address and one that cannot be checked are left unread too, and
+  counted. An app's own watch over the page's answers reads none while Record
+  runs. A code's field is told by how the page marks or words it, so one
+  worded in a way Record does not know may be missed.
+
+- **A download is not put over a file that appeared meanwhile, and half a PDF
+  is not filed (#333).** An app picks a free file name before it asks for a
+  document. If a sync client or another run put a file under that name while
+  the document was on its way, the download replaced it. Now that file is left
+  as it is, the document counts as failed, and the next run of the same kind
+  asks for it again and saves it under a free name. On a drive that offers no
+  safe way to do this, some network drives say, a file that appears in the
+  last instant can still be replaced. A PDF that was cut short got its final
+  name, was noted as saved and only then went to Manual Review, so a program
+  watching the folder could pick it up. Now it is not kept, the document
+  counts as failed, and the next run asks for it again. One cut short after an
+  earlier end marker of its own cannot be told from a whole one, so it may
+  still be filed or go to Manual Review. A PDF that is whole but cannot be
+  opened here, one with a password say, still goes to Manual Review. A run
+  stopped with Ctrl+C in the middle of a download leaves no unfinished file
+  behind, and what a killed run leaves is cleared a day or more later, when a
+  run saves to the same folder. This covers the 20 apps whose downloads go
+  through the shared delivery code, for PayPal its business statements, for
+  Vanguard its workplace statements and for Strike its PDFs alone.
+- **Republic Services takes an invoice's PDF from folders written a little
+  differently than recorded (#286, thanks @crazyhorse90210).** The 0.79.0
+  Pilot file showed the tab at a PDF on the expected kind of storage, with the
+  invoice's digits in its file name, under folders that did not start as
+  recorded. The first word and the month may now be written other ways, such
+  as a short month or a number. The batch folder and the file name still have
+  to be written as recorded. Whether the real address is like that is not
+  known yet. If a run still stops at an address it does not know, its failure
+  file now gives the shape of each folder and of the file name, and how many
+  payment requests were started, in fixed words and counts.
+
+## [0.79.0] - 2026-12-16
+
+AOK becomes an app that reads the Postfach, ready for its first try on a
+real account. comdirect, PayPal and Republic Services say more when a run
+stops, and a new guide covers setting up a password manager in one account's
+sign-in window. A Windows copy installed with the installer before 0.78.0 takes this
+version once by hand, with `PaperPull-0.79.0-setup.exe` from the release
+page, and one on 0.78.0 updates from the panel.
+
 ### Added
 
 - **AOK, the Postfach (#303, thanks @OberstK).** The first shell is now an
@@ -20,9 +520,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   read: a message shown as read whose list entry holds its attachments is
   taken, and each PDF attachment is asked for at its own
   address, built from its id, checked exactly and asked for once with the
-  window's cookies, following no redirect. A document is known by its
-  attachment's id. A message not shown as read waits until you open it, and
-  a list that does not say it is whole, or that carries no read mark, stops
+  window's cookies, following no redirect. An attachment whose entry
+  carries an address of its own is left and counted. A document is known by
+  its attachment's id. A message not shown as read waits until you open it, one
+  whose marks disagree is left and counted, and a list that does not say it is whole, or that carries no read mark, stops
   with a failure file that names the check. Untested, and the recording
   does not show the list call, so a first run is a guess at it. @OberstK,
   would you run Diagnose on the open Postfach and send the Diagnose files
@@ -48,8 +549,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
 - **The Windows signing tool waits through a status answer that is cut off.**
   `tools/windows_sign.py sign` stopped with a JSON error when the signing PC
   answered a status check while the status file was being written. It now
-  asks again after the usual wait, and stops with a plain line only after
-  five unreadable answers in a row.
+  asks again after the usual wait, and stops with a plain line after five
+  unreadable answers in a row or when its time is up.
 
 - **comdirect says what it knows when no document list shows (#259, thanks
   @OberstK).** On 0.77.0 a run begun with a notice on the page and no
@@ -69,10 +570,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   statement was taken. The file now keeps the counts the reports page held,
   how many were ready PDFs, not ready, another kind of file or unreadable,
   or that the page gave no list at all, and its own selectors, with no word,
-  day or number from the page. A reports page whose reports this app cannot
+  day or number from the page. A list that holds reports this app cannot
   read is no longer put down to the error page. Get new stops on the report
   it could not read and says what kind of value it was, and Login still
-  stops and writes its file. Diagnose counts those reports too. Nothing more is taken or pressed than before. Please run
+  stops and writes its file when no report is a statement it can use. Diagnose counts those reports too. Nothing more is taken or pressed than before. Please run
   Get new again on the next version and attach the file if it stops.
 
 - **Republic Services waits for a late payment answer and says how far it got when it stops (#286, thanks @crazyhorse90210).**
@@ -85,12 +586,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
   address, still signed in. The PDF is read from the browser's answer once
   it has finished. When the browser holds none it can read, the app asks
   that one address once more, follows no redirect and keeps only a body
-  that starts as a PDF. Only tabs this press opened can supply the address
-  or the answer, the answer must name the invoice as the page shows it or
+  that starts as a PDF. Only a tab this press opened can supply the
+  address, the answer must name the invoice as the page shows it or
   by its digits alone, and the press is weighed once more after the PDF is
-  read. If the run still stops, the failure file holds counts of how far each
-  answer got and where it was asked from, and no address, invoice number or
-  page text.
+  read. If the address still cannot be matched to the invoice, the
+  failure file holds counts of how far each answer got and where it was
+  asked from, and no address, invoice number or page text.
 
 - **Wells Fargo reads older statements and no longer says "Nothing new" while
   they remain (#326, thanks @GalmWing for the fix).** On a credit card

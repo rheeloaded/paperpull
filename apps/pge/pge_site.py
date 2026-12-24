@@ -469,7 +469,7 @@ def goto_documents(page) -> bool:
                     return True
                 page.wait_for_timeout(500)
         except Exception as e:
-            log.info("documents URL %s failed: %s", url, e)
+            log.info("navigation to documents failed: %s", type(e).__name__)
     if is_safe_url(start_url) and not looks_signed_out(page) and start_url != page.url:
         try:
             page.goto(start_url, wait_until="domcontentloaded", timeout=15000)
@@ -487,7 +487,7 @@ def get_pagination_pages(page) -> List[int]:
             if opts:
                 return sorted([int(v) for v in opts if str(v).isdigit()])
     except Exception as e:
-        log.debug(f"Error getting pagination pages: {e}")
+        log.debug(f"Error getting pagination pages: {type(e).__name__}")
     return [1]
 
 
@@ -682,52 +682,71 @@ def next_page(page) -> bool:
             cand.click()
             return _wait_for_page_change(page, before, 0, 8)
     except Exception as e:
-        log.debug(f"next_page failed: {e}")
+        log.debug(f"next_page failed: {type(e).__name__}")
     return False
 
 
-def collect_download_docs(page) -> List[dict]:
+def collect_download_docs(page, *, unread=None) -> List[dict]:
     """Every bill across every page of the history, each with the page and
-    row it was seen on. A bill seen twice keeps its first sighting, and a
-    page that shows the same rows as the page before it means the jump did
-    not take, so the walk stops there and says so rather than reading the
-    same page again under a new number."""
-    results: List[dict] = []
-    seen_dates = set()
+    row it was seen on. A failed jump to an unread page leaves the list
+    partial. The other numbered pages can still be reached through the picker."""
+    by_date: dict = {}
     try:
         wait_for_rows(page)
         pages = get_pagination_pages(page)
+        if not pages:
+            return []
+        page_count = len(pages)
+        first = pages[0]
+        shown = _current_page(page) if page_count > 1 else first
+        # Keep the visible rows before moving the picker. A picker left on
+        # another number can disagree with its table, so establish those
+        # rows' page numbers when a jump actually reaches them.
+        if shown != first:
+            remaining = pages[1:] + [first]
+            if remaining[0] == shown:
+                remaining = remaining[1:] + [shown]
+            pages = [None, *remaining]
         last_sig = None
-        for p_num in pages:
-            if len(pages) > 1 and p_num != pages[0]:
-                if not goto_page_number(page, p_num) and not next_page(page):
-                    log.info("could not reach page %d of the history, stopping at %d bill(s)",
-                             p_num, len(results))
-                    break
+        seen_pages = set()
+        for index, p_num in enumerate(pages):
+            if index and not goto_page_number(page, p_num) and (p_num == first or not next_page(page)):
+                log.info("could not reach page %d of the history", p_num)
+                # The starting rows can be page one even if the picker
+                # says otherwise. Count distinct pages before marking it missing.
+                if unread is not None and not (p_num == first and len(seen_pages) == page_count):
+                    unread.append("a page of the bill history could not be reached")
+                continue
             sig = _rows_signature(page)
             if sig and sig == last_sig:
-                log.info("page %d shows the same rows as the page before, stopping", p_num)
-                break
+                log.info("page %d shows the same rows as the page before", p_num)
+                if unread is not None:
+                    unread.append("a page of the bill history repeated its rows")
+                continue
             last_sig = sig
+            if sig:
+                seen_pages.add(sig)
             rows = page.query_selector_all(FALLBACK["doc_row"])
             for idx, row in enumerate(rows):
                 text = row.inner_text() or ""
                 if "View Bill PDF" in text:
                     date_str = parse_date(text)
-                    if date_str and date_str not in seen_dates:
-                        seen_dates.add(date_str)
-                        results.append({
+                    known = by_date.get(date_str)
+                    if date_str and (known is None or (p_num is not None and known["page_number"] is None)):
+                        by_date[date_str] = {
                             "date_text": date_str,
                             "title": f"Energy Statement - {date_str}",
                             "page_number": p_num,
                             "row_index": idx,
                             "summary": "Energy Statement",
-                        })
-        if len(pages) > 1:
-            goto_page_number(page, pages[0])
+                        }
+        if page_count > 1 and p_num != first:
+            goto_page_number(page, first)
     except Exception as e:
-        log.debug(f"Error collecting docs: {e}")
-    return results
+        log.debug(f"Error collecting docs: {type(e).__name__}")
+        if unread is not None:
+            unread.append("the bill history could not be read")
+    return list(by_date.values())
 
 
 def wait_for_rows(page, seconds: int = 20) -> int:
@@ -1149,7 +1168,7 @@ def row_controls(row) -> list:
             if el is not None:
                 out.append(el)
     except Exception as e:
-        log.debug("text controls in row: %s", e)
+        log.debug("text controls in row: %s", type(e).__name__)
     # The selector queries too, for a history where they do answer.
     for sel in ("a, button, [role='button']", "lightning-button, lightning-formatted-url"):
         try:
@@ -1927,7 +1946,6 @@ def download_bill(page, doc: dict, out_path: Path, config: dict) -> bool:
     existing_pages = None
     try:
         idx = doc.get("row_index", -1)
-        target_page = int(doc.get("page_number", 1))
         link = None
         want_date = doc.get("date_text") or doc.get("date") or ""
 
@@ -1937,6 +1955,10 @@ def download_bill(page, doc: dict, out_path: Path, config: dict) -> bool:
         # history is walked until the date turns up.
         row = None
         pages = get_pagination_pages(page)
+        target_page = doc.get("page_number", 1)
+        if target_page is None:
+            target_page = _current_page(page) or pages[0]
+        target_page = int(target_page)
         order = [target_page] + [p for p in pages if p != target_page]
         for p_num in order:
             if p_num != (_current_page(page) or pages[0]):

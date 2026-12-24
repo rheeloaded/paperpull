@@ -954,7 +954,7 @@ def goto_documents(page) -> bool:
         _read(page)
         return True
     except (SessionExpired, OtpRequired, NotLive) as e:
-        log.info("no signed-in TreasuryDirect page: %s", e)
+        log.info("no signed-in TreasuryDirect page: %s", type(e).__name__)
         return False
 
 
@@ -964,7 +964,7 @@ def documents_list_opens(page) -> bool:
         collect_download_docs(page)
         return True
     except (SessionExpired, OtpRequired, NotLive, ListStopped) as e:
-        log.info("TreasuryDirect could not be read: %s", e)
+        log.info("TreasuryDirect could not be read: %s", type(e).__name__)
         return False
 
 
@@ -1094,7 +1094,7 @@ def download_document(page, doc_id: str, iso_date: str, out_path,
         if account_of(read_page(html)) != account:
             raise OtherAccount("the page reached is of another account")
     except ListStopped as stop:
-        log.info("the document could not be reached: %s", stop)
+        log.info("the document could not be reached: %s", type(stop).__name__)
         if trace is not None:
             trace.append({"note": "stopped", "why": str(stop)[:80]})
         return False

@@ -47,7 +47,7 @@ The `.gitignore` already blocks all of the following. Do not override it.
     American Family, Apple Card, AT&T, Bank of America, Best Buy, Bilt, Chase, Chase Business,
     Coinbase, Costco, Discover, Discover Bank, Dominion, eBay, E*TRADE, Fairfax Water, First
     Horizon, Golden 1, Hanseatic Bank, Interactive Brokers, Kaiser Permanente, M&T, Meijer, Mercury, Nelnet, Newrez,
-    PayPal, PG&E, RedCard, Santander, SBA, Shelby County, Simmons Bank, SimpliSafe, SMUD,
+    PayPal, PG&E, RedCard, Santander, Santander Bank, SBA, Shelby County, Simmons Bank, SimpliSafe, SMUD,
     Sparkasse Pforzheim Calw, Spectrum, Starlink,
     State Farm, T-Mobile, TreasuryDirect, U.S. Bank, Vanguard, Venmo and
     Wells Fargo) decide which of the page's controls may be
@@ -96,11 +96,44 @@ The `.gitignore` already blocks all of the following. Do not override it.
     Hanseatic Bank presses only the Postbox history control and a uniquely
     matched document link. Its downloads must be blobs from its banking
     origin. Any verification is completed by the person in the browser.
+    Santander Bank presses only a mortgage statement's own link, whose whole
+    words must be exactly its statement ID, a bank statement's own PDF icon,
+    and the list's next and previous page arrows, and none of them when it
+    would submit a form. The PDF icon opens a new tab at Santander's own
+    hosts. That tab's first request is canceled and made once from the
+    statements page, with no redirect followed, and the tab is closed. It is
+    read only when the browser's own ids say that the one new tab the
+    statements tab opened is making it. What any other tab sends is passed on
+    without being looked at, and no other tab is closed. A request that is a
+    form is made again only to the statements host, and none the press brings
+    is let through when its address names an action, such as a payment or a
+    sign-in. The names of its fields are held to the same only in that one
+    new tab, before its first page has loaded. Two names of the form Santander
+    sends for a PDF read like an action and are let pass, `authenticationType`
+    and `dse_applicationName`, when the two fields that say what the form does
+    are there. The values of those two, `dse_operationName` and
+    `dse_nextEventName`, are looked at for a word of moving money or of
+    changing a setting, which refuses the form, and are not kept, logged or
+    written. No other value is
+    looked at. What the statements tab itself
+    sends is never read. A press that opens more than one tab stops the run.
+    A tab that opened before the press, and a download asked for before it,
+    are never taken for the statement's. A press that brings more than one
+    download saves none, and so does one during which the person presses
+    anything else in the statements tab or its frames. To tell a download by its own load, the answer to a
+    load in the statements tab, in a tab it opened or in a frame, when it is
+    no page, is given a file name made up for it. Nothing else in it is
+    changed, and no address is kept for this. A page arrow has to stand in
+    the list's own pager and name no action. While a press is made, page
+    arrows included, the statements tab and a tab it opens load no page of
+    another site, a redirect's included, and a PDF from any other host is
+    refused.
     Republic Services presses only an invoice's own link, whose whole
     words must be exactly the invoice number of a row it listed. It takes
     the PDF only from the tab that link opens, at an Amazon S3 address of
     the shape recorded for Republic Services' document storage (matched by
-    shape, not yet by its name) that names that same invoice number, or at
+    shape, not yet by its name, with other spellings of its first folder
+    and of the month) that names that same invoice number, or at
     an address Republic's own payment service, answering that press, names
     together with that invoice and the tab went to (a trust placed in that
     service, since the storage is matched by shape), and
@@ -181,6 +214,53 @@ The `.gitignore` already blocks all of the following. Do not override it.
     site's own navigation, made the same way by every app's Login, and
     where its redirects lead is the site's own. AOK's own pages are trusted,
     and whether `api.aok.de` accepts the window's cookies is unverified.
+    Scalable Capital presses nothing. With `read_trade_confirmations` on,
+    which it is not unless you set it, a run started on a portfolio's
+    Transaktionen page reloads that tab, passes the pointer over a few rows
+    without pressing, and asks two read-only questions from inside the page,
+    at the address the page itself just used, for the list's next page and
+    for one transaction's documents. With them it passes on five named
+    headers of the page's own question when the page sent them, which are
+    `authorization`, `content-type`, `accept` and the two in which a GraphQL
+    client gives its name and version. Every other header is left out. A
+    text that is not one query under one of those two names is never sent,
+    so no mutation can be. Each answer must name the account, the portfolio
+    and the transaction it was asked for. A document is asked for only
+    at `/broker/api/download` with an id, or under it, on the tab's own host,
+    and one redirect is followed, only to another such address with the same id.
+    The headers' values stay in memory for the run, go to the
+    tab's own host alone, and are never written or logged. A failure file
+    says which of the five were there and how many others, and nothing of
+    what they held. Every question and every confirmation's file is given up
+    at a deadline. The ids, days and labels of transactions already read are
+    kept in `scalable-transactions.json` in the output folder, with no
+    address.
+    Diagnose on that page reloads it and passes the pointer over a few rows
+    too, which can make the page ask for a row's details itself, and asks
+    nothing of its own.
+    CHECK24 presses nothing. It opens two kinds of page by their address,
+    its page of activities, and a contract's page, from the link its activity
+    gives, and only in a tab the run opened itself. A tab of the person's is
+    never loaded. Every page load of the run's tab, each redirect's next step
+    among them, is held until its address is checked, until the tab is
+    closed, and let go only as a plain GET over `https` for one of the two. A
+    tab that cannot be closed is put on a blank page. Only Login leaves its
+    tab open, on the page of activities, for the person to look at, and it is
+    not checked once Login has ended.
+    A contract's page has to match the recording in its host, its path and
+    the names and values of its query, and be the contract that was asked
+    for. An address with a word of an action in it is refused as a second
+    check. The page's own frames and background calls are
+    CHECK24's traffic and are not held. The documents list is heard from the
+    call the contract's page makes to its own address, and an address it
+    gives for a PDF is asked for with the window's cookies only when it is on
+    that page's own host, in the recorded shape and without a query. No
+    redirect is followed, a 429 stops the run, and the answer is kept only as
+    a whole PDF, never over a file already there. An address that is old or
+    refused is read again, the activities first and then its contract, before
+    it is asked once more, and the third refused in a row stops the run. A
+    contract is a portal's page, and that opening one changes nothing there
+    rests on the recording of one. CHECK24's pages are trusted otherwise.
     Besides those,
     an app may press a control it finds by a selector or by words written
     in the app, such as a session dialog's "Continue session", an
@@ -202,9 +282,9 @@ The `.gitignore` already blocks all of the following. Do not override it.
     American Express Banking, Anthem, AOK, Apple, BBVA, Cetera, CHECK24, CIBC, Citi, Cloudflare, Consorsbank,
     DKB, E-ZPass Virginia, FedEx, Fidelity, Fidelity Direct, Gap, GitHub,
     Home Depot, ING, Invest529, IRS, Kroger, Lowe's, Marin Water, MBNA, MILITARY STAR, myPay,
-    NetBenefits, NW Natural, Optum Bank, Paylocity, Poppins Payroll, Portland General Electric,
-    Raisin, Renault Bank direkt,
-    Scalable Capital, SDG&E, Sonic, Stripe, Strike, Trade Republic, TSP, Tualatin Water, Uber, Ubiquiti Store, UKG, UPS,
+    NetBenefits, NW Natural, Office Depot, Optum Bank, Paylocity, Poppins Payroll, Portland General Electric,
+    Progressive, Raisin, Renault Bank direkt, Rocket Mortgage,
+    Sam's Club, Scalable Capital, SDG&E, Sonic, Stripe, Strike, Trade Republic, TSP, Tualatin Water, Uber, Ubiquiti Store, UKG, UPS,
     Verizon Mobile and Ziply Fiber) open the provider's
     pages by their address and read them, or ask for the same lists and
     files the provider's own page asks for, from inside the signed-in page or
@@ -264,7 +344,10 @@ The `.gitignore` already blocks all of the following. Do not override it.
     Chromium's own debugging protocol on a browser that is the renderer's
     alone. The signed-in browser is the person's and holds their own tabs,
     so doing the same there would take holding only the run's own tab's
-    requests, which is noted as possible future work.
+    requests, which is noted as possible future work. Scalable Capital's
+    reload of a Transaktionen page does it for that one tab's page loads
+    while the reload lasts, and refuses a redirect off the tab's host before
+    it is followed.
 - **Every browser starts inside its sandbox.** A browser an app starts
   itself goes through the core, which always asks for Chromium's sandbox,
   refuses any setting that would turn it off, takes no switch it has not

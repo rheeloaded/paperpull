@@ -81,9 +81,17 @@ SPEC = AppSpec(
         # person who only wants Kontoauszuege and Wertpapierdokumente drops
         # the rest.
         "document_types": list(ALL_CATEGORIES) + [OTHER],
+        # Trade confirmations are in a portfolio's Transaktionen page and
+        # never in the mailbox (#170). With this on, a run started with the
+        # tab on that page reads them from there.
+        "read_trade_confirmations": False,
     },
     base_url="https://de.scalable.capital/",
     rules_filename="document_rules.json",
+    # Only the mailbox's statements come as a regular series. A trade
+    # confirmation comes when there is a trade, so it makes no Possible gap,
+    # which no mailbox run could fill or settle (#170).
+    gap_series=(STATEMENT,),
 )
 
 _core.bind(SPEC)

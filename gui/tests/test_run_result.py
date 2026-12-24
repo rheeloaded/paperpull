@@ -233,6 +233,24 @@ def test_a_resume_only_a_listing_carries_on_from_is_carried_to_the_panel():
     assert run_result.parse(line(list_not_read="1"), MARK) is None
 
 
+def test_a_run_over_one_list_of_an_account_is_never_a_reason_to_look():
+    """A Scalable Capital run over a portfolio leaves the mailbox unopened.
+    An app from before sends nothing, which reads as a run over the whole
+    account. A panel from before takes the line as it takes any count it
+    does not know, and drops it."""
+    part = run_result.parse(line(part=1, new_files=2), MARK)
+    assert part["part"] == 1 and part["attention"] is False and part["stopped"] == 0
+    assert run_result.parse(line(new_files=2), MARK)["part"] == 0
+    assert run_result.parse(line(part=-1), MARK) is None
+    assert run_result.parse(line(part="1"), MARK) is None
+
+
+def test_a_panel_that_does_not_know_the_part_count_reads_the_rest_as_before(monkeypatch):
+    monkeypatch.setattr(run_result, "OPTIONAL", tuple(k for k in run_result.OPTIONAL if k != "part"))
+    got = run_result.parse(line(part=1, new_files=2), MARK)
+    assert got == run_result.parse(line(new_files=2), MARK) and "part" not in got
+
+
 def test_rows_waiting_for_a_ledger_need_a_look_and_never_read_as_a_stop():
     """A run whose index or order history was open in another program saved
     every document and kept the rows it could not write beside the file, to
