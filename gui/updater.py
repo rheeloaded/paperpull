@@ -93,6 +93,7 @@ import urllib.request
 from pathlib import Path
 from typing import Callable, Optional
 
+from paperpull_core import ubuntu
 from paperpull_core.urls import is_safe_url
 
 REPO = "rheeloaded/paperpull"
@@ -108,6 +109,7 @@ NOTES_SHOWN = 4000
 _VERSION = re.compile(r"^v?(\d{1,4})\.(\d{1,4})\.(\d{1,4})$")
 _TAG = re.compile(r"^v\d{1,4}\.\d{1,4}\.\d{1,4}$")
 _DMG = re.compile(r"^PaperPull-\d{1,4}\.\d{1,4}\.\d{1,4}-(arm64|x86_64)\.dmg$")
+_DEB = re.compile(r"^paperpull_\d{1,4}\.\d{1,4}\.\d{1,4}_amd64\.deb$")
 _SETUP = re.compile(r"^PaperPull-\d{1,4}\.\d{1,4}\.\d{1,4}-setup\.exe$")
 
 # Who may sign the Windows installer, the only signers the update check
@@ -252,11 +254,14 @@ def edition(gui_dir: Optional[Path] = None, executable: Optional[str] = None) ->
         mac       PaperPull.app, which swaps in the new app itself
         windows   installed by setup.exe, which runs the next one over itself
         portable  unzipped from the portable zip, which is only told
+        ubuntu    the Ubuntu package, which opens the release for a manual upgrade
         other     a checkout, or a Python someone runs by hand, likewise
 
     PaperPull Server is the panel's to tell (gui/app.py)."""
     if not offered(executable):
         return "store"
+    if ubuntu.installed((gui_dir or Path(__file__).resolve().parent).parent):
+        return "ubuntu"
     if bundle_path(gui_dir):
         return "mac"
     if installed_folder(gui_dir):
@@ -269,6 +274,8 @@ def edition(gui_dir: Optional[Path] = None, executable: Optional[str] = None) ->
 def install_kind() -> str:
     """Which release file would install this copy, the Windows installer
     on Windows and the disk image everywhere else."""
+    if ubuntu.installed(Path(__file__).resolve().parents[1]):
+        return "ubuntu"
     return "windows" if sys.platform == "win32" else "mac"
 
 
@@ -292,6 +299,9 @@ PORTABLE_SAYS = ("This copy was unzipped from the portable zip, so it does not r
 
 def can_install(app: Optional[Path], kind: str = "mac") -> tuple[bool, str]:
     """Whether this copy can replace itself, and if not, why."""
+    if kind == "ubuntu":
+        return False, ("Quit PaperPull, download the Ubuntu .deb from the release page, "
+                       "open it in Ubuntu's installer, then open PaperPull again.")
     if kind == "windows":
         if app is None:
             if windows_folder():
@@ -390,6 +400,8 @@ def read_release(data: dict, arch: Optional[str] = None, kind: str = "mac") -> d
     version = tag[1:]
     if kind == "windows":
         want, shape = "PaperPull-%s-setup.exe" % version, _SETUP
+    elif kind == "ubuntu":
+        want, shape = "paperpull_%s_amd64.deb" % version, _DEB
     elif kind == "mac":
         want, shape = "PaperPull-%s-%s.dmg" % (version, arch), _DMG
     else:

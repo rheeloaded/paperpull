@@ -25,8 +25,9 @@ Nothing on the page is clicked, and nothing is asked of any other host.
 
 - A statement **PDF** must be a PDF and must print its month's closing day
   ("October 31 2026"). One that names another month is destroyed, not filed.
-- A statement **CSV** must have Strike's twelve-column header, and every row
-  must be dated within that month. A month with no transactions is a header
+- A statement **CSV** must have Strike's twelve-column header, in its dollar
+  or its euro form and nothing else, and every row must be dated within that
+  month. A month with no transactions is a header
   alone, which is accepted. Each row is dated in UTC, so a row up to one day
   before the month's first day or after its last is accepted too, for a
   month Strike may close in your own time zone. Two days out is refused.

@@ -259,6 +259,13 @@ def _history(box) -> dict:
     return {"file": base64.b64encode(buf.getvalue()).decode("ascii"), "root": ""}
 
 
+def _recording_now():
+    """A Stop for the recording the panel is running on the shop now, since
+    one that names no recording, or another, changes nothing."""
+    app_module._RUNS[(SHOP, "primary")] = {"action": "record", "recording": "00000000000000b2"}
+    return {"app": SHOP, "run": "00000000000000b2"}
+
+
 ROUTES = {
     ("GET", "/api/apps"): dict(desktop="changes", server="changes"),
     ("POST", "/api/export"): dict(body={"csv": True}, desktop="changes", server="changes"),
@@ -316,7 +323,7 @@ ROUTES = {
     # goes once the answer is sent.
     ("GET", "/api/aside/download"): dict(ask="/api/aside/download?app=Shop%20Receipts",
                                          desktop="reads", server="changes"),
-    ("POST", "/api/record/stop"): dict(body={"app": SHOP}, desktop="changes", server="changes"),
+    ("POST", "/api/record/stop"): dict(body=lambda box: _recording_now(), desktop="changes", server="changes"),
     ("GET", "/api/sign-in/wait"): dict(ask="/api/sign-in/wait?app=Shop%20Receipts", desktop="reads", server="reads"),
     ("POST", "/api/remove"): dict(body={"app": SHOP}, desktop="changes", server="changes"),
     # A real provider, because the server runs only the code the image ships
@@ -360,6 +367,9 @@ ROUTES = {
     # when there is nothing newer to install, which is the state here, so
     # neither is seen changing anything. Neither exists on the server, which
     # gives the steps that take the new image instead.
+    ("GET", "/api/ubuntu/chrome"): dict(desktop="reads", server="reads"),
+    ("GET", "/api/ubuntu/install"): dict(desktop="reads", server="reads"),
+    ("POST", "/api/ubuntu/quit"): dict(desktop="reads", server="reads"),
     ("GET", "/api/update"): dict(desktop="reads", server="reads"),
     ("POST", "/api/update/setting"): dict(body={"check": False}, desktop="changes", server="changes"),
     ("POST", "/api/update/check"): dict(body={}, desktop="reads", server="reads"),
@@ -433,6 +443,7 @@ def box(tmp_path, monkeypatch):
     for name, value in (("_SAMPLE", None), ("_RUNNING", set()), ("_REFRESHED_ROOTS", set()),
                         ("_STATUS_MOD", None), ("_EXPORT_MOD", None), ("_ACCOUNT_MOD", None)):
         monkeypatch.setattr(app_module, name, value)
+    monkeypatch.setattr(app_module, "_RUNS", {})
     server_mode._SESSIONS.clear()
     server_mode._FAILS.clear()
     server_mode._SETUP["code"] = None

@@ -84,11 +84,14 @@ def discover_of(path: Path):
 
 
 def notes(stmt, what: str) -> bool:
-    """Whether the statement is listing.<what>(self), alone, or alone under
-    an if with no else, as PayPal's is under its mark for a list that said
-    more follow."""
-    if isinstance(stmt, ast.If) and len(stmt.body) == 1 and not stmt.orelse:
-        stmt = stmt.body[0]
+    """Whether the statement is listing.<what>(self), alone or as the only
+    statement under an if with no else. A whole list can also be noted
+    in the else branch when Discover handles the partial read first."""
+    if isinstance(stmt, ast.If):
+        if len(stmt.body) == 1 and not stmt.orelse:
+            stmt = stmt.body[0]
+        elif what == "read_whole" and len(stmt.orelse) == 1:
+            stmt = stmt.orelse[0]
     return (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
             and ast.unparse(stmt.value) == "listing.%s(self)" % what)
 
@@ -153,6 +156,15 @@ class App:
     marked = good.replace("        listing.read_whole(self)\n",
                           "        if not self._cut_short:\n            listing.read_whole(self)\n")
     assert check(marked) == []
+    partial = good.replace("        listing.read_whole(self)\n", """\
+        if unread:
+            listing.read_partial(self, finish=finish)
+        else:
+            listing.read_whole(self)
+""")
+    assert check(partial) == []
+    assert check(partial.replace("        self.discovery.save()\n", "")) == [
+        "the list is noted whole before it is saved"]
 
 
 # -- the browser that is not there -------------------------------------------------
@@ -254,18 +266,18 @@ class Home:
                    if line.startswith(PREFIX)]
         return " ".join(out.split()), (results[-1] if results else None), ended
 
-    def a_document(self):
+    def a_document(self, date="2026-01-15"):
         """One document of a kind this app keeps, as its own Document class
         records it."""
         kinds = self.config.get("document_types") or ["Statement"]
         doc = self.mod.Document(title="Monthly Statement", category=kinds[0],
-                                summary="Monthly Statement", date="2026-01-15")
+                                summary="Monthly Statement", date=date)
         if self.app.name == "verizonmobile":
             # Every bill its listing writes carries its id, and a record
             # with none is one a build before 0.62.0 left, which a run
             # leaves as it is (#249). So its document is one a listing
             # writes, with an invented account.
-            doc.document_id = "bill-1111-00001-2026-01-15"
+            doc.document_id = "bill-1111-00001-" + date
         return doc
 
     def listed_before(self, done: bool, whole: bool = True):
@@ -439,6 +451,57 @@ def test_a_resume_that_stops_for_want_of_its_browser_is_still_continued(home):
     assert home.browser.asked > 0, said[-1500:]
     assert stopped(result), said[-1500:]
     assert not told_to_list(said, result), said[-1500:]
+
+
+@pytest.mark.parametrize("home", APPS, ids=IDS, indirect=True)
+def test_resume_limits_the_documents_still_to_do(home, monkeypatch):
+    """The newest was saved by Pilot. Resume takes the next and reports the
+    one left for another run."""
+    done = home.listed_before(done=True)
+    next_doc = home.a_document("2026-01-14")
+    older = home.a_document("2026-01-13")
+    docs = {doc.key: doc.to_dict() for doc in (done, next_doc, older)}
+    assert len(docs) == 3
+    (home.out / "discovery.json").write_text(json.dumps(docs), encoding="utf-8")
+    app = home.mod.App
+    processed = []
+    monkeypatch.setattr(app, "process",
+                        lambda self, docs, **kw: processed.extend(d.key for d in docs))
+
+    # A fresh listing sees the same documents. Stand in for that listing
+    # and the page opens outside process, while running Resume itself.
+    def discover(self, **kw):
+        listing.started(self)
+        listing.read_whole(self)
+    monkeypatch.setattr(app, "cmd_discover", discover)
+    if home.app.name == "anthem":
+        for name in ("cmd_documents", "cmd_id_cards", "cmd_letters", "cmd_claims_summaries"):
+            monkeypatch.setattr(app, name, lambda self: None)
+    if home.app.name == "santanderus":
+        monkeypatch.setattr(app, "_opens_for_resume", lambda self, kind: True)
+    if home.app.name == "scalable":
+        monkeypatch.setattr(app, "_on_its_site", lambda self: object())
+        monkeypatch.setattr(home.mod.site, "on_mailbox", lambda p: True)
+        monkeypatch.setattr(home.mod.site, "hear", lambda p, reach: None)
+    if home.app.name == "raisin":
+        monkeypatch.setattr(app, "_on_its_site", lambda self: object())
+        monkeypatch.setattr(home.mod.site, "customer_tag", lambda p: "")
+    if home.app.name in ("aliexpress", "cloudflare", "ubiquiti", "united"):
+        monkeypatch.setattr(app, "_on_its_site", lambda self: object())
+        monkeypatch.setattr(home.mod.site, "account_tag", lambda p: "")
+
+    said, result, _ended = home.run(*RESUME, "--max-docs", "1")
+    assert result and result["stopped"] == 0, said[-1500:]
+    assert processed == [next_doc.key], said[-1500:]
+    assert home.browser.asked == 0
+    assert COMPLETE not in said
+    assert "1 document left for another run" in said, said[-1500:]
+
+    processed.clear()
+    said, result, _ended = home.run(*RESUME, "--max-docs", "0")
+    assert result and result["stopped"] == 0, said[-1500:]
+    assert processed == [next_doc.key, older.key], said[-1500:]
+    assert "left for another run" not in said, said[-1500:]
 
 
 @pytest.mark.parametrize("home", APPS, ids=IDS, indirect=True)

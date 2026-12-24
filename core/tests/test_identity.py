@@ -497,7 +497,7 @@ def test_a_check_that_raises_keeps_the_document_and_leaves_nothing_staged(
     def boom(*a, **kw):
         raise RuntimeError("the checker is unwell")
     monkeypatch.setattr(delivery, "distinguish", boom)
-    got = delivery.place(b"%PDF-1.4\n" + b"x" * 2000, tmp_path / "s.pdf",
+    got = delivery.place(b"%PDF-1.4\n" + b"x" * 2000 + b"\n%%EOF\n", tmp_path / "s.pdf",
                          expect=I.Identity(date="2026-01-15"))
     assert got.outcome == delivery.SAVED
     assert got.verdict.outcome == I.UNCHECKED

@@ -976,8 +976,7 @@ def download_document(page, profile_id: str, document_id: str, out_path,
             raise SessionExpired("the tab was sent to another site")
     if not body.startswith(b"%PDF"):
         return False
-    delivery.place(body, out_path)
-    return out_path.is_file()
+    return delivery.place(body, out_path).ok
 
 
 # ---------------------------------------------------------------------------

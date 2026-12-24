@@ -184,6 +184,12 @@ class App:
         if self._cdp_mode:
             mine = [p for p in ctx.pages if not p.is_closed() and site.is_safe_url(p.url or "")]
             postboxes = [p for p in mine if site.is_postbox(p)]
+            # A folder's own tab goes before one left at the bare address.
+            postboxes = [p for p in postboxes if site.POSTBOX in (p.url or "")] or postboxes
+            if len(postboxes) > 1:
+                # A tab left on a sign-in page is not a second mailbox.
+                signed_in = [p for p in postboxes if not site.looks_signed_out(p)]
+                postboxes = signed_in or postboxes
             if len(postboxes) > 1:
                 raise site.ListStopped("Leave only one norisbank Postbox tab open.",
                                        guard="multiple_postbox_tabs")
@@ -240,6 +246,13 @@ class App:
                     "Press Enter after you are signed in... ") is None:
                 print("Then press Resume here to carry on from where this stopped.")
                 raise SystemExit(0)
+
+    def _open_mailbox(self, page) -> None:
+        """Send the tab to Nachrichten when it is elsewhere on the site. The
+        first time in a run, a tab already there is also waited on until its
+        rows hold still."""
+        site.open_postbox(page, settle=not getattr(self, "_settled", False))
+        self._settled = True
 
     def _stop_listing(self, error: site.ListStopped) -> None:
         self.write_failure("read the documents list", "the list stopped partway",
@@ -339,6 +352,7 @@ class App:
         listing.started(self)
         try:
             page = self.page()
+            self._open_mailbox(page)
             raw = site.collect_documents(page,
                                          keep=scope.period_filter(self.args, self.config),
                                          config=self.config)
@@ -471,6 +485,9 @@ class App:
                                distinguisher=(doc.document_id or "")[-6:])
         if out_path.name != filename:
             self.stats["duplicate_filenames"] += 1
+        # A Resume reads no list first, so the tab is sent to the mailbox
+        # here too. Nothing moves when it is there already.
+        self._open_mailbox(page)
         try:
             saved = site.download_document(page, doc.title, doc.date, out_path,
                                            occurrence=doc.occurrence,
@@ -497,7 +514,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
@@ -622,8 +640,8 @@ class App:
             print(f"{d.date}  {d.summary}  left for a download by hand, as its title "
                   "reads like an account action.")
         self.stats["by_hand"] += len(held)
-        docs = [d for d in self._select() if not self._already_done(d)]
-        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))
+        docs, waiting = listing.resume_batch(self)
+        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting)
 
     def cmd_rename(self):
         """Rename what is already downloaded, without downloading it again.

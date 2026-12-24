@@ -30,16 +30,26 @@ new documents can go straight into Paperless. Both are free.
 
 ![The PaperPull control panel's Accounts page on the sample archive, each provider with its status and one button. Every name and amount is invented.](docs/panel.png)
 
-**Watch it:** a [77-second demo](https://youtu.be/TfeOMngCgLM) on the real panel with made-up accounts. **Website:** [paperpull.net](https://paperpull.net), with the [getting-started guide](https://paperpull.net/guide.html), the [provider directory](https://paperpull.net/providers.html), the [Paperless-ngx tutorial](https://paperpull.net/paperless.html) and the [FAQ](https://paperpull.net/faq.html) (the most asked questions are also [below](#faq)). **Download:** the [latest release](https://github.com/rheeloaded/paperpull/releases/latest), Windows 10 or 11 and macOS on Apple Silicon or Intel, Linux from source. **Self-hosting** takes the Docker image `ghcr.io/rheeloaded/paperpull-server` and [three steps](#paperpull-server).
+**Watch it:** a [77-second demo](https://youtu.be/TfeOMngCgLM) on the real panel with made-up accounts. **Website:** [paperpull.net](https://paperpull.net), with the [getting-started guide](https://paperpull.net/guide.html), the [provider directory](https://paperpull.net/providers.html), the [Paperless-ngx tutorial](https://paperpull.net/paperless.html) and the [FAQ](https://paperpull.net/faq.html) (the most asked questions are also [below](#faq)). **Download:** the [latest release](https://github.com/rheeloaded/paperpull/releases/latest), Windows 10 or 11 and macOS on Apple Silicon or Intel, and Ubuntu 24.04 LTS amd64. See the [Ubuntu install guide](docs/install-ubuntu.md). **Self-hosting** takes the Docker image `ghcr.io/rheeloaded/paperpull-server` and [three steps](#paperpull-server).
+
+## Help PaperPull support your bank, store, or service.
+
+1. **Help someone add it.** Record how you reach a document and help test
+   the result. No AI subscription or programming required.
+   [Start here](docs/contribute/README.md).
+2. **Build it with your AI assistant.** Your assistant handles the technical
+   work while you sign in yourself, show where documents are and check the
+   results. [See what you need](docs/contribute/README.md#build-it-with-your-ai-assistant).
 
 ## Get started
 
 1. Download PaperPull from the
    [newest release](https://github.com/rheeloaded/paperpull/releases/latest),
    `PaperPull-<version>-setup.exe` for Windows, or the `.dmg` for your Mac
-   (`arm64` for Apple Silicon, `x86_64` for Intel). For a NAS or home
-   server it is [PaperPull Server](#paperpull-server), and on Linux it runs
-   from a checkout ([Quick start](#quick-start)).
+   (`arm64` for Apple Silicon, `x86_64` for Intel), or
+   `paperpull_<version>_amd64.deb` for [Ubuntu 24.04 LTS](docs/install-ubuntu.md).
+   For a NAS or home server, use [PaperPull Server](#paperpull-server).
+   You can also run [from source](#quick-start).
 2. Open it. The control panel opens on a welcome screen, where
    **Open the sample** shows what PaperPull makes from invented accounts
    before you sign in to anything.
@@ -74,9 +84,9 @@ signed installer and automatic updates. Or download it free from the
 [Releases page](https://github.com/rheeloaded/paperpull/releases). Nothing
 is held back from the free build. See [Support](#support).
 
-One hundred two providers are supported today, all built on the same pattern.
-Fourteen more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
-Hanseatic Bank, Republic Services, comdirect and AOK, are built and
+One hundred three providers are supported today.
+Seventeen more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
+Hanseatic Bank, Republic Services, comdirect, AOK, CHECK24, BW-Bank and norisbank, are built and
 waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/28),
 [#45](https://github.com/rheeloaded/paperpull/issues/45),
 [#53](https://github.com/rheeloaded/paperpull/issues/53),
@@ -88,11 +98,18 @@ waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/2
 [#208](https://github.com/rheeloaded/paperpull/issues/208),
 [#286](https://github.com/rheeloaded/paperpull/issues/286),
 [#259](https://github.com/rheeloaded/paperpull/issues/259),
-[#303](https://github.com/rheeloaded/paperpull/issues/303), Trade Republic and Raisin have no issue yet), and CIBC,
-MBNA and CHECK24 are first shells waiting for a tester to Record a trip to a document
+[#303](https://github.com/rheeloaded/paperpull/issues/303),
+[#290](https://github.com/rheeloaded/paperpull/issues/290),
+[#173](https://github.com/rheeloaded/paperpull/issues/173),
+[#294](https://github.com/rheeloaded/paperpull/issues/294), Trade Republic and Raisin have no issue yet), and CIBC,
+MBNA, Progressive, Office Depot, Sam's Club and Rocket Mortgage are first
+shells waiting for a tester to Record a trip to a document
 ([#204](https://github.com/rheeloaded/paperpull/issues/204),
 [#205](https://github.com/rheeloaded/paperpull/issues/205),
-[#290](https://github.com/rheeloaded/paperpull/issues/290)):
+[#369](https://github.com/rheeloaded/paperpull/issues/369),
+[#370](https://github.com/rheeloaded/paperpull/issues/370),
+[#371](https://github.com/rheeloaded/paperpull/issues/371),
+[#387](https://github.com/rheeloaded/paperpull/issues/387)):
 
 <details>
 <summary>Every provider, with what it saves and how</summary>
@@ -124,7 +141,7 @@ MBNA and CHECK24 are first shells waiting for a tester to Record a trip to a doc
 | [`cetera`](apps/cetera) | Cetera (AdviceWorks) | United States | Brokerage account statements and quarterly performance reports, every account the client portal lists | **Built and run on a contributor's own account, 56 statements across four accounts and 5 reports listed.** The portal's own statement and report lists asked from inside the signed-in page, each PDF fetched the same way, nothing clicked |
 | [`chase`](apps/chase) | Chase (credit cards) | United States | Card statements | Real Edge/Chrome; per-card accordions + year picker |
 | [`chasebusiness`](apps/chasebusiness) | Chase Business (business document center) | United States | Business checking and business card statements, up to seven years | **Contributed by [@JasperDale19](https://github.com/JasperDale19), 10 checking statements and the business card's first statement saved on full runs.** One profile so far, so a debit account's statements are untested. Seven kinds of control pressed through the guard, real Edge/Chrome |
-| [`check24`](apps/check24) | CHECK24 (Kundenbereich) | Germany | Contracts, insurance policies, invoices, confirmations | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/check24/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in and nothing more, so Record can follow one trip to a document. Requested in [#290](https://github.com/rheeloaded/paperpull/issues/290) |
+| [`check24`](apps/check24) | CHECK24 (Kundenbereich) | Germany | Contracts, insurance policies, invoices, confirmations | **Untested, built from a tester's recording and not yet run on an account. Have one? [Help test it](apps/check24/README.md#help-test-it-no-programming-needed)** Opens the page of activities and each contract's own page by its address, in a tab of its own, and asks for each PDF at the address its contract gives, nothing pressed. A contract whose page is not of the recorded kind is passed over and counted, and the run ends as one that did not read the whole list. Requested in [#290](https://github.com/rheeloaded/paperpull/issues/290), recorded by [@OberstK](https://github.com/OberstK) |
 | [`cibc`](apps/cibc) | CIBC (Canadian Imperial Bank of Commerce) | Canada | Bank account, credit card and line of credit statements | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/cibc/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in and nothing more, so Record can follow one trip to a document, and a second recording for a credit card or line of credit whose statements open somewhere else. Requested in [#204](https://github.com/rheeloaded/paperpull/issues/204) |
 | [`citi`](apps/citi) | Citi (credit cards) | United States | Monthly card statements | Statements API from inside the page, nothing clicked; the site lists about two years online |
 | [`cloudflare`](apps/cloudflare) | Cloudflare | United States, may work elsewhere | Billing invoice PDFs | **Contributed by [@solkennedy](https://github.com/solkennedy), a full run saved the supported history on the contributor's account** ([#238](https://github.com/rheeloaded/paperpull/pull/238)). Reads the selected Dashboard account's paginated invoice history, nothing clicked. Checks the invoice number and date before filing each PDF. Invoices of Cloudflare's older billing system, or of one it does not know, are counted, not saved |
@@ -174,18 +191,23 @@ MBNA and CHECK24 are first shells waiting for a tester to Record a trip to a doc
 | [`paypal`](apps/paypal) | PayPal | United States, may work elsewhere | Monthly statements | **Built on the maintainer's own account, 25 statements.** The site's own statements list and download from inside the page, nothing clicked for a personal account, and three years are online |
 | [`norisbank`](apps/norisbank) | norisbank | Germany | Account statements and other Postfach PDFs you have already opened | **Untested beyond the contributor's own account.** Contributed by [@MelleD](https://github.com/MelleD) ([#296](https://github.com/rheeloaded/paperpull/pull/296)). Each row's own Herunterladen menu entry in Nachrichten, taken once its title, date and account match one row of the list. A row shown as unread waits until you open it at norisbank. Requested in [#294](https://github.com/rheeloaded/paperpull/issues/294) |
 | [`nwnatural`](apps/nwnatural) | NW Natural (Oregon and Washington natural gas) | United States | Monthly bills, the whole history the payment portal keeps | **Built and run on a contributor's own account, 84 bills listed and the newest saved by a Pilot.** Read from the Paymentus portal's Bill History and each bill's View address, from inside the tab you signed in with, nothing clicked. One account at a time |
+| [`officedepot`](apps/officedepot) | Office Depot | United States | Receipts | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/officedepot/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in and nothing more, so Record can follow one trip to one receipt. Requested in [#370](https://github.com/rheeloaded/paperpull/issues/370) |
 | [`paylocity`](apps/paylocity) | Paylocity | United States | **Pay statements** | Escher JSON API, enqueue-poll-fetch PDF; nothing clicked |
 | [`pge`](apps/pge) | PG&E (Pacific Gas and Electric) | United States | Billing statements | Salesforce portal with a paginated history. Contributed by [@appchamp](https://github.com/appchamp). Repaired in 0.37.1 and confirmed on a real account by [@watling777](https://github.com/watling777) ([#33](https://github.com/rheeloaded/paperpull/issues/33)) |
 | [`poppins`](apps/poppins) | Poppins Payroll | United States | **Pay stubs, W-2, W-3, Schedule H** | Household employers, server pages read by address, nothing clicked |
 | [`portlandgeneral`](apps/portlandgeneral) | Portland General Electric (Oregon) | United States | Monthly bills, the Detailed Bill PDF | **Built and run on a contributor's own account, 36 bills listed and the newest saved by a Pilot.** The list and each PDF are asked of PGE's own account API from inside the signed-in page, nothing clicked. One account at a time |
+| [`progressive`](apps/progressive) | Progressive | United States | Claims, policy documents, ID cards and letters | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/progressive/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in and nothing more, so Record can follow one trip to one document. Requested in [#369](https://github.com/rheeloaded/paperpull/issues/369) |
 | [`raisin`](apps/raisin) | Raisin (Weltsparen) | Germany | Deposit documents, statements, confirmations, contracts, tax certificates | **Untested, built without an account. Have one? [Help test it](apps/raisin/README.md#help-test-it-no-programming-needed)** The routes were first seen in [Habeas sources](https://github.com/habeas-dev/sources) (CC0). Every deposit's document list and each PDF are asked for from inside your signed-in dashboard with the page's own sign-in, nothing clicked, and each PDF is checked for Raisin and its own date before it is filed |
 | [`redcard`](apps/redcard) | Target RedCard / Circle Card (TD Bank) | United States | Billing statements | Statements table; per-year switcher |
 | [`renaultbank`](apps/renaultbank) | Renault Bank direkt | Germany | Statements, tax documents, confirmations and other Postfach and archive documents, and the PDF attachments of messages | **Contributed by [@MelleD](https://github.com/MelleD), run on the contributor's own account** ([#212](https://github.com/rheeloaded/paperpull/pull/212)). The Postfach's own API from inside the page, nothing clicked. An archive document and a message attachment were saved, and a whole run has not been reported yet. Requested in [#172](https://github.com/rheeloaded/paperpull/issues/172) |
 | [`republicservices`](apps/republicservices) | Republic Services (trash and recycling) | United States | Monthly invoices | **Untested, built from [@crazyhorse90210](https://github.com/crazyhorse90210)'s recording without an account. Have one? [Help test it](apps/republicservices/README.md#help-test-it-no-programming-needed)** Reads the invoices the open invoices page shows, and presses only each invoice's own number link, taking the PDF from the tab it opens and checking it against every listed invoice. Requested in [#286](https://github.com/rheeloaded/paperpull/issues/286) |
 | [`robinhood`](apps/robinhood) | Robinhood | United States | Account statements, tax docs | "View More" pagination |
+| [`rocketmortgage`](apps/rocketmortgage) | Rocket Mortgage | United States | None yet | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/rocketmortgage/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in so Record can follow one trip to a document. Requested in [#387](https://github.com/rheeloaded/paperpull/issues/387) |
+| [`samsclub`](apps/samsclub) | Sam's Club | United States | Receipts | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/samsclub/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in and nothing more, so Record can follow one trip to one receipt. Requested in [#371](https://github.com/rheeloaded/paperpull/issues/371) |
 | [`santander`](apps/santander) | Santander 1Plus Visa Card (Openbank) | Germany | Card statements and other Postbox PDFs | **Untested beyond the contributor's own account.** Contributed by [@MelleD](https://github.com/MelleD) ([#279](https://github.com/rheeloaded/paperpull/pull/279)). A download may mark an unread document read at the bank. Each row's own download button in Postbox, Alle Dokumente, taken once its date, title and card match the list. Requested in [#177](https://github.com/rheeloaded/paperpull/issues/177) |
+| [`santanderus`](apps/santanderus) | Santander Bank | United States | Mortgage statements and tax forms, checking and savings statements | **Run in full on the contributor's own account.** Opens both statements pages by address and presses only each statement's own ID or PDF icon and the list's page arrows. One account so far. For the German Santander card, use `santander` |
 | [`sba`](apps/sba) | SBA (MySBA Loan Portal) | United States | Loan statements, 1098 | **Untested, built without an account. Have an SBA loan? [Help test it](apps/sba/README.md#help-test-it-no-programming-needed)** |
-| [`scalable`](apps/scalable) | Scalable Capital | Germany | Statements, securities documents, tax certificates and the other documents of the mailbox | **Untested, built from a tester's recording. Have an account? [Help test it](apps/scalable/README.md#help-test-it-no-programming-needed)** The mailbox's own list is heard when the page loads it, nothing clicked, and each document's file is asked for from inside the signed-in page. A document the mailbox shows as unread is never opened, since opening one marks it read, so it waits until you open it in Scalable yourself. One account at a time, the one the mailbox shows. Requested in [#170](https://github.com/rheeloaded/paperpull/issues/170) |
+| [`scalable`](apps/scalable) | Scalable Capital | Germany | Statements, securities documents, tax certificates and the other documents of the mailbox | **Untested, built from a tester's recording. Have an account? [Help test it](apps/scalable/README.md#help-test-it-no-programming-needed)** The mailbox's own list is heard when the page loads it, nothing clicked, and each document's file is asked for from inside the signed-in page. A document the mailbox shows as unread is never opened, since opening one marks it read, so it waits until you open it in Scalable yourself. One account at a time, the one the mailbox shows. Trade confirmations, which are never in the mailbox, are read from a portfolio's Transaktionen page when `read_trade_confirmations` is turned on. Requested in [#170](https://github.com/rheeloaded/paperpull/issues/170) |
 | [`schwab`](apps/schwab) | Charles Schwab | United States | Statements, tax forms, letters, trade confirmations | Ported by [@davidrudnick](https://github.com/davidrudnick); fresh live pilot pending |
 | [`sdge`](apps/sdge) | SDG&E (San Diego Gas & Electric) | United States | Monthly bills, about two years online | **Contributed by [@JasperDale19](https://github.com/JasperDale19), 8 bills saved on a full run.** Each bill fetched by its own address from Billing History, nothing clicked. One account per run, the one selected on the site |
 | [`shelbycounty`](apps/shelbycounty) | Shelby County Trustee (Memphis, TN) | United States | Property tax receipts, one per payment, and the current tax notice while a balance is due | **Contributed by [@JasperDale19](https://github.com/JasperDale19), 17 receipts across 16 tax years saved on a full run.** A public lookup with no sign-in, the parcel ID goes in config.json. The page builds each PDF itself and the app keeps it, one guarded press per document |
@@ -406,6 +428,8 @@ PaperPull.
 
 ## Quick start
 
+On Ubuntu 24.04 LTS amd64, start with the [Ubuntu install guide](docs/install-ubuntu.md).
+
 These steps are for the desktop app. The server's are
 [above](#paperpull-server).
 
@@ -459,10 +483,11 @@ such as `~/Documents/Amex`, is in your home folder. That holds wherever
 the run is started from, so a run started in another folder works in the
 app's folder, as the panel's runs do.
 
-`paperpull` is `paperpull.bat` on Windows and `./paperpull` on macOS and
-Linux, or `python paperpull.py` anywhere. In the installed Mac app it is
-`/Applications/PaperPull.app/Contents/Resources/paperpull`, and in the
-installed Windows app it is `paperpull.bat` in the folder PaperPull was
+From the checkout's root folder, `paperpull` is `paperpull.bat` on Windows,
+`./paperpull` on macOS and Linux, or `python paperpull.py` on any platform.
+The installed Mac app provides
+`/Applications/PaperPull.app/Contents/Resources/paperpull`. The installed
+Windows app provides `paperpull.bat` in the folder PaperPull was
 installed to, `%LOCALAPPDATA%\PaperPull` unless you chose another. Both work
 on the same installs the panel does. It finds the app by folder name,
 slug or provider, runs it on the right Python, and passes anything else
@@ -913,7 +938,8 @@ It runs in four places. There is no phone app.
   Windows 11 provides.
 - macOS, with one disk image for Apple Silicon and one for Intel. See
   [Windows and macOS](#windows-and-macos).
-- Linux, from source. See [Quick start](#quick-start).
+- [Ubuntu 24.04 LTS amd64](docs/install-ubuntu.md) from the release package.
+  Linux also runs [from source](#quick-start).
 - A NAS or home server, as [PaperPull Server](#paperpull-server) in Docker,
   on a machine with an Intel or AMD processor.
 
@@ -927,6 +953,9 @@ Store-signed install with no warning and updates through the Store, and it
 supports the project. It unlocks nothing. See [Support](#support).
 
 ### Which browser does it need?
+
+The Ubuntu package uses installed Google Chrome stable for provider sign-in.
+The PaperPull panel opens in your usual browser. See the [Ubuntu install guide](docs/install-ubuntu.md).
 
 One from the Chromium family (Edge, Chrome, Brave, Vivaldi or Opera).
 Windows comes with Edge. On a Mac, install one of them, since Safari and
@@ -1008,19 +1037,19 @@ first version takes no programming (see
 ### What happens when a provider changes its website?
 
 That provider may stop working until it is repaired. Each provider is a
-small app of its own, and everything it knows about a site lives in one
-file, so a redesign breaks only that provider and the repair is usually
-small. Press **Get help** in its **More** menu, make a support report, and
+separate app, so a redesign usually affects only that provider. Press
+**Get help** in its **More** menu, make a support report, and
 [report it](https://github.com/rheeloaded/paperpull/issues/new?template=app-broke.yml).
 Documents you already saved stay saved.
 
 ### Is a support report safe to attach to an issue?
 
-Yes, it is built for that. **Make the report**, under **Get help** in a
+Check it first. **Make the report**, under **Get help** in a
 provider's **More** menu, saves a file whose name starts with `survey-`. It holds
-counts and states and no text from your account, and it is the file to
-attach. Never attach a password, a browser profile folder, a token or an
-unredacted statement to anything you post.
+counts and states. Read it in private. When unsure, describe the step
+that stopped and leave the file on your computer. Never attach a password,
+a browser profile folder, a token or an unredacted statement to anything
+you post.
 
 ### How do I know the download is genuine?
 
@@ -1054,30 +1083,18 @@ session only while the browser runs.
 
 ## Contributing a provider
 
-No one has accounts everywhere, so **PaperPull grows when people add the
-providers they use.** If a bank, card, brokerage, utility, telecom, or retailer
-you use isn't here yet, you're the ideal person to add it:
-
-- 📖 **[Adding a provider](docs/adding-a-provider.md)**, a step-by-step guide
-  (clone the closest app, rewrite one file, stay read-only, test, submit).
-- 📋 **[PROVIDERS.md](PROVIDERS.md)**, what's supported and what's requested;
-  claim one so nobody builds it twice.
-- 📥 Can't build it yourself? [Request a provider](https://github.com/rheeloaded/paperpull/issues/new/choose)
-  and someone with that account may pick it up.
-- 🎬 **[Testing a provider](docs/testing-a-provider.md)**, for people who have
-  the account but do not write code. Sign in, press **Record steps** in Get
-  help, click your way to one document, and send back what the app wrote
-  down. That is usually all
-  it takes to turn a scaffold into a working app.
-
-Every contribution keeps the **read-only, local, no-credentials** design, see
-[CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+[Start with the two choices](docs/contribute/README.md). Check
+[the provider list](PROVIDERS.md) and existing requests first.
+[Testing a provider](docs/testing-a-provider.md) walks through Record steps.
+For development, see [Adding a provider](docs/adding-a-provider.md),
+[App patterns](docs/app-patterns.md), [CONTRIBUTING.md](CONTRIBUTING.md)
+and [SECURITY.md](SECURITY.md).
 
 ## Status & roadmap
 
-- ✅ All **one hundred twenty-one** apps pass their tests, the one hundred two that are
-  supported, the sixteen still waiting for a tester and the CIBC, MBNA
-  and CHECK24 shells, 60,984 of them
+- ✅ All **one hundred twenty-six** apps pass their tests, the one hundred three that are
+  supported, the seventeen still waiting for a tester and the CIBC, MBNA,
+  Progressive, Office Depot, Sam's Club and Rocket Mortgage shells, 67,421 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).
@@ -1185,6 +1202,8 @@ found a bug and diagnosed it to the line.
 - [@dertbv](https://github.com/dertbv), three exporter and Navy Federal
   bugs, each diagnosed so exactly there was nothing to add, and the fix
   for Navy Federal Visa statements' closing date in 0.53.0 (#32).
+- [@ae-17](https://github.com/ae-17), the Santander Bank app, built and run
+  on their own mortgage, checking and savings statements.
 - [@liamrotheram](https://github.com/liamrotheram) and
   [@OberstK](https://github.com/OberstK), Amazon outside the United States.
 - [@jpfieber](https://github.com/jpfieber), who asked for eBay and became

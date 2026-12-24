@@ -170,7 +170,8 @@ from paperpull_core.not_shown import DAYS_KEY, asked_again, real_days, set_aside
 from paperpull_core.ports import is_example  # noqa: E402
 from paperpull_core.shared_folder import read_plain  # noqa: E402
 from paperpull_core.storage import (  # noqa: E402
-    DOCUMENT_DIGEST, document_digest, json_text, on_provider_site, sanitize_component, with_home)
+    DOCUMENT_DIGEST, account_folder_name, document_digest, json_text, on_provider_site,
+    sanitize_component, with_home)
 
 # The file this writes. Version 1 had one entry per folder and no people or
 # settings, and still imports.
@@ -245,6 +246,10 @@ PROVIDER_SKIP_FIELDS = {"Robinhood": ("undated_key", "source_url", "category", "
                         # and stops when the window shows another
                         # (amexbanking_docs.App._held_accounts).
                         "American Express Banking": ("account_token", "account_digits"),
+                        # A transaction's document set aside because it was
+                        # not its own is asked for again, yes or no
+                        # (scalable_docs.App._saved_before, #170).
+                        "Scalable Capital": ("ask_again",),
                         "Marin Water": ("document_id", "pdf_sha256"),
                         # A combined statement a run of 0.74.0 recorded once
                         # per account is saved once, found by the digest of
@@ -669,6 +674,11 @@ def settings_to_apply(install: Path, cfg: dict, settings: dict, check_pattern=No
             if not isinstance(value, str):
                 continue
             if value and (check_pattern is None or check_pattern(value)):
+                continue
+        if key == "home_account_folder":
+            # ING's folder is one name relative to the document kind, not
+            # a machine path. Never import a name the app would refuse.
+            if not isinstance(value, str) or (value and account_folder_name(value) != value):
                 continue
         if key == "owner":
             value = str(value or "").strip()[:80]

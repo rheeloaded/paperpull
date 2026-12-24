@@ -542,7 +542,7 @@ class App:
             return changed
         except OSError as e:
             log.info("the index could not take the carried titles yet, "
-                     "the next Discover tries again: %s", e)
+                     "the next Discover tries again: %s", type(e).__name__)
             return 0
 
     def _retire_unlisted(self, docs) -> int:
@@ -764,7 +764,7 @@ class App:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
+                log.error("Document download failed: %s", type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
@@ -841,7 +841,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
@@ -866,7 +867,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             attempt = self.paths.diagnostics / "download-attempt.json"
@@ -985,7 +987,6 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             scope = ", ".join(self.config.get("document_types", []))
             print(f"This downloads ALL available Golden 1 documents ({scope}).")
@@ -993,6 +994,7 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
+        self.stats["mode"] = mode_name
         self.cmd_discover(finish=False)
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
@@ -1005,8 +1007,8 @@ class App:
         # run that stopped before it had the whole list, it says so and stops
         # as a run that stopped, rather than call the run finished
         # (paperpull_core.listing).
-        docs = [d for d in self._select() if not self._already_done(d)]
-        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))
+        docs, waiting = listing.resume_batch(self)
+        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting)
 
 
     def cmd_rename(self):

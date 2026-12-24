@@ -31,8 +31,14 @@ def safe(url):
 
 
 class FakeFrame:
+    parent_frame = None
+
     def __init__(self, url=""):
         self.url = url
+        self.page = self
+
+    def locator(self, sel):
+        return type("L", (), {"count": lambda self: 0})()
 
 
 class FakePage:
@@ -67,6 +73,11 @@ class FakePage:
         self.bindings["__ppRecorderPost"](None, record)
 
     def emit(self, event, *args):
+        if event == "response":       # its request was sent first
+            try:
+                self.emit("request", args[0].request)
+            except Exception:
+                pass
         for h in self.handlers.get(event, []):
             h(*args)
 
@@ -77,7 +88,9 @@ class FakeResponse:
         self.headers = {"content-type": ctype}
         self.status = 200
         self._body = body
-        self.request = type("R", (), {"method": method, "post_data": post})()
+        self.request = type("R", (), {"method": method, "post_data": post, "resource_type": "xhr", "url": url,
+                                       "post_data_buffer": post.encode() if isinstance(post, str) else post,
+                                       "frame": FakeFrame("https://bank.example/accounts")})()
 
     def json(self):
         return self._body

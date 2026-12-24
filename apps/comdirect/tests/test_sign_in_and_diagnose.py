@@ -10,7 +10,9 @@ No browser is started. The page is a stand-in that writes down everything
 asked of it, and every address and title in it is invented.
 """
 import json
+import subprocess
 import sys
+from io import StringIO
 from pathlib import Path
 
 import pytest
@@ -20,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import storage  # noqa: F401  binds this provider's AppSpec
 import comdirect_docs as app_mod
 import comdirect_site as site
-from paperpull_core import run_reporting
+from paperpull_core import run_reporting, signin_watch
 from paperpull_core.recorder import Recorder
 
 # What a page can be asked that does something rather than read.
@@ -53,7 +55,15 @@ class Locator:
         return Locator(self.page, self.selector, 1, self.text)
 
     def inner_text(self, timeout=None):
+        self.page.asked.append(("inner_text", self.selector))
         return self.text
+
+    def evaluate(self, script, markers, *, timeout):
+        assert self.selector == "body" and script == site._CHALLENGE_JS
+        self.page.asked.append(("challenge", self.selector))
+        text = self.text.lower()[:2000]
+        title = self.page._title.lower()
+        return next((i for i, marker in enumerate(markers) if marker in title or marker in text), -1)
 
     def all_inner_texts(self):
         return [self.text] if self.text else []
@@ -82,6 +92,7 @@ class Page:
         return False
 
     def title(self):
+        self.asked.append(("title",))
         return self._title
 
     def locator(self, selector):
@@ -285,6 +296,61 @@ def test_the_sign_in_window_opens_the_request_address_and_says_to_open_the_postb
     assert "Sign in, open the PostBox (Postfach, at the top right)" in said
 
 
+@pytest.mark.parametrize("fragment", ["", "#documents"])
+def test_auto_start_checks_for_visible_rows_only_on_the_postbox(capsys, monkeypatch, tmp_path, fragment):
+    from playwright import sync_api
+
+    monkeypatch.setattr(sync_api.BrowserType, "connect_over_cdp", lambda self, url, *, no_defaults: None)
+    monkeypatch.setenv(run_reporting.MARK_ENV, "0" * 32)
+    signin_watch.announce(site.URLS["login"])
+    plan = json.loads(capsys.readouterr().out.split(" ", 2)[2])
+    assert plan["ready"]["instruction"] == "After signing in, open the PostBox (Postfach, at the top right)."
+    other_tabs = [
+        {"type": "page", "targetId": "overview", "url": site.BASE + "/itx/overview", "title": "Banking"},
+        {"type": "page", "targetId": "public", "url": "https://www.comdirect.de/itx/posteingangsuche",
+         "title": "Banking"},
+    ]
+    postbox = {"url": site.BASE + "/itx/posteingangsuche?view=all" + fragment, "title": "PostBox"}
+    local = "ws://127.0.0.1:9337/devtools/browser/example"
+    endpoint = local
+    connections = []
+    transcript = tmp_path / "cdp"
+    fake = {"endpoint": local, "tab": postbox, "otherTabs": other_tabs, "hidden": True,
+            "selector": site.ROWS, "transcript": str(transcript)}
+    stand_in = (Path(__file__).resolve().parents[3] / "core" / "tests" / "fixtures" /
+                "signin_watch_cdp.js").read_text(encoding="utf-8")
+    run = subprocess.run
+
+    def open_local(url, timeout):
+        assert url == "http://127.0.0.1:9337/json/version"
+        return StringIO(json.dumps({"webSocketDebuggerUrl": endpoint}))
+
+    def run_cdp(cmd, **options):
+        socket, ready, *_ = json.loads(options["input"])
+        connections.append(socket)
+        assert ready["selector"] == site.ROWS + ":visible"
+        assert ready["dialog_selectors"] == [site.ROWS, site.ROW_MENU]
+        options["env"]["PAPERPULL_TEST_CDP"] = json.dumps(fake)
+        return run([*cmd[:-1], stand_in + cmd[-1]], **options)
+
+    monkeypatch.setattr(app_mod.browser_launcher, "open_local", open_local)
+    monkeypatch.setattr(subprocess, "run", run_cdp)
+    monkeypatch.setattr(signin_watch, "_probe_ready_page",
+                        lambda port, ready, python: signin_watch._shows_ready_page(port, ready))
+    monkeypatch.setattr(signin_watch, "read_tabs", lambda port: [*other_tabs, postbox])
+    watch = signin_watch.Watch(plan)
+    for _ in range(signin_watch.SETTLED_LOOKS):
+        assert not watch.poll(9337)
+    fake["hidden"] = False
+    endpoint = "ws://elsewhere.example/devtools/browser/example"
+    assert not watch.poll(9337)
+    endpoint = local
+    assert watch.poll(9337)
+    assert connections == [local, local]
+    commands = transcript.read_text().splitlines()
+    assert commands.count("Target.attachToTarget") == commands.count("Runtime.evaluate") == 2
+
+
 def test_a_sign_in_window_that_never_opened_says_so_to_the_panel(tmp_path, monkeypatch):
     monkeypatch.setattr(app_mod.browser_launcher, "open_signin_browser",
                         lambda *a, **k: None)
@@ -323,6 +389,49 @@ def test_diagnose_never_writes_the_account_holders_name(tmp_path, capsys, monkey
     # of Diagnose holds to pressing nothing (test_postbox.py).
     assert not [a for a in page.asked if (a[0] in PRESSES and a[0] != "evaluate")
                 or a[0] == "goto"], page.asked
+
+
+def test_diagnose_checks_for_a_challenge_without_getting_the_body_or_title(tmp_path, monkeypatch):
+    app = _app(tmp_path, "--diagnose")
+    page = Page("https://kunde.comdirect.de/itx/a", rows=1,
+                text="Help panel with private words. Try again later.", title="Private title")
+    monkeypatch.setattr(app, "page", lambda: page)
+    monkeypatch.setattr(site, "dialog_block", lambda p: None)
+    app.cmd_diagnose()
+    assert not page.asked.did("inner_text")
+    assert not page.asked.did("title")
+    assert page.asked.did("challenge") == [("challenge", "body")]
+
+
+def test_a_back_button_in_a_help_panel_is_no_sign_of_another_page():
+    class Back:
+        def is_visible(self):
+            return True
+
+        def evaluate(self, script, selectors):
+            if script == "(el, sel) => !!el.closest(sel)":
+                return '[role="dialog"]' in selectors
+            assert script == site._BACK_WORDS_JS
+            return ""
+
+    class Controls:
+        def __init__(self, *items):
+            self.items = list(items)
+
+        def all(self):
+            return self.items
+
+    class PostBox:
+        def get_by_role(self, role, *, name):
+            return Controls(Back()) if role == "button" and name == site.PREV_LABEL else Controls()
+
+        def locator(self, selector):
+            return Controls()
+
+        def evaluate(self, script, selector):
+            return "Seite 1 von 1"
+
+    assert site._shows_more(PostBox(), 1) is False
 
 
 def test_the_survey_reads_the_open_page_and_does_nothing_on_it():

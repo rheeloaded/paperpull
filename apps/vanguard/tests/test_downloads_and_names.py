@@ -162,7 +162,7 @@ def test_resume_with_both_portals_in_the_archive_uses_only_the_selected_plan_or_
         url=f"https://ownyourfuture.vanguard.com/main/manage?planId={plan}" if plan
         else site.URLS["documents"])
     selected = []
-    monkeypatch.setattr(docs.listing, "resume", lambda _app, remaining, _process: selected.extend(remaining))
+    monkeypatch.setattr(app, "process", lambda remaining, **kw: selected.extend(remaining))
 
     app.cmd_resume()
     assert [d.account_id for d in selected] == [plan or legacy["account_id"]]

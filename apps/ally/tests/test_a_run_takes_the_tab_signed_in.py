@@ -95,7 +95,7 @@ def told_apart(fake_ally, monkeypatch):
                 for date, _shown, document_id in STATEMENTS]
 
     monkeypatch.setattr(site, "ally_collect_via_api", collected)
-    monkeypatch.setattr(site, "ally_collect_tax_via_api", lambda page: [])
+    monkeypatch.setattr(site, "ally_collect_tax_via_api", lambda page, **kw: [])
     return SITE
 
 

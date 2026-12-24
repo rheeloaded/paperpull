@@ -74,3 +74,38 @@ def test_the_hosts_the_browser_may_reach_are_the_ones_the_guards_take():
     for host in site.PRINT_ASSET_HOSTS:
         assert host in site.PRINT_HOSTS, host
     assert len(site.PRINT_HOSTS) == 2 * len(site.ALLOWED_HOSTS) + len(site.PRINT_ASSET_HOSTS)
+
+
+def test_ubuntu_asks_to_save_a_receipt_manually_when_primary_print_fails(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    app = target_receipts.App.__new__(target_receipts.App)
+    app.paths = SimpleNamespace(folder_for=lambda kind: tmp_path)
+    app.config = {"max_path_length": 240}
+    app.stats = {"failed": 0}
+    recorded = []
+    app._record_state = lambda purchase, state, **kw: recorded.append(kw)
+    purchase = SimpleNamespace(order_number="test", purchase_date="2026-01-01",
+                               summary="synthetic", purchase_type="online")
+    page = object()
+
+    def failed(*args):
+        raise ValueError("invented failure")
+
+    def headless(*args, **kwargs):
+        raise AssertionError("the Ubuntu package has no headless fallback")
+
+    app._capture_document = failed
+    monkeypatch.setattr(target_receipts.ubuntu, "installed", lambda: True)
+    monkeypatch.setattr(target_receipts, "build_pdf_filename", lambda *args, **kw: "test.pdf")
+    monkeypatch.setattr(target_receipts.receipt_pdf, "render_url_headless", headless)
+    monkeypatch.setattr(target_receipts.receipt_pdf, "restore_print", lambda page: None)
+    monkeypatch.setattr(site, "open_receipt_section", lambda page: True)
+    monkeypatch.setattr(site, "looks_signed_out", lambda page: False)
+    monkeypatch.setattr(site, "wait_for_receipt_content", lambda page: "receipt")
+    monkeypatch.setattr(site, "find_print_receipt_controls", lambda page: site.Controls())
+    monkeypatch.setattr(site, "not_this_purchase", lambda page, number: "")
+    assert app._save_receipt(page, purchase) is False
+    assert app.stats["failed"] == 1
+    assert recorded[-1]["notes"] == "Open the receipt in your sign-in window and save it manually."
+    assert recorded[-1]["notes"] in capsys.readouterr().out

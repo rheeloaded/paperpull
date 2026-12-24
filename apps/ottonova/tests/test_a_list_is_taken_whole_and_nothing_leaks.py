@@ -1186,13 +1186,107 @@ def test_why_a_list_was_not_whole_can_be_read_in_a_shared_file():
     assert [n for n in names if words.shape(n, own) != n] == []
 
 
-def test_a_discover_on_its_own_ends_with_what_was_not_read(tmp_path, monkeypatch):
-    app = make_app(tmp_path, "--discover")
-    ended = []
-    monkeypatch.setattr(app, "page", lambda: Page(lists()))
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
+def test_only_a_download_run_uses_the_partial_list_before_stopping(tmp_path, monkeypatch, mode):
+    from paperpull_core import listing
+    from paperpull_core.run_reporting import ListNotRead
+
+    app = make_app(tmp_path, "--" + mode)
+    answers = lists()
+    answers[0].headers = {"x-has-more": "true"}
+    monkeypatch.setattr(app, "page", lambda: Page(answers))
     monkeypatch.setattr(app, "check_session", lambda page: None)
-    monkeypatch.setattr(app, "_finish_listing", lambda: ended.append(1))
-    app.cmd_discover()
-    assert ended == []
-    app.cmd_discover(alone=True)
-    assert ended == [1]
+    processed = []
+    finished = []
+    finish = listing.finish_partial
+
+    def process(docs, dry_run=False):
+        assert app._listing_partial and listing.last(app) == listing.STOPPED
+        processed.extend(docs)
+
+    def finish_partial(run):
+        finished.append(run)
+        finish(run)
+
+    monkeypatch.setattr(app, "process", process)
+    monkeypatch.setattr(listing, "finish_partial", finish_partial)
+    with pytest.raises(ListNotRead):
+        if mode == "discover":
+            app.cmd_discover(alone=True)
+        elif mode == "pilot":
+            app.cmd_pilot()
+        else:
+            app.cmd_run(mode)
+    assert len(app.discovery.data) == 3
+    assert listing.last(app) == listing.STOPPED
+    assert len(processed) == (0 if mode == "discover" else 3)
+    assert finished == [app]
+
+
+def test_an_exception_from_a_download_leaves_only_its_kind(tmp_path, monkeypatch, caplog):
+    app = make_app(tmp_path, "--all")
+    doc = app_mod.Document(document_id=ident(1))
+    private = "invented-invoice.pdf"
+
+    def download(*args):
+        raise TimeoutError(f"timeout for {private}")
+
+    monkeypatch.setattr(app, "page", lambda: None)
+    monkeypatch.setattr(app, "download_one", download)
+    app.process([doc])
+    assert app.stats["failed"] == 1
+    assert "timeout" in caplog.text.lower()
+    assert private not in caplog.text
+    record = app.progress.get(doc.key)
+    assert "timeout" in record["notes"].lower()
+    assert private not in record["notes"]
+
+
+def test_an_invalid_pdf_leaves_no_private_validation_details(tmp_path, monkeypatch, capsys):
+    app = make_app(tmp_path, "--all")
+    doc = app_mod.Document(document_id=ident(1), category=storage.STATEMENT)
+    private = "invented-invoice.pdf"
+
+    def capture(page, profile_id, document_id, out_path):
+        out_path.write_bytes(b"%PDF-invented")
+        return True
+
+    monkeypatch.setattr(site, "download_document", capture)
+    monkeypatch.setattr(app, "check_session", lambda page: None)
+    monkeypatch.setattr(app, "_number_the_file", lambda doc, path: path)
+    monkeypatch.setattr(app_mod.receipt_pdf, "validate_pdf",
+                        lambda *a: SimpleNamespace(ok=False, reason=f"could not read {private}"))
+    app.download_one(None, doc, "settlement.pdf")
+    record = app.progress.get(doc.key)
+    assert record["state"] == "Needs Manual Review"
+    assert private not in record["notes"]
+    assert private not in capsys.readouterr().out
+
+
+def test_manual_review_keeps_a_file_that_took_the_chosen_name(tmp_path, monkeypatch):
+    app = make_app(tmp_path, "--all")
+    doc = app_mod.Document(document_id=ident(1), category=storage.STATEMENT)
+    chosen = app.paths.manual_review / "settlement.pdf"
+    unique_path = app_mod.unique_path
+
+    def capture(page, profile_id, document_id, out_path):
+        out_path.write_bytes(b"%PDF-invented")
+        return True
+
+    def name(folder, *args, **kwargs):
+        path = unique_path(folder, *args, **kwargs)
+        if path == chosen:
+            path.write_bytes(b"already there")
+        return path
+
+    monkeypatch.setattr(site, "download_document", capture)
+    monkeypatch.setattr(app, "check_session", lambda page: None)
+    monkeypatch.setattr(app, "_number_the_file", lambda doc, path: path)
+    monkeypatch.setattr(app_mod, "unique_path", name)
+    monkeypatch.setattr(app_mod.receipt_pdf, "validate_pdf",
+                        lambda *a: SimpleNamespace(ok=False, reason="PDF has no pages"))
+    app.download_one(None, doc, chosen.name)
+    saved = Path(app.progress.get(doc.key)["pdf_path"])
+    assert chosen.read_bytes() == b"already there"
+    assert saved.parent == chosen.parent and saved != chosen
+    assert saved.read_bytes() == b"%PDF-invented"

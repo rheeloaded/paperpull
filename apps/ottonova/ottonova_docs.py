@@ -607,10 +607,11 @@ class App:
         now = set(seen.get("profile_ids") or [])
         if len(ever) > 1 and ever - now:
             self._list_problems["late"] = len(ever - now)
-        if self._list_whole():
+        if not self._list_whole():
+            # Say why the list stopped at the end, after any downloads.
+            listing.read_partial(self, finish=False)
+        else:
             listing.read_whole(self)
-        # Otherwise the listing stays noted as one that did not end whole, and
-        # the run ends by saying what happened (_finish_listing).
         self.stats["discovered"] = len(self.discovery.data)
         if not quiet:
             dates = sorted(d["date"] for d in raw)
@@ -665,7 +666,7 @@ class App:
             print("  If it happens again, attach the file above to a new issue.")
         else:
             print("  If it happens again, use Get help, Make the report.")
-        raise listing.say_unread(self)
+        listing.finish_partial(self)
 
     def write_settlement_index(self) -> None:
         """One row for each settlement and claim it answers."""
@@ -782,8 +783,9 @@ class App:
                 listing.read_again_stopped(self, (
                     "The ottonova list could not be read again, so this run stops here."))
             except Exception as e:
-                log.error("Document download failed (%s)", type(e).__name__)
-                self._record(doc, State.FAILED, notes=str(e))
+                kind = failure.error_kind(e)
+                log.error("Document download failed (%s)", kind)
+                self._record(doc, State.FAILED, notes=f"Document download failed ({kind})")
                 self.stats["failed"] += 1
             self._delay()
 
@@ -802,27 +804,27 @@ class App:
             self.stats["failed"] += 1
             print("  Could not capture this document. Nothing was saved, and the next run tries it again.")
             return
-        out_path = self._number_the_file(doc, out_path)
+        saved_path = self._number_the_file(doc, out_path)
 
-        doc.pdf_path, doc.pdf_filename = str(out_path), out_path.name
+        doc.pdf_path, doc.pdf_filename = str(saved_path), saved_path.name
         self._record(doc, State.PDF_SAVED)
 
-        result = receipt_pdf.validate_pdf(out_path, self.config["min_pdf_bytes"])
+        result = receipt_pdf.validate_pdf(saved_path, self.config["min_pdf_bytes"])
         if not result.ok:
             self.stats["validation_failures"] += 1
-            quarantine = unique_path(self.paths.manual_review, out_path.name,
+            quarantine = unique_path(self.paths.manual_review, saved_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    saved_path, quarantine, self.config["max_path_length"])
             except OSError:
-                quarantine = out_path
+                quarantine = saved_path
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
-            self._record(doc, State.NEEDS_MANUAL_REVIEW,
-                         notes=f"PDF validation failed: {result.reason}")
+            self._record(doc, State.NEEDS_MANUAL_REVIEW, notes="PDF validation failed")
             self._write_row(doc, "Validation failed", "Needs Manual Review")
             self.write_failure('validate the saved pdf', 'the saved pdf did not validate')
             self.stats["manual_review"] += 1
-            print(f"  !! Validation failed ({result.reason}); moved to Manual Review.")
+            print("  !! PDF validation failed. Check the document marked Needs Manual Review.")
             return
 
         doc.pdf_size, doc.pdf_pages = result.size_bytes, result.page_count
@@ -830,7 +832,7 @@ class App:
         self._record(doc, State.COMPLETED)
         self.journal.checkpoint('a document is saved')
         self._write_row(doc, "Downloaded", "Completed")
-        self.stats["new_files"].append(str(out_path))
+        self.stats["new_files"].append(str(saved_path))
         if doc.date:
             self.stats["dates"].append(doc.date)
         if doc.category == doc_types.TAX:
@@ -839,7 +841,7 @@ class App:
             self.stats["statements"] += 1
         else:
             self.stats["other"] += 1
-        print(f"  Saved: {out_path.name}")
+        print(f"  Saved: {saved_path.name}")
 
     def _number_the_file(self, doc: Document, out_path: Path) -> Path:
         """Read the settlement's number off its first page and put it in the
@@ -962,8 +964,9 @@ class App:
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
-        docs = [d for d in self._select() if not self._already_done(d)]
-        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))
+        docs, waiting = listing.resume_batch(self)
+        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run),
+                       waiting=waiting)
         self.write_settlement_index()
 
     def cmd_rename(self):

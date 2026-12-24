@@ -76,6 +76,7 @@ class Page:
     def __init__(self, url, password=0, text="Overview", title="Banking"):
         self.url, self.password, self.text, self._title = url, password, text, title
         self.asked = Asked()
+        self.main_frame, self.frames = self, [self]
 
     def __getattr__(self, name):
         if name in PRESSES:

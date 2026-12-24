@@ -286,10 +286,11 @@ class App:
                 if p and str(p.stat().st_size) == str(old_size):
                     dest = unique_path(self.paths.manual_review, p.name,
                                        self.config["max_path_length"])
-                    p.replace(dest)
+                    dest = receipt_pdf.move_to_review(
+                        p, dest, self.config["max_path_length"])
                     note = f", the copy was moved to {dest.name} in Manual Review"
             except OSError as e:
-                log.info("could not move the copy for %s: %s", key, e)
+                log.info("could not move the copy: %s", type(e).__name__)
             print(f"  {date} held the {later} bill{note}")
             log.info("cleared wrong-year copy %s (the %s bill)", key, later)
 
@@ -562,7 +563,7 @@ class App:
         self.discovery.update(doc.key, patch, save=False)
         return 0
 
-    def cmd_discover(self, quiet: bool = False) -> int:
+    def cmd_discover(self, quiet: bool = False, *, finish: bool = True) -> int:
         # A listing that stops on the way, however it stops, is noted as one
         # that stopped, for Resume (paperpull_core.listing).
         listing.started(self)
@@ -574,14 +575,15 @@ class App:
             self.check_session(page)
             site.goto_documents(page)
         self.check_session(page)
-        docs = site.collect_download_docs(page)
+        unread = []
+        docs = site.collect_download_docs(page, unread=unread)
         for r in docs:
             n_new += self._record_rawdoc(r, site.BILLING_URL)
         # A record an earlier round made from a date the history does
         # not list (round two read the current bill's due date off the
         # billing center) is dropped, unless a file was downloaded for
         # it, which stays remembered so it is never fetched twice.
-        if docs:
+        if docs and not unread:
             listed = {r.date_text for r in docs}
             for key, rec in list(self.discovery.data.items()):
                 if rec.get("date") in listed:
@@ -596,10 +598,15 @@ class App:
 
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
-        listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
+        if unread:
+            print("\n!! The AT&T bill history could not be read whole.")
+            print("   " + unread[0].capitalize() + ".")
+            listing.read_partial(self, finish=finish)
+        else:
+            listing.read_whole(self)
 
-        if not quiet:
+        if not quiet and not unread:
             docs = [Document.from_dict(v) for v in self.discovery.data.values()]
             print(f"\nDiscovery complete. Documents known: {len(docs)}")
             by_cat = {}
@@ -694,7 +701,7 @@ class App:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
             except Exception as e:
-                log.exception("Failed on %s", doc.key)
+                log.error("Document download failed: %s", type(e).__name__)
                 self._record(doc, State.FAILED, notes=str(e))
                 self.stats["failed"] += 1
             self._delay()
@@ -770,7 +777,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
@@ -840,14 +848,16 @@ class App:
     def cmd_pilot(self):
         self.stats["mode"] = "pilot"
         print("PILOT MODE - limited supervised test run.\n")
-        self.cmd_discover()
+        self.cmd_discover(finish=False)
         docs = self._select(limit=self.config.get("pilot_count", 5))
         if not docs:
+            listing.finish_partial(self)
             print("\nNo documents in scope to pilot. Run --diagnose.")
             return
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
         self._pilot_report(docs)
+        listing.finish_partial(self)
 
     def _pilot_report(self, docs: List[Document]):
         print("\n" + "=" * 70)
@@ -879,7 +889,6 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             scope = ", ".join(self.config.get("document_types", []))
             print(f"This downloads ALL available AT&T documents ({scope}).")
@@ -887,10 +896,12 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
-        self.cmd_discover()
+        self.stats["mode"] = mode_name
+        self.cmd_discover(finish=False)
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
+        listing.finish_partial(self)
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
@@ -898,8 +909,8 @@ class App:
         # run that stopped before it had the whole list, it says so and stops
         # as a run that stopped, rather than call the run finished
         # (paperpull_core.listing).
-        docs = [d for d in self._select() if not self._already_done(d)]
-        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))
+        docs, waiting = listing.resume_batch(self)
+        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting)
 
 
     def cmd_rename(self):

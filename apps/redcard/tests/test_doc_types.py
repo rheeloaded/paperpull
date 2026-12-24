@@ -3,6 +3,8 @@ safety guard."""
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import storage  # binds this provider's AppSpec
@@ -134,3 +136,46 @@ def test_a_scoped_run_never_clicks_a_past_year_it_will_throw_away(monkeypatch):
     clicked.clear()
     site.collect_download_docs(Page(), keep=None)
     assert clicked == ["2025", "2024", "2023"]
+
+
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
+    from unittest.mock import Mock
+
+    import redcard_docs
+    from paperpull_core import listing, testkit
+
+    page = Mock(url="https://rcam.target.com/statements")
+    page.get_by_role.return_value.count.return_value = 1
+    page.get_by_role.return_value.first.click.side_effect = TimeoutError
+    app = testkit.receipt_app(redcard_docs, tmp_path, default_start_date="")
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "_row_dates", lambda page: ["2025-06-30"])
+    monkeypatch.setattr(site, "_year_buttons", lambda page: ["2024"])
+
+    testkit.check_partial_listing(app, mode)
+    assert len(app.discovery.data) == 1
+    assert listing.last(app) == listing.STOPPED
+
+
+@pytest.mark.parametrize("button_still_offered", [True, False])
+def test_a_selected_empty_year_finishes_whole(tmp_path, monkeypatch, button_still_offered):
+    from unittest.mock import Mock
+    import redcard_docs
+    from paperpull_core import listing, testkit
+
+    page = Mock(url="https://rcam.target.com/statements")
+    button = page.get_by_role.return_value
+    button.count.side_effect = [1, int(button_still_offered)]
+    app = testkit.receipt_app(redcard_docs, tmp_path, default_start_date="")
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "_row_dates", lambda page: [])
+    monkeypatch.setattr(site, "_year_buttons", lambda page: ["2024"])
+
+    app.cmd_discover(quiet=True, finish=False)
+    button.first.click.assert_called_once()
+    assert listing.last(app) == (listing.STOPPED if button_still_offered else listing.COMPLETE)

@@ -180,6 +180,7 @@ def started(app) -> None:
     # could not be written leaves an older listing's on disk.
     try:
         app._listing_before = _NOT_STARTED
+        app._listing_partial = False
     except Exception:
         pass
     if _note(app, False, before=before, scoped=scoped(app), **{WHOLE_AT: _whole_at(app)}):
@@ -511,22 +512,57 @@ def after_resume(app) -> None:
         raise ListNotRead(_whole_run(app))
 
 
-def resume(app, remaining, process, noun: str = "documents") -> None:
+def resume_batch(app, pending=None, *, select=None):
+    """The documents to take this run and how many the limit leaves waiting.
+
+    Most selectors can give their whole list in order with limit=0. Those
+    that choose or group differently with a limit filter through pending_for
+    before applying their own limit. A selector that already leaves out
+    finished documents can pass its unbounded list as pending.
+    """
+    if select is not None:
+        count = 0
+
+        def pending_for(docs):
+            nonlocal count
+            docs = [d for d in docs if not app._already_done(d)]
+            count = len(docs)
+            return docs
+
+        batch = select(pending_for=pending_for)
+        return batch, count - len(batch)
+
+    if pending is None:
+        pending = [d for d in app._select(limit=0) if not app._already_done(d)]
+    limit = app.args.max_docs
+    batch = pending[:limit] if limit else pending
+    return batch, len(pending) - len(batch)
+
+
+def say_waiting(waiting: int) -> None:
+    if waiting:
+        noun = "document" if waiting == 1 else "documents"
+        print(f"{waiting} {noun} left for another run because of the document limit.")
+
+
+def resume(app, remaining, process, noun: str = "documents", *, waiting: int = 0) -> None:
     """Resume, carrying on with `remaining`, the documents in scope that the
-    last lists hold and that are not done, by handing them to `process`."""
+    last lists hold and that are not done, by handing them to `process`.
+    `waiting` counts the documents left out by this run's limit."""
     cut_short = before_resume(app, noun)
-    if not remaining and not cut_short:
+    if not remaining and not cut_short and not waiting:
         # Not "saved", since a document done with may be one set aside for a
         # look or one the provider had no file for.
         print("Nothing to continue, since nothing listed is left to download." if under_panel()
               else "Nothing to resume - everything in scope is complete.")
         return
+    say_waiting(waiting)
     if remaining:
         n = len(remaining)
         print(f"Continuing with {n} {'document' if n == 1 else 'documents'} left." if under_panel()
               else f"Resuming: {n} document(s) remaining.")
         process(remaining)
-    else:
+    elif cut_short and not waiting:
         print(f"Nothing left to {'continue' if under_panel() else 'resume'} from the {noun} listed so far.")
     after_resume(app)
 
@@ -556,15 +592,31 @@ def read_again_stopped(app, said: str = "") -> None:
 
 
 def say_unread(app) -> ListNotRead:
-    """The last words of a stop for a list read again while the documents
-    were taken, after the stop's own and once started() has noted the
-    listing as one that stopped, and the ListNotRead to leave on. They say
-    which run reads the list first, as the run's scope has it.
+    """The last words of a list stop, after the app has named the cause
+    and started() has noted the listing as one that stopped. Returns the
+    ListNotRead to leave on and says which run reads the list first.
     pressing.stop_run says them for a stop made with list_unread."""
     whole_run = _whole_run(app)
     print("   Everything saved so far is kept. Look at the browser window, then run")
     print("   %s, either of which reads the list first." % whole_run)
     return ListNotRead(whole_run)
+
+
+def read_partial(app, *, finish: bool) -> None:
+    """Keep the listing stopped after saving the rows that came in.
+
+    Discover stops here. A command that will use the rows calls
+    finish_partial after processing them.
+    """
+    app._listing_partial = True
+    if finish:
+        finish_partial(app)
+
+
+def finish_partial(app) -> None:
+    """Report a partial listing made in this run, even after downloads."""
+    if getattr(app, "_listing_partial", False):
+        raise say_unread(app)
 
 
 def read_again_first(app, noun: str = "purchases") -> bool:

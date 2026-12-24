@@ -141,6 +141,8 @@ STAND_INS = {
 GIVEN = {
     ("ibkr", "documents_total"): {"why": []},
     ("newrez", "documents_recognized"): {"walk": {}},
+    # The monthly survey on a sign-in page gives the reader no list.
+    ("paypal", "documents_recognized"): {"monthly": None},
     # The label of the card the walk is on, read off the page before the
     # list. A sign-in page shows none, and the label only names the rows.
     ("amex", "collected"): {"account": ""},

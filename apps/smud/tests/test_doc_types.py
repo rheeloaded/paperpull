@@ -9,6 +9,8 @@ import inspect
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import storage  # noqa: F401  binds the AppSpec
@@ -155,3 +157,51 @@ def test_a_greeting_never_carries_the_persons_name():
     assert site.redact("Welcome, ALEX Account 123456789") == "Welcome, [name] #########"
     assert site.redact("Good evening!") == "Good evening!"
     assert site.redact("Welcome back") == "Welcome back"
+
+
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
+    from unittest.mock import Mock
+
+    import smud_docs
+    from paperpull_core import listing, testkit
+
+    def open_page(url, **kwargs):
+        if url == site.ARCHIVE_URL:
+            raise TimeoutError
+
+    def read_rows(page, docs, seen):
+        docs.append(site.RawDoc(title="Monthly Statement", date_text="2025-06-30",
+                                kind="statement"))
+
+    page = Mock(**{"goto.side_effect": open_page})
+    app = testkit.receipt_app(smud_docs, tmp_path, default_start_date="")
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "_read_bill_rows", read_rows)
+
+    testkit.check_partial_listing(app, mode)
+    assert len(app.discovery.data) == 1
+    assert listing.last(app) == listing.STOPPED
+
+
+@pytest.mark.parametrize("challenge, status", [(False, 200), (True, 200), (False, 503)])
+def test_an_empty_archive_finishes_whole_unless_the_page_failed(tmp_path, monkeypatch, challenge, status):
+    from unittest.mock import Mock
+    import smud_docs
+    from paperpull_core import listing, testkit
+
+    page = Mock(url=site.ARCHIVE_URL)
+    page.goto.return_value.status = status
+    app = testkit.receipt_app(smud_docs, tmp_path, default_start_date="")
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "dismiss_overlay", lambda page: None)
+    monkeypatch.setattr(site, "looks_signed_out", lambda page: False)
+    monkeypatch.setattr(site, "detect_security_challenge", lambda page: challenge)
+    monkeypatch.setattr(site, "_read_bill_rows", lambda page, docs, seen: None)
+
+    app.cmd_discover(quiet=True, finish=False)
+    assert listing.last(app) == (listing.STOPPED if challenge or status == 503 else listing.COMPLETE)

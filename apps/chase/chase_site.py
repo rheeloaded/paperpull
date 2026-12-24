@@ -109,6 +109,7 @@ DOCUMENT_URL_CANDIDATES = [URLS["documents"], URLS["documents_alt"],
 
 LOGIN_URL_MARKERS = ["/logon", "/login", "/signin", "/sign-in", "/auth/logon",
                      "/idp", "/mfa", "/verify", "chase.com/web/auth#/logon"]
+SIGNED_IN_PATHS = ("/web/auth/dashboard",)
 
 # ---------------------------------------------------------------------------
 # HARD SAFETY GUARD - never click anything matching this. Tuned for a bank.

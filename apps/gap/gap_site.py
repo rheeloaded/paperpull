@@ -321,7 +321,7 @@ def _order_link_count(page) -> int:
 
 
 def scroll_all_orders(page, max_rounds: int = 20, delay_ms: int = 1200,
-                      stable_rounds: int = 3) -> int:
+                      stable_rounds: int = 3, *, unread=None) -> int:
     """Scroll the order-history page until it stops adding orders.
 
     Gap renders ~5 orders and appends more as you scroll. Returns the final
@@ -335,6 +335,8 @@ def scroll_all_orders(page, max_rounds: int = 20, delay_ms: int = 1200,
             try:
                 page.evaluate("() => window.scrollBy(0, 3000)")
             except Exception:
+                if unread is not None:
+                    unread.append("the order history could not be scrolled")
                 break
         page.wait_for_timeout(delay_ms)
         count = _order_link_count(page)
@@ -511,7 +513,7 @@ def collect_cards(page, purchase_type: str = "") -> List[RawCard]:
     try:
         raw = page.evaluate(_COLLECT_CARDS_JS) or []
     except Exception as e:
-        log.warning("Card collection failed: %s", e)
+        log.warning("Card collection failed: %s", type(e).__name__)
         raw = []
     cards: List[RawCard] = []
     for r in raw:
@@ -929,7 +931,7 @@ def isolate_receipt(page) -> bool:
     try:
         ok = bool(page.evaluate(_ISOLATE_RECEIPT_JS))
     except Exception as e:
-        log.warning("Receipt isolation failed: %s", e)
+        log.warning("Receipt isolation failed: %s", type(e).__name__)
         return False
     if ok:
         page.wait_for_timeout(300)

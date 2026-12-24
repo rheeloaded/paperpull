@@ -34,6 +34,7 @@ from paperpull_core import saved_copy
 from paperpull_core import tabs
 from paperpull_core.journal import Journal
 from paperpull_core.api_census import Requests
+from paperpull_core.redact import mask_owner
 from paperpull_core.run_reporting import (NEW_LIST_NOTE, NOTHING_OPENED, NOTHING_RECORDED,
                                           after_sign_in, lists_what_it_saved, not_signed_in, report_run_result)
 
@@ -51,9 +52,10 @@ from paperpull_core import doc_types, receipt_pdf
 from paperpull_core import browser as browser_launcher
 import citi_site as site
 from paperpull_core.models import State
+from paperpull_core.doc_types import INSURANCE, OTHER, STATEMENT, TAX, YEAR_END
 from paperpull_core.keys import account_component as _account_component
 from paperpull_core.keys import migrate_account_keys as _migrate_account_keys
-from paperpull_core.words import Fixed, shape_tree, words_for, write_shaped
+from paperpull_core.words import Fixed, _fixed_fields, shape_tree, words_for, write_shaped
 from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, JsonStore, Paths,
                      atomic_write_text, build_pdf_filename, load_config,
                      now_iso, sanitize_component, unique_path)
@@ -531,7 +533,7 @@ class App:
         self.progress.save()
         return marked
 
-    def cmd_discover(self, quiet: bool = False) -> int:
+    def cmd_discover(self, quiet: bool = False, *, finish: bool = True) -> int:
         # A listing that stops on the way, however it stops, is noted as one
         # that stopped, for Resume (paperpull_core.listing).
         listing.started(self)
@@ -571,21 +573,20 @@ class App:
             log.info("Statements no longer listed: %d", unlisted)
         self.discovery.save()
 
+        self.stats["discovered"] = len(self.discovery.data)
         if listed.unread:
             # Citi has answered with an empty list and no request date while
             # its page showed requested statements. That is a list not read,
             # never "none requested", so the listing is not noted whole and
             # Resume says so.
             print(f"\n!! Citi did not give the requested statements list for "
-                  f"{len(listed.unread)} card(s). The regular statements are listed. "
-                  "Run Pilot or Run All again later to read the requested ones.")
-        # The whole list is in, and only now may a Resume that carries on
-        # from it call the run finished (paperpull_core.listing).
-        if not listed.unread:
+                  f"{len(listed.unread)} card(s). The regular statements are listed.")
+            if listed.failed:
+                listing.read_partial(self, finish=finish)
+        else:
             listing.read_whole(self)
-        self.stats["discovered"] = len(self.discovery.data)
 
-        if not quiet:
+        if not quiet and not listed.unread:
             docs = [Document.from_dict(v) for v in self.discovery.data.values()]
             print(f"\nDiscovery complete. Documents known: {len(docs)}")
             by_cat = {}
@@ -681,7 +682,7 @@ class App:
     def process(self, docs: List[Document], dry_run: bool = False):
         for i, doc in enumerate(docs, 1):
             print(f"\n[{i}/{len(docs)}] {doc.date or '(no date)'}  "
-                  f"{doc.category}  {doc.summary}")
+                  f"{doc.category}  {mask_owner(doc.summary)}")
             if self._unlisted(doc, dry_run=dry_run):
                 # Not done, and never said to be. Citi no longer offers it.
                 print("  Citi no longer lists this statement, so it is skipped. "
@@ -694,7 +695,7 @@ class App:
                 continue
             filename = build_pdf_filename(doc.date, doc.summary, "", record=doc)
             if dry_run:
-                print(f"  DRY RUN - would save: {filename}")
+                print("  DRY RUN - would save:", mask_owner(f"{filename}"))
                 continue
             # Which document the run is on, so a failure file says how far
             # it got and whether it ever reached a second one.
@@ -781,7 +782,7 @@ class App:
                 print(f"  !! {opened.reason}. Marked for manual review.")
                 return
             out_path = opened.pdf
-            log.info("Opened the ZIP for %s", doc.title)
+            log.info("Opened the ZIP for %s", mask_owner(doc.title))
 
         doc.pdf_path, doc.pdf_filename = str(out_path), out_path.name
         self._record(doc, State.PDF_SAVED)
@@ -792,7 +793,8 @@ class App:
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
@@ -820,7 +822,7 @@ class App:
             self.stats["statements"] += 1
         else:
             self.stats["other"] += 1
-        print(f"  Saved: {out_path.name}")
+        print(f"  Saved: {mask_owner(out_path.name)}")
 
     # -- records -----------------------------------------------------------
 
@@ -862,14 +864,16 @@ class App:
     def cmd_pilot(self):
         self.stats["mode"] = "pilot"
         print("PILOT MODE - limited supervised test run.\n")
-        self.cmd_discover()
+        self.cmd_discover(finish=False)
         docs = self._select(limit=self.config.get("pilot_count", 5))
         if not docs:
+            listing.finish_partial(self)
             print("\nNo documents in scope to pilot. Run --diagnose.")
             return
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
         self._pilot_report(docs)
+        listing.finish_partial(self)
 
     def _pilot_report(self, docs: List[Document]):
         print("\n" + "=" * 70)
@@ -880,16 +884,16 @@ class App:
             rec = self.progress.get(d.key) or {}
             state = rec.get("state", "?")
             print(f"\n  {rec.get('date', d.date)}  {rec.get('category', d.category)}")
-            print(f"    Title:  {rec.get('title', d.title)[:70]}")
+            print(f"    Title:  {mask_owner(rec.get('title', d.title))[:70]}")
             print(f"    State:  {state}   [{rec.get('confidence', '')}]")
-            print(f"    PDF:    {rec.get('pdf_filename', '(none)')}"
+            print(f"    PDF:    {mask_owner(str(rec.get('pdf_filename', '(none)')))}"
                   f"  ({rec.get('pdf_size', '?')} bytes, {rec.get('pdf_pages', '?')} pages)")
             # A Download again that saved nothing kept the saved copy's
             # record as it was, so it is said here (paperpull_core.saved_copy).
             if saved_copy.tried(self, d.key):
-                problems.append(f"{d.key}: {saved_copy.tried(self, d.key)}")
+                problems.append(f"{mask_owner(d.key)}: {saved_copy.tried(self, d.key)}")
             if state != State.COMPLETED.value:
-                problems.append(f"{d.key}: {state} - {rec.get('notes', '')}")
+                problems.append(f"{mask_owner(d.key)}: {state} - {rec.get('notes', '')}")
         print("\n" + "-" * 70)
         if problems:
             print("Needs attention:")
@@ -901,7 +905,6 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             scope = ", ".join(self.config.get("document_types", []))
             print(f"This downloads ALL available Citi documents ({scope}).")
@@ -909,10 +912,12 @@ class App:
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
-        self.cmd_discover()
+        self.stats["mode"] = mode_name
+        self.cmd_discover(finish=False)
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
+        listing.finish_partial(self)
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
@@ -920,8 +925,8 @@ class App:
         # run that stopped before it had the whole list, it says so and stops
         # as a run that stopped, rather than call the run finished
         # (paperpull_core.listing).
-        docs = [d for d in self._select() if not self._already_done(d)]
-        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run))
+        docs, waiting = listing.resume_batch(self)
+        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting)
 
 
     def cmd_rename(self):
@@ -1059,7 +1064,7 @@ class App:
         page = self.page()
         info = {"timestamp": now_iso(),
                 "note": Fixed("What the Citi statements page and its API look like, "
-                              "so the site layer can be repaired against it.")}
+                               "so the site layer can be repaired against it.")}
         try:
             found = site.goto_documents(page)
             info["documents_page_found"] = found
@@ -1076,28 +1081,31 @@ class App:
                               ("pdf links", "a[href*='.pdf']"),
                               ("download attrs", "a[download]")]:
                 try:
-                    info["row_counts"][name] = page.locator(sel).count()
+                    info["row_counts"][Fixed(name)] = page.locator(sel).count()
                 except Exception as e:
-                    info["row_counts"][name] = f"ERR {e}"
+                    info["row_counts"][Fixed(name)] = f"ERR {e}"
             found_docs = site.collect_download_docs(page) if found else []
-            info["documents_recognized"] = [{"date": b.date_text, "kind": b.kind,
-                                             "account": site.redact(b.account)}
-                                            for b in found_docs[:40]]
+            info["documents_recognized"] = [
+                _fixed_fields(date=b.date_text, kind=b.kind, account=site.redact(b.account))
+                for b in found_docs[:40]]
             docs = site.collect_documents(page)
             info["rows_collected"] = len(docs)
             info["samples"] = []
             for d in docs[:12]:
                 cat, summ, conf = doc_types.classify_document(d.title, self.rules)
+                if cat in (STATEMENT, TAX, YEAR_END, INSURANCE, OTHER):
+                    cat = Fixed(cat)
                 date, period = site.parse_period_date(d.text or d.title)
-                info["samples"].append({
-                    "title": d.title[:90], "href": (d.href or "")[:100],
-                    "text": (d.text or "").replace("\n", " | ")[:160],
-                    "category": cat, "summary": summ, "date": date, "period": period})
+                info["samples"].append(_fixed_fields(
+                    title=d.title[:90], href=(d.href or "")[:100],
+                    text=(d.text or "").replace("\n", " | ")[:160],
+                    category=cat, summary=summ, date=date, period=period))
         except Exception as e:
             info["error"] = str(e)[:300]
         out = self.paths.diagnostics / "diagnose-documents.json"
+        info = _fixed_fields(**info)
         write_shaped(out, info, words)
-        print(f"Wrote {out}")
+        print(f"Wrote {mask_owner(str(out))}")
         print("  That is the detailed file, for repairing this provider. Any word")
         print("  in it that is not on PaperPull's fixed list is written as its")
         print("  shape, a for a letter and 9 for a digit, so it can be attached")

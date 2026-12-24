@@ -644,12 +644,14 @@ def test_list_cards_and_current_card_label(open_page):
     assert label == "Blue Cash Everyday (12345)"
 
 
-def test_two_cards_with_same_name_and_no_number_stops_the_run(browser):
+def test_the_switcher_lists_both_options_with_the_same_name_and_no_number(browser):
     ctx = browser.new_context()
     pg = ctx.new_page()
     pg.set_content(HTML_SAME_NAME_NO_NUMBER)
-    with pytest.raises(pressing.Stop):
-        site.list_cards(pg)
+    cards = site.list_cards(pg)
+    assert [c["tid"] for c in cards] == ["simple_switcher_product_option_CARD_1",
+                                         "simple_switcher_product_option_CARD_2"]
+    assert [(c["label"], c["digits"]) for c in cards] == [("Blue Cash Everyday", "")] * 2
     ctx.close()
 
 
@@ -732,7 +734,18 @@ def test_ensure_card_digits_extraction(monkeypatch):
     rather than mixing in product numbers like 2% (#134)."""
     fake_page = SimpleNamespace()
     monkeypatch.setattr(site, "_current_card_digits", lambda p: "12345")
+    monkeypatch.setattr(site, "close_file_type_dialog", lambda p, quiet=False: None)
+    monkeypatch.setattr(site, "list_cards", lambda p: [{"digits": "12345"}])
     assert site.ensure_card(fake_page, "Blue Cash 2% Everyday (12345)") is True
+
+
+def test_ensure_card_reads_an_untagged_ending_when_the_switcher_lists_no_cards(monkeypatch):
+    display = SimpleNamespace(locator=lambda css: SimpleNamespace(count=lambda: 0),
+                              inner_text=lambda: "Bravo Card\n23456")
+    monkeypatch.setattr(site, "_switcher_selected_container", lambda page: display)
+    monkeypatch.setattr(site, "close_file_type_dialog", lambda page, quiet=False: None)
+    monkeypatch.setattr(site, "list_cards", lambda page: None)
+    assert site.ensure_card(SimpleNamespace(), "Bravo Card (23456)") is True
 
 
 def test_two_cards_with_same_label_and_same_number_stops_the_run(browser):
@@ -745,14 +758,22 @@ def test_two_cards_with_same_label_and_same_number_stops_the_run(browser):
     ctx.close()
 
 
-def test_multiple_cards_where_one_has_no_digits_stops_the_run(browser):
+def test_the_switcher_lists_an_option_without_digits(browser):
     ctx = browser.new_context()
     pg = ctx.new_page()
     pg.set_content(HTML_ONE_CARD_MISSING_DIGITS)
-    with pytest.raises(pressing.Stop) as exc_info:
-        site.list_cards(pg)
-    assert exc_info.value.reason == "a card has no account number"
+    assert [(c["label"], c["digits"]) for c in site.list_cards(pg)] == [
+        ("Blue Cash Everyday (12345)", "12345"), ("Amex EveryDay", "")]
     ctx.close()
+
+
+def test_digits_in_a_product_name_do_not_identify_the_card_on_show(monkeypatch):
+    name = SimpleNamespace(is_visible=lambda: True, inner_text=lambda: "Line of Credit 12345")
+    fields = {site._SWITCHER_NAME_SEL: SimpleNamespace(count=lambda: 1, first=name),
+              site._SWITCHER_NUM_SEL: SimpleNamespace(count=lambda: 0)}
+    display = SimpleNamespace(locator=fields.__getitem__, inner_text=name.inner_text)
+    monkeypatch.setattr(site, "_switcher_selected_container", lambda page: display)
+    assert site._current_card_digits(SimpleNamespace()) == ""
 
 
 def test_has_no_statements_ignores_footer_and_detects_german(browser):
@@ -874,24 +895,25 @@ def test_download_one_leaves_missing_card_for_manual_review(monkeypatch):
     assert "Could not switch to card" in notes or "not found in switcher" in notes
 
 
-def test_download_one_leaves_no_account_on_multicard_for_manual_review(monkeypatch):
-    """When a document has no account on a multi-card login, download_one leaves
-    the document in State.NEEDS_MANUAL_REVIEW and returns cleanly without downloading."""
+@pytest.mark.parametrize("card_count,skipped", [(2, 0), (1, 1)],
+                         ids=["multiple-cards", "only-card-skipped"])
+def test_download_one_leaves_an_unassigned_document_for_review(monkeypatch, card_count, skipped):
     app = SimpleNamespace()
-    app._card_count = 2
+    app._card_count = card_count
     app.discovery = SimpleNamespace(data={})
     app.paths = SimpleNamespace(
         folder_for=lambda c: Path("/tmp"),
         manual_review=Path("/tmp/manual_review"),
     )
     app.config = {"max_path_length": 200, "min_pdf_bytes": 100}
-    app.stats = {"duplicate_filenames": 0, "manual_review": 0}
+    app.stats = {"duplicate_filenames": 0, "manual_review": 0, "skipped_without_number": skipped}
     app.check_session = lambda p: None
     recorded = []
     app._record = lambda doc, st, notes="": recorded.append((st, notes))
     app._write_row = lambda *a, **k: None
 
     monkeypatch.setattr(site, "goto_documents", lambda p: True)
+    monkeypatch.setattr(site, "download_document", lambda *args: pytest.fail("pressed a Download"))
 
     doc = Document(title="Monthly Statement", category="Statement", date="2026-10-11",
                    account="")

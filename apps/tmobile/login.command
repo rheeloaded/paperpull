@@ -23,6 +23,24 @@ if [ ! -x "$PY" ]; then
     fi
 fi
 
+# Print a command for a new terminal, using the Python that opened sign-in.
+next_command() {
+    local folder root
+    folder="$(pwd -P)"
+    root="${folder%/*/*}"
+    # The dispatcher can pick an app's Python by existence alone even when
+    # sign-in chose shared Python.
+    if [ "$folder" = "$root/apps/$1" ] && [ -f "$root/paperpull.py" ] &&
+            [[ "$PY" = .venv/bin/python || ( ! -e .venv/bin/python && ! -e .venv/bin/python3 ) ]]; then
+        printf '%q %q --root %q %s %s' "$folder/$PY" "$root/paperpull.py" "$root/apps" "$1" "$2"
+    else
+        printf 'cd %q && %q %q --%s' "$folder" "$PY" "$3" "$2"
+    fi
+    if [ -n "$CFG" ]; then
+        printf ' --config %q' "${CFG#--config }"
+    fi
+}
+
 echo '============================================================'
 echo 'T-Mobile Documents - sign in'
 echo '============================================================'
@@ -30,6 +48,6 @@ echo 'A browser window with a profile of its own will open. Then:'
 echo '1. Sign in to T-Mobile (do all the 2FA / device approval yourself)'
 echo '2. Open your Bills page (Account -> Bill -> View bill history)'
 echo '3. LEAVE THAT BROWSER WINDOW OPEN - do not close it'
-echo '4. Then run:  ./paperpull tmobile pilot   (downloads the newest few)'
+printf '%s\n' '4. Then run:' "  $(next_command tmobile pilot 'tmobile_docs.py')" '(downloads the newest few)'
 
 "$PY" tmobile_docs.py --open-browser $CFG

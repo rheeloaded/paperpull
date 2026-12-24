@@ -169,6 +169,9 @@ OTHER_MOVES = {
     ("optum", "adopt_product_keys"):
         "Optum first shipped in 0.46.0 with this move, so no released version "
         "wrote a key it moves",
+    ("santanderus", "move_cut_keys"):
+        "Santander Bank first ships with this move, so no released version wrote "
+        "a key it moves",
     ("robinhood", "migrate_html_titles"):
         "moves a record whose title still carries the control's words Download HTML "
         "under the cleaned title's key, read from category, date, title and account, "

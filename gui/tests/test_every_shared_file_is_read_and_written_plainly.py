@@ -43,6 +43,7 @@ REVIEWED = {
     "gui/app.py:list_providers:(d / 'storage.py').read_text": "PaperPull's own templates",
     "gui/app.py:_where:(template / 'config.example.json').read_text": "PaperPull's own templates",
     "gui/app.py:read:(STATIC / name).read_text": "the app's own page",
+    "gui/app.py:<module>:(STATIC / 'app.css').read_text": "the app's own style, read once",
     "gui/app.py:refresh_install_code:item.read_bytes": "PaperPull's own templates",
     "gui/server_mode.py:_read:_secrets_file().read_text": "/config, never the share",
     "gui/server_mode.py:plugins:(folder / 'plugin.json').read_text": "the image's own plug-ins",

@@ -160,6 +160,9 @@ function cell(html) { const td = document.createElement('td'); td.innerHTML = ht
 function control(id, kind) {
   if (kind === 'download') return '<button type="button" class="dl" data-row="' + id + '">Download' +
     '<span role="img" aria-label="download" class="icon"><svg width="8" height="8"></svg></span></button>';
+  if (kind === 'herunterladen') return '<button type="button" class="dl" data-row="' + id + '">' +
+    'Herunterladen<span role="img" aria-label="download" class="icon"><svg width="8" height="8">' +
+    '</svg></span></button>';
   if (kind === 'csv') return '<button type="button" class="flag" data-what="csv">Download CSV</button>';
   if (kind === 'generate') return '<button type="button" class="flag" data-what="generate">' +
     'Generate statement</button>';
@@ -179,13 +182,17 @@ function draw(list) {
     tr.appendChild(cell(control(row.id, s.control)));
     body.appendChild(tr);
   }
-  document.getElementById('foot').innerHTML = (list.hasMore && K.next)
+  const previous = pageNo > 1 && K.previous
+    ? '<button type="button" class="previous" aria-label="Previous page">&lt;</button>' : '';
+  const next = (list.hasMore && K.next)
     ? '<button type="button" class="next" aria-label="Next page">&gt;</button>' : '';
+  document.getElementById('foot').innerHTML = previous + next;
   for (const b of document.querySelectorAll('button.dl')) b.onclick = () => {
     tell('%(pressed)s?row=' + b.dataset.row);
     setTimeout(() => save(b.dataset.row), 200);
   };
   for (const b of document.querySelectorAll('button.flag')) b.onclick = () => flag(b.dataset.what);
+  for (const b of document.querySelectorAll('button.previous')) b.onclick = () => { pageNo -= 1; load(); };
   for (const b of document.querySelectorAll('button.next')) b.onclick = () => { pageNo += 1; load(); };
 }
 async function load() {
@@ -207,9 +214,10 @@ class Business:
 
     `pages` is the list, one answer a page. `variant` is how a press hands
     its statement over, "blob" or "direct". `next` puts a next-page control
-    under a list with more to come, and `reverse` draws the table in the
-    opposite order to the answer. `list_answers` and `reports_page` say
-    whether the list request and the statements page are answered at all.
+    under a list with more to come, `previous` lets it go back, and
+    `reverse` draws the table in the opposite order to the answer.
+    `list_answers` and `reports_page` say whether the list request and
+    the statements page are answered at all.
     `served` is the PDF each row's download gives. `pressed` holds each
     press on a Download button by its row, and `flags` each press on a
     control the app must never press."""
@@ -218,6 +226,7 @@ class Business:
         self.variant = variant
         self.pages = [list(ROWS)]
         self.next = False
+        self.previous = True
         self.reverse = False
         self.list_answers = True
         self.reports_page = True
@@ -233,7 +242,8 @@ class Business:
         self.pressed, self.flags = [], []
 
     def page_html(self) -> str:
-        knobs = {"variant": self.variant, "next": self.next, "reverse": self.reverse,
+        knobs = {"variant": self.variant, "next": self.next, "previous": self.previous,
+                 "reverse": self.reverse,
                  "name": SAVED_NAME, "shown": self.shown,
                  "files": {rid: base64.b64encode(pdf).decode() for rid, pdf in self.served.items()}}
         return REPORTS_HTML % {"title": self.title, "heading": self.heading, "extra": self.extra,

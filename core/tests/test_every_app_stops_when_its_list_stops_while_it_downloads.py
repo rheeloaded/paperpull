@@ -187,6 +187,11 @@ ITS_OWN = {
     ("aliexpress", "download_bill", ("_invoice_pdf", "_receipt_pdf")):
         "a receipt or invoice refusal, which reads the order list again. A sign-out, "
         "a check or an unreadable list reaches the run",
+    ("check24", "download_document", ("_fetch",)):
+        "a refusal of one document's address, after which the activities and its own "
+        "contract's list are read again and it is asked for once more. A sign-out or a "
+        "list that stops shows there and reaches the run, a refusal right after a list "
+        "that answered is that document's alone, and the third in a row stops the run",
     ("cloudflare", "download_bill", ("_fetch_invoice",)):
         "an invoice PDF refusal, which reads the selected account's history again. "
         "A sign-out or unreadable list reaches the run",
@@ -303,6 +308,20 @@ ITS_OWN = {
         "that cannot be read stops it with the list unread, and a mailbox that still "
         "reads leaves the refusal that document's alone, so one document Scalable "
         "Capital will not give never stops every later run at it",
+    ("scalable", "trade_document_bytes", ("_ask_file",)):
+        "a refusal of one transaction's document, after which the portfolio's page is "
+        "loaded and its list heard again. A sign-out or a list that is not read there "
+        "reaches the run, and only a list whose rows were read leaves the refusal that "
+        "document's alone. Three in a row stop the run",
+    ("scalable", "_ask_weighed", ("_ask",)):
+        "a refusal of one question about the transactions, after which the portfolio's "
+        "page is loaded and its list heard again, since a long run can outlive the "
+        "headers it asks with, and the question is asked once more. A sign-out or a "
+        "list that is not read there (NotHeardAgain) reaches the run",
+    ("scalable", "trade_details", ("_ask_weighed", "read_details")):
+        "one transaction whose own answer could not be read, which is counted and leaves "
+        "the list not whole. The third in a row, a request to slow down, a list heard "
+        "again and not read, a sign-out and a tab taken elsewhere reach the run",
     ("anthem", "download_document", ("_fetch_eob",)):
         "a refusal of one EOB's PDF, after which its claim type's list is read again. A "
         "sign-out shows there and reaches the run, and a list that still reads, or one "
@@ -392,15 +411,31 @@ NOT_A_LIST = {
         "a throttled or unavailable document request, which Resume can retry without listing again",
     ("scalable", "NotThere"):
         "a tab that left the mailbox, which the person opens again",
+    ("scalable", "FilesTooMany"):
+        "a request to slow down in answer to one document's file. The list was read whole "
+        "before and stays so, and Resume goes on from there after a wait",
     ("cibc", "NotBuilt"):
         "a first shell, which lists and downloads nothing until it is built, so no list "
         "read again changes it",
     ("mbna", "NotBuilt"):
         "a first shell, which lists and downloads nothing until it is built, so no list "
         "read again changes it",
-    ("check24", "NotBuilt"):
+    ("progressive", "NotBuilt"):
         "a first shell, which lists and downloads nothing until it is built, so no list "
         "read again changes it",
+    ("officedepot", "NotBuilt"):
+        "a first shell, which lists and downloads nothing until it is built, so no list "
+        "read again changes it",
+    ("rocketmortgage", "NotBuilt"):
+        "a first shell, which lists and downloads nothing until it is built, so no list "
+        "read again changes it",
+    ("samsclub", "NotBuilt"):
+        "a first shell, which lists and downloads nothing until it is built, so no list "
+        "read again changes it",
+    ("check24", "DownloadStopped"):
+        "a rate limit, a document with no id or a file already there, while one document "
+        "is asked for at its own address. The list is left as it was, and the run stops "
+        "with that reason",
     ("fedex", "NeedsPerson"):
         "something only the account holder may do, connecting Billing Online among them",
     ("venmo", "ProfileChanged"):

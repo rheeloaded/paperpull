@@ -379,3 +379,19 @@ def test_a_first_file_that_fails_its_check_asks_for_no_other(tmp_path, monkeypat
     rec = stored(app, doc)
     assert rec["state"] == State.NEEDS_MANUAL_REVIEW.value and tab.asked == [link(1)]
     assert not rec.get("invoices")
+
+
+def test_a_deleted_workbook_gets_its_name_back(tmp_path, monkeypatch):
+    links = THREE[:2]
+    files = {link(1): FILES[link(1)], link(2): ("workbook.xlsx", b"invented workbook")}
+    app, _, doc = a_run(tmp_path, monkeypatch, links, files)
+    original = stored(app, doc)["invoices"]
+    for entry in original:
+        Path(entry["file"]).unlink()
+    again, _, doc = a_run(tmp_path, monkeypatch, links, files, redownload=True)
+    assert stored(again, doc)["invoices"] == original
+    workbook = Path(original[1]["file"])
+    assert workbook.read_bytes() == files[link(2)][1]
+    workbook.unlink()
+    other = companion.a_form(title="Another form")
+    assert storage.unique_path(workbook.parent, workbook.name, owner=other.key) != workbook

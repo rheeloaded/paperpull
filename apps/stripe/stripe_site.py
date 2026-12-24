@@ -64,6 +64,8 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 from urllib.parse import urlencode, urlparse, parse_qsl, urlunparse
 
+from playwright.sync_api import TimeoutError as BrowserTimeout
+
 from paperpull_core import shared_folder
 from paperpull_core import intake
 from paperpull_core import redirects
@@ -296,7 +298,7 @@ def goto_documents(page) -> bool:
         page.goto(URLS["home"], wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(4000)
     except Exception as e:
-        log.info("goto dashboard failed: %s", e)
+        log.info("goto dashboard failed: %s", type(e).__name__)
     return on_dashboard(page)
 
 
@@ -341,7 +343,9 @@ def capture_list(page, page_path: str, api_path: str, wait_ms: int = 20000) -> C
 
     page.on("response", on_response)
     try:
-        page.goto(BASE + acct + page_path, wait_until="domcontentloaded", timeout=60000)
+        response = page.goto(BASE + acct + page_path, wait_until="domcontentloaded", timeout=60000)
+        if response is not None and response.status >= 400 and not got.status:
+            got.status = response.status
         waited = 0
         while got.body is None and waited < wait_ms:
             page.wait_for_timeout(500)
@@ -350,7 +354,10 @@ def capture_list(page, page_path: str, api_path: str, wait_ms: int = 20000) -> C
         page.remove_listener("response", on_response)
     if looks_signed_out(page):
         raise SessionExpired("Stripe showed a sign-in page")
-    if got.status in (401, 403):
+    # A refused tax settings page can sit inside a signed-in Dashboard.
+    # A refusal from the list API itself still gets the session check.
+    tax_page_refused = got.status == 403 and page_path == TAX_PATH and not got.url and on_dashboard(page)
+    if got.status in (401, 403) and not tax_page_refused:
         raise SessionExpired("Stripe answered %s, which means the session has ended" % got.status)
     return got
 
@@ -396,25 +403,41 @@ def cursor_url(url: str, last_id: str) -> str:
     return urlunparse(u._replace(query=urlencode(q)))
 
 
-def all_rows(page, cap: Captured) -> List[dict]:
+def all_rows(page, cap: Captured, *, unread=None) -> List[dict]:
     """Every row of one list, the first page as the page received it and
     the rest asked for the same way, a page at a time."""
     body = cap.body or {}
-    rows = [r for r in body.get("data") or [] if isinstance(r, dict)]
+    data = body.get("data")
+    rows = [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
     pages = 1
     while body.get("has_more") and rows and pages < MAX_PAGES:
         last = row_id(rows[-1])
         if not last:
             log.info("a list says it has more but its last row has no id")
             break
-        page.wait_for_timeout(1200)
-        r = _get(page, cursor_url(cap.url, last), cap.headers)
-        body = r.get("json") or {}
-        more = [x for x in body.get("data") or [] if isinstance(x, dict)]
-        if not more:
+        try:
+            page.wait_for_timeout(1200)
+            r = _get(page, cursor_url(cap.url, last), cap.headers)
+        except SessionExpired:
+            raise
+        except Exception:
+            if unread is None:
+                raise
+            break
+        next_body = r.get("json")
+        if not 200 <= r.get("status", 0) < 300 or not isinstance(next_body, dict):
+            break
+        data = next_body.get("data")
+        if not isinstance(data, list):
+            break
+        more = [x for x in data if isinstance(x, dict)]
+        if not more and (data or next_body.get("has_more") is not False):
             break
         rows.extend(more)
+        body = next_body
         pages += 1
+    if body.get("has_more") and unread is not None:
+        unread.append("a continuation of the list could not be read")
     return rows
 
 
@@ -511,17 +534,43 @@ def tax_doc(row: dict) -> Optional[dict]:
 
 _READERS = {"invoice": invoice_doc, "tax": tax_doc}
 _cache = {"at": 0.0, "docs": []}
+_TAX_PAGE_REFUSED = "the tax forms page was refused"
 
 
-def list_documents(page) -> List[dict]:
+def list_documents(page, *, unread=None) -> List[dict]:
     """Every fee invoice and tax form the account lists, newest first."""
     docs = []
     for kind, page_path, api_path in LISTS:
-        cap = capture_list(page, page_path, api_path)
-        if cap.body is None:
-            log.info("the %s page never received its list", kind)
+        try:
+            cap = capture_list(page, page_path, api_path)
+        except SessionExpired:
+            raise
+        except (BrowserTimeout, TimeoutError):
+            log.info("the %s list page timed out", kind)
+            if unread is not None:
+                unread.append("a list page timed out")
             continue
-        for row in all_rows(page, cap):
+        except Exception as e:
+            if unread is None:
+                raise
+            log.info("opening a list page failed (%s)", type(e).__name__)
+            unread.append("a list page did not open")
+            continue
+        # Accounts without a tax page may never request the tax list.
+        if kind == "tax" and cap.status in (0, 404):
+            if unread is not None and ((page.url or "").startswith("chrome-error://")
+                                       or detect_security_challenge(page)):
+                unread.append("the tax forms page did not open")
+            continue
+        if not 200 <= cap.status < 300:
+            log.info("the %s page did not receive a readable list", kind)
+            if unread is not None:
+                if kind == "tax" and cap.status == 403 and not cap.url:
+                    unread.append(_TAX_PAGE_REFUSED)
+                else:
+                    unread.append("a list response could not be read")
+            continue
+        for row in all_rows(page, cap, unread=unread):
             d = _READERS[kind](row)
             if d:
                 docs.append(d)
@@ -542,10 +591,10 @@ class RawDoc:
     document_id: str = ""
 
 
-def collect_download_docs(page) -> List[RawDoc]:
+def collect_download_docs(page, *, unread=None) -> List[RawDoc]:
     return [RawDoc(title=d["title"], date_text=d["date"], href=d["link"], kind=d["kind"],
                    document_id=d["id"], text=f"Stripe {d['title']}")
-            for d in list_documents(page)]
+            for d in list_documents(page, unread=unread)]
 
 
 def _fresh_link(page, document_id: str) -> str:
@@ -570,7 +619,7 @@ def _fetch_file(page, link: str) -> dict:
     except (SessionExpired, ValueError):
         raise
     except Exception as e:
-        log.info("in-page fetch refused (%s), asking through the session", str(e)[:80])
+        log.info("in-page fetch refused (%s), asking through the session", type(e).__name__)
     # Followed by Playwright alone, a redirect would carry the browser's
     # cookies wherever it led, so each hop is checked before it is asked.
     resp = redirects.get(page.context.request, link, is_safe_url, hops=5)
@@ -642,8 +691,12 @@ def download_bill(page, dl_dir, iso_date: str, out_path, href: str = "",
         # with the lists unread. Lists that still read leave the refusal
         # this document's own, so it fails alone and never stops every
         # later run at the same document. It is not asked for a second time.
-        refused.list_again(lambda: list_documents(page), SessionExpired, ListStopped)
-        log.info("the document dated %s was refused while the lists still read", iso_date)
+        unread = []
+        refused.list_again(lambda: list_documents(page, unread=unread), SessionExpired, ListStopped)
+        # With only the tax page refused, the re-read found at least one invoice.
+        if unread and unread != [_TAX_PAGE_REFUSED]:
+            raise ListStopped(unread[0])
+        log.info("one document was refused while its list still read")
         return False
     if not r.get("b64"):
         log.info("no PDF for %s: status %s, %s", iso_date, r.get("status"), r.get("ct"))

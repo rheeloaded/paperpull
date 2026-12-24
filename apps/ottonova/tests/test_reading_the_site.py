@@ -197,12 +197,15 @@ def test_half_a_list_is_no_list():
 
 
 def test_the_download_takes_only_that_documents_pdf(tmp_path):
+    from paperpull_core.testkit import text_pdf
+
     other = f"{BASE}/api/customer/customer/profiles/{PROFILE}/documents/{ident(2)}/aggregate-pdf"
     mine = other.replace(ident(2), ident(1))
-    page = Page([Response(other, body=b"%PDF-other"), Response(mine, body=b"%PDF-mine")])
+    pdf = text_pdf(["my settlement"])
+    page = Page([Response(other, body=text_pdf(["another settlement"])), Response(mine, body=pdf)])
     out = tmp_path / "a.pdf"
     assert site.download_document(page, PROFILE, ident(1), out)
-    assert out.read_bytes() == b"%PDF-mine"
+    assert out.read_bytes() == pdf
 
 
 def test_an_answer_that_is_no_pdf_saves_nothing(tmp_path):
@@ -210,6 +213,17 @@ def test_an_answer_that_is_no_pdf_saves_nothing(tmp_path):
     page = Page([Response(url, body=b"<html>")])
     assert not site.download_document(page, PROFILE, ident(1), tmp_path / "a.pdf")
     assert not list(tmp_path.iterdir())
+
+
+def test_a_file_that_took_the_download_name_is_not_counted_as_saved(tmp_path):
+    from paperpull_core.testkit import sample_pdf
+
+    url = f"{BASE}/api/customer/customer/profiles/{PROFILE}/documents/{ident(1)}/aggregate-pdf"
+    page = Page([Response(url, body=sample_pdf())])
+    out = tmp_path / "a.pdf"
+    out.write_bytes(b"already there")
+    assert not site.download_document(page, PROFILE, ident(1), out)
+    assert out.read_bytes() == b"already there"
 
 
 def routed(method, path, url=None, main=False):

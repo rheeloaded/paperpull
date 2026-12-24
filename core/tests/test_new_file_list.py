@@ -1,18 +1,23 @@
 """Every provider must replace the previous run's import list, even when empty,
 on a run that downloads, and leave it alone on a run that saves nothing."""
+from __future__ import annotations
+
 import ast
 import os
 from collections import defaultdict
 from pathlib import Path
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 
 import pytest
+from paperpull_core import pressing
 from paperpull_core.run_reporting import NEW_LIST_NOTE, lists_what_it_saved
 from paperpull_core.storage import atomic_write_text, now_iso
 
 ROOT = Path(__file__).resolve().parents[2]
 ENTRIES = sorted(p for p in (ROOT / "apps").glob("*/*.py")
                  if p.name.endswith(("_docs.py", "_receipts.py")))
+PROMPTING = [p for p in ENTRIES if 'if mode_name == "all" and not self.args.yes:'
+             in p.read_text(encoding="utf-8-sig")]
 
 
 def summary_of(entry):
@@ -58,6 +63,55 @@ def test_empty_run_replaces_previous_download_list(entry, tmp_path):
 
 
 LAST = "# 1 file(s) downloaded on this run (2026-01-01T00:00:00):\nStatements/last.pdf\n"
+
+
+class RunAllFlags(SimpleNamespace):
+    def __getattr__(self, name):
+        return False
+
+
+@pytest.mark.parametrize("entry", PROMPTING, ids=lambda p: p.parent.name)
+@pytest.mark.parametrize("answer", ["no", None], ids=["declined", "no-console"])
+def test_an_unconfirmed_run_all_keeps_the_last_runs_summary_and_list(entry, answer, tmp_path,
+                                                                    monkeypatch):
+    """Run the app's prompt and finalization without opening a browser."""
+    app = app_for(tmp_path, "")
+    app.config = {}
+    app.reads_trades = False
+    app.args = RunAllFlags(all=True)
+    app.progress = app.discovery = SimpleNamespace(save=lambda **kwargs: None)
+    app.close = lambda: None
+    app._hold_while_the_day_is_spent = lambda: None
+
+    tree = ast.parse(entry.read_text(encoding="utf-8-sig"))
+    names = {"ask", "cmd_run", "main"}
+    functions = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in names]
+    scope = {"App": lambda args: app, "pressing": pressing,
+             "ONLINE": "Online", "IN_STORE": "In-Store", "PURCHASE_TYPES": ["Online"],
+             "build_parser": lambda: SimpleNamespace(parse_args=lambda argv: app.args)}
+    exec(compile(ast.Module(body=functions, type_ignores=[]), str(entry), "exec"), scope)
+    app.cmd_run = MethodType(scope["cmd_run"], app)
+    app.write_run_summary = MethodType(summary_of(entry), app)
+
+    listing = tmp_path / "new-this-run.txt"
+    listing.write_text(LAST, encoding="utf-8")
+    summary = app.paths.run_summary
+    summary.write_text("Summary from the last run\n", encoding="utf-8")
+
+    def input_answer(prompt):
+        if answer is None:
+            raise EOFError
+        return answer
+
+    monkeypatch.setattr("builtins.input", input_answer)
+    if answer is None:
+        with pytest.raises(SystemExit) as ended:
+            scope["main"](["--all"])
+        assert ended.value.code == 3
+    else:
+        assert scope["main"](["--all"]) == 0
+    assert listing.read_text(encoding="utf-8") == LAST
+    assert summary.read_text(encoding="utf-8") == "Summary from the last run\n"
 
 
 @pytest.mark.parametrize("entry", ENTRIES, ids=lambda p: p.parent.name)

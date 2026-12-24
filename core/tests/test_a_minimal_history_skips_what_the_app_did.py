@@ -134,6 +134,12 @@ CUT_KEY = ("moves a record off a key cut before 0.34.0, and --minimal carries wh
 # And these decide no download for another reason, or read only what a moved
 # record holds, some of it another way.
 WALKS_DECIDE_NOTHING = {
+    "ing": {
+        "ing_docs.App._reserved_home_folders":
+            "keeps older home folders from being assigned to a child; the child tab "
+            "is recovered from its @ key when minimal history omitted the field. "
+            "A minimal history move has no index or old files",
+    },
     "robinhood": {
         "robinhood_docs.migrate_html_titles":
             "moves a record titled with the control's words Download HTML under the cleaned "
@@ -202,6 +208,14 @@ WALKS_DECIDE_NOTHING = {
         "optum_docs.adopt_product_keys":
             "moves a record off a key without its product, which no released version wrote, "
             "since Optum first shipped in 0.46.0 with this move",
+    },
+    "santanderus": {
+        "santanderus_docs.move_cut_keys":
+            "moves a record off a key that cut the account's name, which no released version "
+            "wrote, since Santander Bank first ships with this move",
+        "santanderus_docs.own_key":
+            "tells two statements under one key, which stops the run, and passes over a "
+            "record that does not hold its name, so one moved with --minimal is still done",
     },
     "target": {
         "renaming._numbers_naming":
@@ -1212,7 +1226,7 @@ def test_another_app_does_not_carry_a_providers_own_fields():
                account_token="tok-invented-0001", account_digits="4321",
                adopted_from="pinvented01", row_prints_time=True, held="invented reason",
                kind="Month", pdf_ok=True, csv_ok=False,
-               saved_at="2026-05-14T09:30:00.000001", same_as="postbox:invented",
+               saved_at="2026-05-14T09:30:00.000001", same_as="postbox:invented", ask_again=True,
                invoices=[{"file": "Invoices/2026-05-14 Invented Invoice (1 of 1).pdf",
                           "part": "1 of 1", "number": "10000000000000001", "kept": True,
                           "names": True, "size": 4096, "pages": 1}])

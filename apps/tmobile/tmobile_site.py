@@ -290,27 +290,41 @@ def scroll_full_page(page, rounds: int = 8, delay_ms: int = 600) -> None:
         pass
 
 
-def expand_all(page) -> None:
+def expand_all(page) -> bool:
     """Click 'View more' / 'Show more' / 'Load more' repeatedly to surface any
     older bills the history page loads on demand."""
     pat = re.compile(r"^\s*(show|load|view|see)\s+more\s*$|^\s*view\s+all\s*$|"
                      r"^\s*older\s*$", re.I)
-    for _ in range(30):
-        clicked = False
+    for attempt in range(31):
+        offered = False
+        failed = False
         for role in ("button", "link"):
             try:
                 loc = page.get_by_role(role, name=pat)
-                if loc.count() > 0 and loc.first.is_visible():
+                if loc.count() > 0 and loc.first.is_visible() and loc.first.is_enabled():
                     label = loc.first.inner_text(timeout=1000) or ""
                     if not FORBIDDEN_CONTROL_RE.search(label):
+                        if attempt == 30:
+                            return False
+                        before = _detailed_buttons(page).count()
                         loc.first.click()
                         page.wait_for_timeout(1500)
-                        clicked = True
+                        # A disabled control can stay after the last batch.
+                        # Give it time to reenable before checking for new bills.
+                        for poll in range(31):
+                            if not loc.first.is_visible() or loc.first.is_enabled():
+                                break
+                            if poll == 30:
+                                return _detailed_buttons(page).count() > before
+                            page.wait_for_timeout(500)
+                        offered = True
                         break
             except Exception:
+                failed = True
                 continue
-        if not clicked:
-            break
+        if not offered:
+            return not failed
+    return False
 
 
 @dataclass
@@ -324,12 +338,13 @@ class RawDoc:
     kind: str = "doc"
 
 
-def collect_download_docs(page) -> List[RawDoc]:
+def collect_download_docs(page, *, unread=None) -> List[RawDoc]:
     """Read every downloadable bill from the history page. Each 'Download
     detailed bill' button carries the bill date in its accessible name."""
     docs: List[RawDoc] = []
     seen = set()
-    expand_all(page)
+    if expand_all(page) is False and unread is not None:
+        unread.append("the list could not be expanded")
     btns = _detailed_buttons(page)
     for i in range(btns.count()):
         el = btns.nth(i)

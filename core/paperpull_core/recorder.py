@@ -7,8 +7,8 @@ seven rounds of guessing. This records the answer instead.
 
 The tester signs in themselves, presses Record, clicks their way to a
 statement once, and presses Stop. What comes out is a list of steps and
-the requests each step caused. The maintainer reads it and writes the
-site layer. One round.
+the requests each step caused. The tester checks the recording for private
+details before attaching it to the provider's issue.
 
     from paperpull_core.recorder import Recorder
 
@@ -43,12 +43,11 @@ A typed field that changes is recorded as having been typed into, and
 its value is the word [REDACTED], which is a constant in this file and
 never the field's contents.
 
-No cookies, no headers, no storage. This module never calls cookies(),
-storage_state() or anything that reads them, so a recording cannot carry
-a session even by accident.
+No cookies or storage. The recorder uses a request's content type to
+recognize forms and leaves request headers out of the report.
 
-No page text beyond a control's own label, and nothing the page says
-leaves as it was unless it is a word on the fixed list in
+The recorder reads control labels and looks for sign-in prompts. Text leaves
+as it was only when it is a word on the fixed list in
 paperpull_core.words. Any other word is written as its shape, every
 letter as a and every digit as 9, the name of a file it downloaded, an
 address, a test id and a key in an answer included. Redaction was the
@@ -81,12 +80,14 @@ import re
 import time
 from typing import Callable, Optional
 
+from . import api_census
 from .api_census import kind_of as _kind_of, query_keys as _query_keys
 from .browser import can_ask
 from .characters import whole_json
 from .failure import SAFE_TAGS as _SAFE_TAGS
 from .failure import _count
-from .words import (Fixed, shape, shape_label, shape_name, shape_query, shape_tree,
+from .urls import sign_in_address
+from .words import (Fixed, shape, shape_label, shape_name, shape_tree,
                     shape_url, words_for)
 
 # The only thing a typed value is ever recorded as.
@@ -138,6 +139,220 @@ _KINDS = {list: "list", dict: "dict", str: "str", int: "int", float: "float",
 # and PDFs). A navigation, a script or an image from another host is not the
 # provider's API, and stays counted.
 _PAGE_CALLS = frozenset(("xhr", "fetch"))
+
+_CAMEL_WORD = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_SECRET_WORDS = (r"pass[\s_-]*(?:words?|wd|codes?|wort|phrase)|pw|pwd|kennwort|credentials?|"
+                 r"memorable(?:[\s_-]*word)?s?|security[\s_-]*(?:questions?(?:[\s_-]*answers?)?|answers?)")
+_AMBIGUOUS_SECRET_WORDS = r"pin(?:[\s_-]*code)?s?|otp(?:[\s_-]*code)?s?|secrets?"
+
+
+def _secret_pattern(words):
+    return r"(^|[^a-z])(?:" + words + r")(?![a-z])"
+
+
+_AMBIGUOUS_KEY = re.compile(_secret_pattern(_AMBIGUOUS_SECRET_WORDS + r"|answers?"), re.I)
+_SIGN_IN_KEY = re.compile(_secret_pattern(_SECRET_WORDS + r"|account[\s_-]*pin|client[\s_-]*secrets?"), re.I)
+_SECRET_FIELD = _secret_pattern(_SECRET_WORDS + r"|account[\s_-]*(?:pin|secrets?)|client[\s_-]*secrets?")
+# A hidden field has no prompt. Match the whole name of a credential or its encoded form.
+_HIDDEN_SECRET = (r"^(?:(?:log|sign)[\s_-]*in[\s_-]*)?(?:" + _SECRET_WORDS +
+                  r"|encrypted[\s_-]*pass[\s_-]*(?:word|code|phrase)|j_password"
+                  r"|pin(?:[\s_-]*block)?|otp(?:[\s_-]*code)?|secret"
+                  r"|account[\s_-]*(?:pin|secret)|client[\s_-]*secret)$")
+# A bare PIN, an answer or a numbered credential needs a field identifying the signer.
+_CREDENTIAL_KEY = re.compile(r"(?:user|login)(?:[\s_-]*(?:name|id))?|email(?:[\s_-]*address)?", re.I)
+_SIGN_IN_OPERATION = re.compile(r"(?<![a-z])(?:(?:log|sign)[ _-]*in|authenticate)(?![a-z])", re.I)
+_FORM_TYPES = ("application/x-www-form-urlencoded", "multipart/form-data")
+
+
+# A key ending in the credential can hold one, as in loginPassword,
+# security_answer or password1. showPasswordHelp only mentions one.
+_CREDENTIAL_LAST = re.compile(r"(?:^|[^a-z])(?:" + _SECRET_WORDS +
+                              r"|account[\s_-]*pin|client[\s_-]*secrets?)"
+                              r"(?P<number>[\s_-]*[0-9]+)?\s*$", re.I)
+
+
+def _sign_in_level(keys) -> int:
+    """2 when the names are a sign-in's, 1 when one only mentions a
+    credential, which keeps that request unread and no other, and 0."""
+    level = 0
+    identifies_signer = ambiguous = False
+    for key in keys:
+        words = _CAMEL_WORD.sub(" ", key)
+        if _SIGN_IN_KEY.search(words):
+            credential = _CREDENTIAL_LAST.search(words)
+            if credential and credential["number"] is None:
+                return 2
+            ambiguous = ambiguous or bool(credential)
+            level = 1
+        identifies_signer = identifies_signer or bool(_CREDENTIAL_KEY.fullmatch(words))
+        ambiguous = ambiguous or bool(_AMBIGUOUS_KEY.search(words))
+        if identifies_signer and ambiguous:
+            return 2
+    return level
+
+
+def _form_keys(body: bytes, media_type: str, content_type: str):
+    """Read field names. Only the disposition headers of multipart fields
+    and the part of an encoded pair before the equals sign can name one."""
+    if media_type == "application/x-www-form-urlencoded":
+        from urllib.parse import unquote_plus
+        for found in re.finditer(rb"(?:\A|&)([^=&]+)(?==|&|\Z)", body):
+            yield unquote_plus(found[1].decode("ascii", errors="replace"))
+        return
+
+    from email.message import Message
+    from email.parser import BytesHeaderParser
+    header = Message()
+    header["Content-Type"] = content_type
+    boundary = header.get_boundary()
+    if not boundary:
+        raise ValueError("a multipart body without a boundary")
+    mark = rb"(?:\A|\r\n)--" + re.escape(boundary.encode("ascii"))
+    # A header may go on over more lines, each starting with a space or a tab.
+    head = mark + rb"\r\n((?:[\w-]+:[^\r\n]*\r\n(?:[ \t][^\r\n]*\r\n)*)+)\r\n"
+    parts = len(re.findall(mark + rb"[ \t]*\r?\n", body))
+    heads = list(re.finditer(head, body))
+    if len(heads) != parts:
+        raise ValueError("a part whose names cannot be told")
+    parser = BytesHeaderParser()
+    for found in heads:
+        part = parser.parsebytes(found[1])
+        if part.get_content_disposition() == "form-data":
+            key = part.get_param("name", header="content-disposition")
+            if isinstance(key, tuple):              # name*=utf-8''...
+                from email.utils import collapse_rfc2231_value
+                key = collapse_rfc2231_value(key)
+            if not isinstance(key, str):
+                raise ValueError("a field whose name cannot be told")
+            yield key
+
+# A body whose names cannot be told is not read.
+UNCHECKED = "unchecked"
+# A body with a name that mentions a credential, showPasswordHelp, is not read
+# either, and no other request is held back for it.
+_MENTIONS_ONE = "mentions a credential"
+_JSON_TOKEN = re.compile(rb'[ \t\r\n]*+(?:([{}\[\]:,])|(")|(-?(?:0|[1-9][0-9]*+)(?:\.[0-9]++)?'
+                         rb'(?:[eE][+-]?[0-9]++)?)|(true|false|null))')
+_JSON_STRING_END = re.compile(rb'[^"\\]*+(?:\\.[^"\\]*+)*+"', re.S)
+_JSON_NAME_MOST = 1000      # bytes of a key or an operation name, which are short
+_JSON_NEST_MOST = 512
+
+
+def _json_names(body: bytes):
+    """The names in a JSON body, every object's keys and every GraphQL
+    operation name, with the outer value's kind, its keys or, for an array,
+    the kind and names of its first items. A string that is a value is
+    passed over by finding where it ends and is never decoded, so a typed
+    search or a password in a body never becomes text here. Only a key, and
+    the value of a key called operationName, is decoded. None when the body
+    is not one JSON object or array, so its names cannot be told. Otherwise
+    the outer value, every key and every operation name. An operation's
+    name is decoded only for a call, the outer object or an item of an outer
+    array, that also has a query, variables or extensions, as a GraphQL call
+    does. A form's own field of that name holds what somebody typed."""
+    import json as _json
+    keys, operations = [], []
+    stack = []                # [kind, info, the key a value is for]
+    state, pos, top = "first", 0, None
+
+    def name(start, end):
+        if end - start > _JSON_NAME_MOST:
+            return None
+        return whole_json(_json.loads(body[start:end]))
+
+    while True:
+        m = _JSON_TOKEN.match(body, pos)
+        if m is None:
+            break
+        pos = m.end()
+        mark = m.group(1)
+        if state == "done":
+            return None
+        if state in ("first", "value", "item"):
+            if mark == b"]" and state == "item":
+                info = stack.pop()[1]
+            elif mark == b"{":
+                if len(stack) >= _JSON_NEST_MOST:
+                    return None
+                stack.append(["dict", {"kind": "dict", "keys": []}, None])
+                state = "key_or_close"
+                continue
+            elif mark == b"[":
+                if len(stack) >= _JSON_NEST_MOST:
+                    return None
+                stack.append(["list", {"kind": "list", "items": [], "count": 0}, None])
+                state = "item"
+                continue
+            elif mark is not None or state == "first":
+                return None   # the body is one object or array
+            elif m.group(2) is not None:
+                end = _JSON_STRING_END.match(body, pos)
+                if end is None:
+                    return None
+                start, pos = pos - 1, end.end()
+                info = {"kind": "str"}
+                # Only a call's own, the outer object's or a batch item's. It
+                # is read once the call is known to be GraphQL's, below.
+                call = len(stack) == 1 or (len(stack) == 2 and stack[0][0] == "list")
+                if call and stack[-1][0] == "dict" and stack[-1][2] == "operationName":
+                    stack[-1][1]["operation_at"] = (start, pos)
+            elif m.group(3) is not None:
+                info = {"kind": "float" if re.search(rb"[.eE]", m.group(3)) else "int"}
+            else:
+                info = {"kind": "NoneType" if m.group(4) == b"null" else "bool"}
+        elif state in ("key", "key_or_close"):
+            if mark == b"}" and state == "key_or_close":
+                info = stack.pop()[1]
+            elif m.group(2) is not None:
+                end = _JSON_STRING_END.match(body, pos)
+                if end is None:
+                    return None
+                start, pos = pos - 1, end.end()
+                key = name(start, pos)
+                if not isinstance(key, str):
+                    return None
+                keys.append(key)
+                stack[-1][1]["keys"].append(key)
+                stack[-1][2] = key
+                state = "colon"
+                continue
+            else:
+                return None
+        elif state == "colon":
+            if mark != b":":
+                return None
+            state = "value"
+            continue
+        else:                 # after a value inside an object or an array
+            kind = stack[-1][0]
+            if mark == b",":
+                state = "key" if kind == "dict" else "value"
+                continue
+            if mark != (b"}" if kind == "dict" else b"]"):
+                return None
+            info = stack.pop()[1]
+        # A value is complete. A form's own "operationName" is what somebody
+        # typed, so the name is read only beside a GraphQL query, its
+        # variables or its extensions.
+        at = info.pop("operation_at", None) if info.get("kind") == "dict" else None
+        if at is not None and {"query", "extensions", "variables"} & set(info["keys"]):
+            operation = name(*at)
+            if operation is None:
+                return None   # a sign-in's name may be in it
+            info["operation"] = operation
+            operations.append(operation)
+        if not stack:
+            top, state = info, "done"
+            continue
+        parent = stack[-1]
+        if parent[0] == "list":
+            parent[1]["count"] += 1
+            if len(stack) == 1 and len(parent[1]["items"]) < _BATCH_MOST:
+                parent[1]["items"].append(info)
+        state = "after"
+    if state != "done" or body[pos:].strip(b" \t\r\n"):
+        return None
+    return top, keys, operations
 
 # ---------------------------------------------------------------------------
 # The shape of the page around a step
@@ -203,12 +418,16 @@ _SHAPE_MAX_STEPS = 80
 # ---------------------------------------------------------------------------
 # Capture-phase listeners for click, change and submit, and nothing else.
 # It names the control it fired on and posts that back. It reads no page
-# text beyond the control's own label, and no input value ever leaves it.
+# text beyond the control's own label, and never reads an input value.
 _CAPTURE_JS = r"""
-(bindingName) => {
-  if (window.__ppRecorderInstalled) return "already";
+(bindingName, fresh) => {
+  if (window.__ppRecorderInstalled) {
+    // The same document in a later recording, which looks for itself.
+    if (window.__ppRecorderAgain) window.__ppRecorderAgain(fresh);
+    return "already";
+  }
   window.__ppRecorderInstalled = true;
-  const post = window[bindingName];
+  let post = window[bindingName];
 
   // An id a build generates, which changes with every deploy. The framework
   // prefixes count only at the start. Anywhere in the value they took
@@ -216,6 +435,31 @@ _CAPTURE_JS = r"""
   // sc-, and a site's own test id was thrown over for its words (#45).
   const HASHY = /(?:[0-9]{6,})|(?:^|[-_])[a-f0-9]{8,}(?:$|[-_])|^(?:ng-|css-|sc-|jsx-|emotion-)/i;
   const stable = (v) => !!v && v.length < 80 && !HASHY.test(v);
+  const nameWords = (s) => s.replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z])([A-Z][a-z])/g, "$1 $2");
+  const EDITABLE = '[contenteditable]:not([contenteditable="false" i]), ' +
+    '[role~="textbox" i], [role~="searchbox" i], [role~="combobox" i]';
+  const FIELDS = "input, textarea, select, " + EDITABLE;
+  const LABEL_SKIP = FIELDS + ", button, option, output, meter, progress, object";
+  // A part of the page that announces what changes, a status line, an alert,
+  // a log. A search echoes what was typed into one, so the look for a
+  // sign-in never reads its words, and neither does a label wrapped around
+  // one with its field.
+  const LIVE = 'output, [role~="status" i], [role~="alert" i], [role~="log" i], ' +
+    '[role~="marquee" i], [role~="timer" i], [aria-live]:not([aria-live="off" i])';
+  const SECRET = new RegExp(__SECRET_FIELD__, "i");
+  const HIDDEN_SECRET = new RegExp(__HIDDEN_SECRET__, "i");
+  const namedSecret = (el, rule) => ["name", "id"].some(attr =>
+    rule.test(nameWords(el.getAttribute(attr) || "").trim()));
+
+  const secretInput = (el) => {
+    if (!el || el.localName !== "input") return false;
+    if ((el.getAttribute("type") || "").toLowerCase() === "password") return true;
+    const completion = el.getAttribute("autocomplete") || "";
+    if (/(^|\s)(current-password|new-password|one-time-code)(\s|$)/i.test(completion))
+      return true;
+    return namedSecret(el, el.type === "hidden" ? HIDDEN_SECRET : SECRET);
+  };
 
   const roleOf = (el) => {
     const explicit = el.getAttribute("role");
@@ -233,7 +477,67 @@ _CAPTURE_JS = r"""
       if (t === "submit" || t === "button" || t === "reset") return "button";
       return "textbox";
     }
+    if (el.matches(EDITABLE)) return "textbox";
     return null;
+  };
+
+  // A label can wrap the very field it names. Pass over the whole field
+  // before visiting any of its text nodes.
+  const hiddenText = (el) => {
+    const style = getComputedStyle(el);
+    return style.display === "none" || style.visibility === "hidden";
+  };
+  // Each question is compiled once. A keypad asks one of every key.
+  const compiledTests = new Map();
+  const domTest = (node, expression) => {
+    let compiled = compiledTests.get(expression);
+    if (!compiled) {
+      compiled = document.createExpression(expression, null);
+      compiledTests.set(expression, compiled);
+    }
+    return compiled.evaluate(node, XPathResult.BOOLEAN_TYPE, null).booleanValue;
+  };
+  // XPath only normalizes XML whitespace. A key face can also have
+  // Unicode spaces around it, including a nonbreaking space, and
+  // characters that take no room at all, which a face can be padded with.
+  const SPACES = "\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008" +
+    "\u2009\u200a\u2028\u2029\u202f\u205f\u3000";
+  const UNSEEN = "\u200b\u200c\u200d\u2060\ufeff\u00ad";
+  const tidy = (of) => "normalize-space(translate(" + of + ", '" + SPACES + UNSEEN + "', '" +
+    " ".repeat(SPACES.length) + "'))";
+  const trimmed = tidy(".");
+  const hasText = node => domTest(node, trimmed + " != ''");
+  const textNodes = (el, skip, visible) =>
+    document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+      { acceptNode(node) {
+        if (node.nodeType === 3) return NodeFilter.FILTER_ACCEPT;
+        if (node.matches(skip + ", script, style") || (visible && hiddenText(node)))
+          return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_SKIP;
+      } });
+  const textOutside = (el, skip, most = Infinity, visible = false) => {
+    if (!el || el.closest(skip) || (visible && hiddenText(el))) return "";
+    const walk = textNodes(el, skip, visible);
+    let text = "";
+    while (walk.nextNode()) {
+      text += walk.currentNode.data;
+      if (text.length > most) break;
+    }
+    return text;
+  };
+  // A label's words, never a live region's inside it. A label that is itself
+  // inside one, a form in a panel the page announces, keeps its own.
+  const labelText = (el) => {
+    if (!el || el.closest(LABEL_SKIP) || el.matches(LIVE)) return "";
+    const walk = textNodes(el, LABEL_SKIP + ", " + LIVE, false);
+    let text = "";
+    while (walk.nextNode()) text += walk.currentNode.data;
+    return text;
+  };
+  const ownText = (el, most = Infinity, visible = false) => {
+    if (!el || el.closest(FIELDS)) return "";
+    if (el.querySelector(FIELDS)) return textOutside(el, FIELDS, most, visible);
+    return el.innerText || (!visible && el.textContent) || "";
   };
 
   // The accessible name, the way a screen reader would say it.
@@ -245,14 +549,15 @@ _CAPTURE_JS = r"""
       // Inside a shadow root the label is in that root, not the document.
       const root = (el.getRootNode && el.getRootNode().getElementById) ? el.getRootNode() : el.ownerDocument;
       const parts = by.split(/\s+/)
-        .map((id) => (root.getElementById(id) || {}).textContent || "")
+        .map((id) => labelText(root.getElementById(id)))
         .join(" ").trim();
       if (parts) return parts;
     }
     const tag = el.tagName.toLowerCase();
     const typed = (tag === "input" || tag === "textarea" || tag === "select");
     if (typed && el.labels && el.labels.length)
-      return (el.labels[0].textContent || "").trim();
+      return labelText(el.labels[0]).trim();
+    if (!typed && el.matches(EDITABLE)) return "";
     const alt = el.getAttribute("alt");
     if (alt && alt.trim()) return alt.trim();
     const title = el.getAttribute("title");
@@ -260,15 +565,14 @@ _CAPTURE_JS = r"""
     // Not for a field. A textarea's text content is whatever was in it,
     // which on a server-rendered page is the account holder's own words,
     // and a field is named by its label or it is not named at all.
-    const text = typed ? "" : (el.innerText || el.textContent || "").trim();
+    const text = typed ? "" : ownText(el).trim();
     if (text) return text.replace(/\s+/g, " ");
-    const val = el.getAttribute("value");
     // A button's own caption, never a text field's contents. The value
     // attribute, not the property, so what somebody typed is not in it
     // even for the kinds of field that are allowed through here.
     const kind = (el.getAttribute("type") || "").toLowerCase();
-    if (val && (kind === "submit" || kind === "button" || kind === "reset"))
-      return val.trim();
+    if (tag === "input" && (kind === "submit" || kind === "button" || kind === "reset"))
+      return (el.getAttribute("value") || "").trim().replace(/\s+/g, " ");
     return "";
   };
 
@@ -305,22 +609,31 @@ _CAPTURE_JS = r"""
     return !testIdOf(el);
   };
 
+  // A control's own marker, a test id, an id or a name, that is a key's
+  // character or names one ("Q", "key-7", "btn7"). Asked as a yes or no.
+  // A field a person types in keeps its own, which says nothing they typed.
+  const TYPED = 'textarea, select, input:not([type="radio" i]):not([type="checkbox" i])' +
+    ':not([type="button" i]):not([type="submit" i]):not([type="reset" i]):not([type="image" i])';
+  const keyMarker = (el, attr) => !el.matches(TYPED) && !el.matches(EDITABLE) &&
+    domTest(el, "@" + attr + "[" + keyTest().marker + "]");
+  const testIdAttr = (el) => TEST_IDS.find((a) => el.getAttribute(a)) || "";
+
   // In preference order. Never a class, never a position among siblings.
-  const locate = (el) => {
+  const locate = (el, words = speaks(el) ? nameOf(el) : "") => {
     const role = roleOf(el);
     const talk = speaks(el);
-    const name = talk ? nameOf(el).slice(0, 80) : "";
+    const name = words.slice(0, 80);
     if (role && name) return { how: "role", role: role, name: name };
     const testid = testIdOf(el);
-    if (stable(testid)) return { how: "testid", value: testid };
+    if (stable(testid) && !keyMarker(el, testIdAttr(el))) return { how: "testid", value: testid };
     // A container's aria-label is its words too. A section marked with a
     // test id a build generates fell through to "Auto policy for" and the
     // policyholder's name (second review of 0.41.0).
     const label = talk ? el.getAttribute("aria-label") : "";
     if (label && label.trim()) return { how: "label", value: label.trim().slice(0, 80) };
-    if (stable(el.id)) return { how: "id", value: el.id };
+    if (stable(el.id) && !keyMarker(el, "id")) return { how: "id", value: el.id };
     const nm = el.getAttribute("name");
-    if (stable(nm)) return { how: "name", value: nm };
+    if (stable(nm) && !keyMarker(el, "name")) return { how: "name", value: nm };
     if (name) return { how: "text", value: name };
     if (role) return { how: "role", role: role };   // a container, by its role and never its words
     return { how: "unresolved", tag: el.tagName.toLowerCase() };
@@ -333,6 +646,9 @@ _CAPTURE_JS = r"""
   // Up from what was really clicked to the thing a person would say they
   // clicked, across shadow roots.
   const control = (start) => {
+    // A child of a rich text field may have a role of its own.
+    for (let el = start; el; el = up(el))
+      if (el.nodeType === 1 && el.matches(EDITABLE)) return el;
     let el = start;
     for (let i = 0; el && i < 6; i++) {
       if (el.nodeType === 1 && (roleOf(el) || testIdOf(el)))
@@ -364,7 +680,10 @@ _CAPTURE_JS = r"""
   const SHAPE_TAGS = new Set(__SHAPE_TAGS__);
   const SHAPE_ROLES = new Set(__SHAPE_ROLES__);
   const SHAPE_ATTRS = new Set(__SHAPE_ATTRS__);
-  const shapeOf = (ev, target) => {
+  // For a key, each level keeps only the way down to it and a count of the
+  // rest, so where it sits among the other keys, which would tell which
+  // key it is on a pad of a fixed order, is not recorded.
+  const shapeOf = (ev, target, key = false) => {
     try {
       let budget = __SHAPE_MAX_NODES__, truncated = false;
       const down = (ev.composedPath ? ev.composedPath() : [])
@@ -406,8 +725,8 @@ _CAPTURE_JS = r"""
         const style = getComputedStyle(el);
         node.visible = box.width >= 1 && box.height >= 1
           && style.display !== "none" && style.visibility !== "hidden";
-        node.text = Array.from(el.childNodes).some(
-          (c) => c.nodeType === 3 && /\S/.test(c.data || ""));
+        node.text = !el.closest(FIELDS) && Array.from(el.childNodes).some(
+          (c) => c.nodeType === 3 && hasText(c));
         return node;
       };
       const inside = (el, depth) => {
@@ -434,6 +753,9 @@ _CAPTURE_JS = r"""
         }
         const node = describe(el);
         const list = kids(el);
+        // How many a level holds would tell a key's row on a pad, the 0
+        // alone on the last one.
+        if (key) delete node.child_count;
         let next = -1;
         for (let j = i + 1; j < down.length && next < 0; j++)
           if (list.indexOf(down[j]) >= 0) next = j;
@@ -445,13 +767,14 @@ _CAPTURE_JS = r"""
             children.push(walk(next));
             continue;
           }
+          if (key) continue;
           if (budget <= 0) { truncated = true; continue; }
           if (shown >= __SHAPE_MAX_SIBLINGS__) continue;
           shown++;
           children.push(describe(c));
         }
         if (children.length) node.children = children;
-        if (list.length > children.length) node.more = list.length - children.length;
+        if (!key && list.length > children.length) node.more = list.length - children.length;
         return node;
       };
       const root = walk(start);
@@ -465,6 +788,10 @@ _CAPTURE_JS = r"""
   };
 
   const send = (record) => { try { post(record); } catch (e) {} };
+  const unnamedStep = (action) => send({ action: action, at: Date.now() });
+  const secretStep = (action) => send({ action: action,
+    locator: { how: "unresolved", tag: "input" }, tag: "input",
+    label: "Password", at: Date.now() });
 
   // A download run replaces window.print so it can keep the HTML the
   // print view would have rendered, and it does that for every page in
@@ -483,25 +810,53 @@ _CAPTURE_JS = r"""
   } catch (e) {}
 
   document.addEventListener("click", (ev) => {
-    const el = control(clicked(ev));
+    // The window's capture listener looks for a sign-in before this runs.
+    if (told) { unnamedStep("click"); return; }
+    const target = clicked(ev);
+    if (secretInput(target)) { secretStep("click"); return; }
+    let el = control(target);
     if (!el) return;
+    // A phone key's small caption can carry its own test id.
+    const button = el.parentElement?.closest(KEYS);
+    if (button && !el.closest(FIELDS) && singleKey(button)) el = button;
     const tag = el.tagName.toLowerCase();
     if (tag === "html" || tag === "body") return;   // a click on nothing
-    send({ action: "click", locator: locate(el), tag: tag,
-           label: speaks(el) ? nameOf(el).slice(0, 120) : "", at: Date.now(),
-           marked: !!testIdOf(el),
+    // A lone key can be the password even on a page with no prompt.
+    const face = singleKey(el, true);
+    const label = !face && speaks(el) ? nameOf(el) : "";
+    const key = face || keyLabel(label) || padPicture(el);
+    const role = roleOf(el);
+    const loc = key ? (role ? { how: "role", role } : { how: "unresolved", tag })
+                    : locate(el, label);
+    // A key that had only an id or label still counts as a control.
+    const marked = testIdOf(el) || (key && (stable(el.id) ||
+      stable(el.getAttribute("name")) || el.getAttribute("aria-label")?.trim()));
+    send({ action: "click", locator: loc, tag: tag, key: key,
+           label: key ? "" : label.slice(0, 120), at: Date.now(),
+           marked: !!marked,
            in_shadow: !!(el.getRootNode && el.getRootNode() !== document),
            in_frame: inFrame(),
-           structure: shapeOf(ev, el) });
+           structure: shapeOf(ev, el, key) });
   }, true);
 
   document.addEventListener("change", (ev) => {
     const el = ev.target;
     if (!el || el.nodeType !== 1) return;
     const tag = el.tagName.toLowerCase();
-    const loc = locate(el);
-    const label = nameOf(el).slice(0, 120);
-    const structure = shapeOf(ev, el);
+    const type = (el.getAttribute("type") || "text").toLowerCase();
+    const check = type === "checkbox" || type === "radio";
+    if (tag === "select" || check) {
+      if (!told && tag === "select" && secretSelect(el)) tell();
+      look();
+      if (told) { unnamedStep(tag === "select" ? "select" : "check"); return; }
+    }
+    if (secretInput(el)) { secretStep("fill"); return; }
+    // A choice of one letter or digit, a radio of a letter picker, is a key
+    // as a click on it is, and keeps no name.
+    const key = check && singleKey(el);
+    const loc = key ? { how: "role", role: roleOf(el) } : locate(el);
+    const label = key ? "" : nameOf(el).slice(0, 120);
+    const structure = shapeOf(ev, el, key);
     if (tag === "select") {
       const opt = el.options && el.options[el.selectedIndex];
       // The option's visible label. A statement picker's options are
@@ -512,8 +867,7 @@ _CAPTURE_JS = r"""
              at: Date.now(), structure: structure });
       return;
     }
-    const type = (el.getAttribute("type") || "text").toLowerCase();
-    if (type === "checkbox" || type === "radio") {
+    if (check) {
       send({ action: "check", locator: loc, label: label,
              checked: !!el.checked, at: Date.now(), structure: structure });
       return;
@@ -524,9 +878,564 @@ _CAPTURE_JS = r"""
            structure: structure });
   }, true);
 
+  // That this document shows a field for a password or a code, told by the
+  // field's type and by its names, its labels and the few words around it,
+  // once and before it can be sent. No key and nothing typed or filled in is
+  // seen. It is not a step.
+  let told = false;
+  const PHRASE = "passcode|usage unique|(one.?time|einmal).?(code|pass|pin)|sms.?(code|tan)|" +
+    "(verification|security|authentication|authorization|confirmation|sicherheits|best.{1,2}tigungs).?code|" +
+    "code (de|d.)? ?(v.{1,2}rification|s.{1,2}curit|acc.{1,2}s|confirmation)";
+  const CODE = new RegExp("passw|" + PHRASE +
+    "|(^|[^a-z])(totp|mfa|2fa|tan)([^a-z]|$)");
+  const NEAR = new RegExp(PHRASE + "|(^|[^a-z])(pin|tan|code)([^a-z].{0,20})?.ein(geben)?([^a-z]|$)|" +
+    "(^|[^a-z])(tan|code)[^a-z].{0,30}(geschickt|gesendet)|" +
+    "enter.{1,20}[^a-z]pin([^a-z]|$)|enter (the|your|this)( [a-z0-9-]+)? code|" +
+    "code (that )?(we|was|has been).{0,20}sent|sent.{1,30}[^a-z]code([^a-z]|$)|digit code");
+  // Codes for trips, orders, addresses and the back of a card.
+  const OTHER = new RegExp("booking|reservation|[^a-z]trip|flight|order(?! to)|buchung|" +
+    "bestell|cvv|cvc|credit.?card|debit.?card|card.?number|promo|coupon|voucher|gift|" +
+    "discount|referral|redeem|gutschein|rabatt|zip|postal|postleit|pin[ _-]*codes?|country|area.?code|" +
+    "swift|(^|[^a-z])bic|sort.?code|bank.?code|branch|invite|product|item|model|tax");
+  const OTHER_WORDS = ["booking", "reservation", "trip", "flight", "order", "buchung", "bestell",
+    "cvv", "cvc", "credit", "debit", "card", "promo", "coupon", "voucher", "gift", "discount",
+    "referral", "redeem", "gutschein", "rabatt", "zip", "postal", "postleit", "pin", "country",
+    "area", "swift", "bic", "sort", "bank", "branch", "invite", "product", "item", "model", "tax"];
+  // One that is nothing else, whatever it is said to be for.
+  const SURE = new RegExp("(one.?time|einmal)((?!promo|coupon|voucher|gift|discount).){0,40}?" +
+    "(codes?|pass(code|word|wort)?|pin)([^a-z]|$)|sms.?(code|tan)([^a-z]|$)|usage unique");
+  const says = (rule, text) => {
+    const t = text.replace(/\s+/g, " ").toLowerCase();
+    return SURE.test(t) || (rule.test(t) && !OTHER.test(t));
+  };
+  // Whether a text has any of these in it, as a yes or no, and whether any
+  // text an element shows does, not a script's or a text field's.
+  const lowerText = "translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')";
+  const mentions = (stems, text = lowerText) => stems.map(
+    (w) => "contains(" + text + ", '" + w + "')").join(" or ");
+  const shows = (stems) => ".//text()[not(ancestor::script or ancestor::style or " +
+    "ancestor::textarea)][" + mentions(stems) + "]";
+  // What a prompt for a code or a credential has in it (NEAR, SIGN_IN, SECRET
+  // and QUESTION all need one of these).
+  // "pass" only as the start of a password, a passcode or a passphrase, so a
+  // line that repeats "boarding pass" is not read.
+  const NEAR_WORDS = ["pin", "tan", "code", "passw", "passc", "passp", "pass w", "pass c",
+    "pass p", "pass-w", "pass-c", "pass_w", "pass_c", "unique", "sign", "log", "authent", "verify",
+    "pw", "kennwort", "credential", "memorable", "security", "secret", "answer", "what"];
+  // A live region can ask for a code or echo what was typed. Ask only for
+  // a yes or no, so its text never becomes a string in the recorder.
+  const liveText = "concat(' ', " + tidy("translate(" + lowerText + ", '-_:,?!.()', '         ')") + ", ' ')";
+  const liveHas = (stems) => "(" + mentions(stems, liveText) + ")";
+  const LIVE_PROMPT = liveHas(["usage unique", "sms code", "sms tan", "smscode", "smstan"]) + " or (" +
+    liveHas(["code", " pin ", " tan ", " pass"]) + " and " + liveHas(["one time", "onetime", "einmal"]) +
+    " and not(" + liveHas(["promo", "coupon", "voucher", "gift", "discount"]) + ")) or ((" +
+    liveHas(["passcode"]) + " or (" + liveHas(["code", " pin ", " tan "]) + " and " +
+    liveHas(["enter ", "sent ", "digit ", "rification", "security", "authentication",
+      "authorization", "confirmation", "sicherheits", "tigungs", "curité", "accès", " ein",
+      "geschickt", "gesendet"]) + ")) and not(" +
+    liveHas(["postal", "postleit", "zip ", "promo", "coupon", "voucher", "gift", "discount",
+      "booking", "reservation", "order code", "country code", "area code", "cvv", "cvc"]) + "))";
+  const liveAsks = (el, most) => {
+    if (!el) return false;
+    const prompt = (part) => shown(part) && !part.closest(FIELDS) && domTest(part,
+      "string-length(" + liveText + ") <= " + (most + 2) + " and (" + LIVE_PROMPT + ")");
+    if (el.closest(LIVE)) return prompt(el);
+    if (!el.querySelector(LIVE)) return false;
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT);
+    while (walk.nextNode()) {
+      if (walk.currentNode.matches(LIVE) && prompt(walk.currentNode)) return true;
+    }
+    return false;
+  };
+  // The words outside live regions, when they are few and may ask for a code.
+  const words = (el, most, stems = NEAR_WORDS) => {
+    if (!el || el.closest(LIVE)) return "";
+    const box = el.getBoundingClientRect();
+    if (!box.width || !box.height) return "";
+    if (stems && !domTest(el, shows(stems))) return "";
+    const t = el.querySelector(LIVE) ? textOutside(el, FIELDS + ", " + LIVE, most, true)
+      : ownText(el, most, true);
+    return t.length > most ? "" : t;
+  };
+  const fieldWords = (el) => {
+    const said = ["name", "id", "placeholder", "aria-label", "title"].map(
+      k => el.getAttribute(k) || "");
+    for (const l of el.labels || []) said.push(labelText(l).slice(0, 200));
+    for (const id of (el.getAttribute("aria-labelledby") || "").split(/\s+/)) {
+      const l = id && el.getRootNode().getElementById && el.getRootNode().getElementById(id);
+      if (l) said.push(labelText(l).slice(0, 200));
+    }
+    return nameWords(said.join(" ")).replace(/\s+/g, " ");
+  };
+  const PIN = /(^|[^a-z])pin(?![a-z]|[\s_-]*codes?\b)/i;
+  const OTP = /(^|[^a-z])otp(?:code)?(?![a-z])/i;
+  const ambiguous = (text) =>
+    PIN.test(text) || OTP.test(text) || /(^|[^a-z])secrets?(?![a-z])/i.test(text);
+  const SIGN_IN = /(^|[^a-z])(?:(?:log|sign)[\s_-]*in|authentication|verify your identity)(?![a-z])/i;
+  const CREDENTIAL = /\b(?:pin(?![ _-]*codes?\b)|pass[ _-]*(?:word|code)|memorable[ _-]+word|secret(?:[ _-]+(?:word|answer|code))?)\b/i;
+  const PIN_CODE = /\bpin[ _-]*codes?\b/i;
+  const PLACE_ONLY = /^(?:[\s\d.:#()-]|\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|st|nd|rd|th|no|position|pos|of)\b)*$/i;
+  const ENTRY = /\b(?:enter|type|key in|tap|provide)\b/i;
+  const CHOICE = /\b(?:choose|select|pick)\b/i;
+  // A choice can ask for a preference. With no other evidence, the object
+  // of the choice has to be the credential itself.
+  const DIRECT_CHOICE = new RegExp(CHOICE.source + " (?:the |your )?" + CREDENTIAL.source +
+    "(?=\\s*(?:$|\\p{P}|(?:to|below|now|again|using|on)\\b))", "iu");
+  const PART = /\b(?:characters?|letters?|digits?)\b/i;
+  const ANSWER = /(^|[^a-z])answers?(?![a-z])/i;
+  const ANSWER_CONTEXT = /(^|[^a-z])(?:security|secret|memorable)(?![a-z])/i;
+  const secretField = (own) => SECRET.test(own) ||
+    (SIGN_IN.test(own) && ambiguous(own)) || (PIN.test(own) && OTP.test(own)) ||
+    (/\bquestions?\b/i.test(own) && /\bsecurity\b/i.test(own)) ||
+    (ANSWER.test(own) && ANSWER_CONTEXT.test(own));
+  const LETTER = "(?:characters?|letters?)";
+  const SELECT_SECRET = new RegExp("(^|[^a-z0-9])(?:" + LETTER + "[ _-]*\\d+|" +
+    "\\d+(?:st|nd|rd|th)?[ _-]+" + LETTER + "|secret[ _-]+" + LETTER + ")" +
+    "(?![a-z0-9]|\\s*(?:-|(?:of|to)\\b))", "i");
+  const secretSelect = (el) => {
+    const own = fieldWords(el);
+    return secretField(own) || SELECT_SECRET.test(own) || namedSecret(el, /^pin$/i) ||
+      (PIN.test(own) && (ENTRY.test(own) || PART.test(own) || DIRECT_CHOICE.test(own))) ||
+      /^pin$/i.test(nameOf(el).trim());
+  };
+  // A short personal-history question beside an answer field.
+  const QUESTION = /^(?:what (?:was|is) (?:the name of )?your (?:first (?:pet|school|car|job)|mother['’]s maiden name)|in what city were you born)\b[^?]*\?$/i;
+  const asks = (el) => {
+    const type = (el.getAttribute("type") || "text").toLowerCase();
+    if (type === "password") return true;
+    // A password shown as it is typed is still one.
+    if (type !== "hidden" && /(^|\s)(current-password|new-password)(\s|$)/i.test(
+        el.getAttribute("autocomplete") || "")) return true;
+    const security = getComputedStyle(el).getPropertyValue("-webkit-text-security");
+    if (security && security !== "none") return true;
+    if (["text", "tel", "number"].indexOf(type) < 0) return false;
+    if (/one-time-code/i.test(el.getAttribute("autocomplete") || "")) return true;
+    if (/(^| )cc-/i.test(el.getAttribute("autocomplete") || "")) return false;
+    // A box for each character of a code, whatever is said of it.
+    let group = el.maxLength === 1 ? el.parentElement : null;
+    for (let i = 0; group && i < 4; i++, group = group.parentElement) {
+      const boxes = Array.from(group.getElementsByTagName("input")).filter(
+        b => b.maxLength === 1);
+      if (boxes.length >= 4) return boxes.length <= 8;
+    }
+    const own = fieldWords(el);
+    if (/^[tm]pin$/i.test(el.name)) return true;
+    if (PIN.test(own) || OTP.test(own) || secretField(own) || says(CODE, own)) return true;
+    // A field named for a PIN can ask for one even when it says "code".
+    const pinCode = /(^|[^a-z])pin[ _-]+codes?(?![a-z])/gi;
+    const withoutPin = own.replace(pinCode, "$1");
+    if (withoutPin !== own && !OTHER.test(withoutPin.toLowerCase())) return true;
+    // One called a code in any words, unless it is a code of another kind.
+    if (/(^|[^a-z])codes?([^a-z]|$)/i.test(own)) {
+      // What else is beside it is read only when it may name another kind.
+      const parent = el.parentElement;
+      const other = parent && !parent.closest(LIVE) && domTest(parent, shows(OTHER_WORDS))
+        ? textOutside(parent, FIELDS + ", " + LIVE, 400).slice(0, 400) : "";
+      if (!OTHER.test((own + " " + other).toLowerCase())) return true;
+    }
+    if (el.closest("[role='search']") || /search|such|recherche|filter|buscar/i.test(own))
+      return false;
+    // Words beside it that no label ties to it, while they are few and no
+    // other field is among them but the boxes of one code.
+    let at = el.parentElement;
+    const isAmbiguous = ambiguous(own), isAnswer = ANSWER.test(own);
+    const nearby = (text) => says(NEAR, text) || (isAmbiguous && SIGN_IN.test(text)) ||
+      (isAnswer && (SECRET.test(text) || QUESTION.test(text.trim())));
+    const asksNearby = (part) => nearby(words(part, 400)) || liveAsks(part, 400);
+    const before = (n) => asksNearby(n.previousElementSibling);
+    if (before(el)) return true;
+    for (let i = 0; at && i < 3; i++, at = at.parentElement) {
+      if (before(at)) return true;
+      const boxes = at.getElementsByTagName("input");
+      if (boxes.length > 1 && (boxes.length > 8 ||
+          Array.from(boxes).some(b => b.maxLength !== 1))) break;
+      if (asksNearby(at)) return true;
+    }
+    // Or what the page itself is headed.
+    return ["h1", "h2"].some(tag => Array.from(document.getElementsByTagName(tag)).some(
+      h => says(NEAR, words(h, 200)) || liveAsks(h, 200)));
+  };
+  const shown = (el) => {
+    const box = el.getBoundingClientRect();
+    return box.width > 0 && box.height > 0 && getComputedStyle(el).visibility !== "hidden";
+  };
+  // A keypad may have only an instruction and buttons. Read the prompt
+  // outside controls, including when part of it is in an inline element.
+  const PROMPT_SKIP = LABEL_SKIP + ', a, [role~="button" i], script, style, ' + LIVE;
+  const NUMBERED_LETTERS = /\b(?:provide|tap) (?:the )?letters? \d+\b/i;
+  const KEYS = 'button, [role~="button" i], input[type="button" i], input[type="submit" i], a[href]';
+  // A key is one letter or digit in any script, on its face, in its
+  // aria-label or title, or in the picture it shows. A phone key adds a
+  // caption of a few capitals ("7 PQRS", "0 +"), and a key can be named
+  // as "Digit 7". Each is asked of the page as a yes or no, so the
+  // character on the key is never read here. Everything in the basic
+  // plane that is neither a letter nor a digit is listed once, the first
+  // time a key is asked about.
+  const KEY_WORDS = "|digit|key|number|num|button|btn|taste|ziffer|zahl|chiffre|touche|tecla|" +
+    "numero|n\u00famero|cijfer|toets|letter|character|char|";
+  // A screen reader's caption can spell the digit out.
+  const SPELLED = "|zero|one|two|three|four|five|six|seven|eight|nine|";
+  const PHONE_LETTERS = "|ABC|DEF|GHI|JKL|MNO|PQRS|TUV|WXYZ|+|";
+  let keyTests = null;
+  const keyTest = () => {
+    if (keyTests) return keyTests;
+    let every = "";
+    for (let c = 0x21; c < 0xfffe; c++)
+      if (c < 0xd800 || c > 0xdfff) every += String.fromCharCode(c);
+    const marks = "concat('" + every.replace(/[\p{L}\p{N}\p{M}\s']/gu, "") + "', \"'\")";
+    const one = (s) => "(string-length(" + s + ") = 1 and not(contains(" + marks + ", " + s + ")))";
+    const lower = (s) => "translate(" + s + ", 'ABCDEFGHIJKLMNOPQRSTUVWXYZ\u00da', " +
+      "'abcdefghijklmnopqrstuvwxyz\u00fa')";
+    const word = (s) => "(" + s + " != '' and contains('" + KEY_WORDS + "', concat('|', " +
+      lower(s) + ", '|')))";
+    const spelled = (s) => "(" + s + " != '' and contains('" + SPELLED + "', concat('|', " +
+      lower(s) + ", '|')))";
+    const digit = (s) => "(" + one(s) + " or " + spelled(s) + ")";
+    // Only the letters a phone key carries. "3 PDF" is a count of files.
+    const caption = (s) => "(" + s + " != '' and contains('" + PHONE_LETTERS + "', concat('|', " +
+      s + ", '|')))";
+    const keyOf = (s) => {
+      const head = "substring-before(" + s + ", ' ')", tail = "substring-after(" + s + ", ' ')";
+      return "(" + digit(s) + " or (" + word(head) + " and " + digit(tail) + ") or (" +
+        one(head) + " and (" + caption(tail) + " or " + spelled(tail) + " or " + word(tail) + ")))";
+    };
+    const key = keyOf(trimmed);
+    // A marker joins its words with - _ . or : and may run them together.
+    const joined = tidy("translate(., '-_.:', '    ')");
+    const last = "substring(" + joined + ", string-length(" + joined + "))";
+    const rest = "substring(" + joined + ", 1, string-length(" + joined + ") - 1)";
+    keyTests = {
+      key: key, one: digit(trimmed), word: word(trimmed),
+      caption: "(" + caption(trimmed) + " or " + spelled(trimmed) + " or " + word(trimmed) + ")",
+      attrs: "@aria-label[" + key + "] | @title[" + key + "] | " +
+        "id(@aria-labelledby[not(contains(normalize-space(.), ' '))])[" + key + "]",
+      inValue: "@value[" + key + "]",
+      marker: "(" + keyOf(joined) + " or (string-length(" + joined + ") > 1 and " + one(last) +
+        " and " + word(tidy(rest)) + "))",
+      picture: "@alt[" + key + "] | .//img/@alt[" + key + "] | " +
+        ".//*[local-name() = 'svg' or @role = 'img']/@aria-label[" + key + "]",
+    };
+    return keyTests;
+  };
+  // Whether the control shows any words at all.
+  const showsText = (el) => {
+    const walk = textNodes(el, FIELDS, true);
+    while (walk.nextNode()) if (hasText(walk.currentNode)) return true;
+    return false;
+  };
+  // A face of one key, with nothing after it but a phone key's caption or
+  // a screen reader's "digit" or "seven".
+  // "3 Documents" and the "D" of "Download" are words, not keys.
+  const keyFace = (el, skip = FIELDS) => {
+    const test = keyTest();
+    const walk = textNodes(el, skip, true);
+    let at = 0;     // 1 after "Digit", 2 after the key, 3 after its caption
+    while (walk.nextNode()) {
+      const node = walk.currentNode;
+      if (!hasText(node)) continue;
+      if (at === 0 && domTest(node, test.key)) at = 2;
+      else if (at === 0 && domTest(node, test.word)) at = 1;
+      else if (at === 1 && domTest(node, test.one)) at = 2;
+      else if (at === 2 && domTest(node, test.caption)) at = 3;
+      else return false;
+    }
+    return at >= 2;
+  };
+  // Ask for a boolean. Only buttons can contribute a value attribute.
+  const singleKey = (el, useAccessibleName = false) => {
+    const test = keyTest();
+    // An input button's value is its face. A button's is what it sends,
+    // "2" for a Next that goes to page 2, and its face is its content.
+    if (el.matches('input[type="button" i], input[type="submit" i], input[type="reset" i]') &&
+        domTest(el, test.inValue)) return true;
+    // A radio or a checkbox is named by its own attributes or its label.
+    if (el.matches('input[type="radio" i], input[type="checkbox" i]')) {
+      if (domTest(el, test.attrs) || Array.from(el.labels || []).some((l) =>
+          showsText(l) ? keyFace(l) : domTest(l, test.picture))) return true;
+      // One nothing names, whose value or the words beside it are a key.
+      if ((el.labels && el.labels.length) || nameOf(el)) return false;
+      if (domTest(el, test.inValue)) return true;
+      return [el.previousElementSibling, el.nextElementSibling].some((n) =>
+        n && !n.matches(FIELDS) && showsText(n) && keyFace(n));
+    }
+    if (el.closest(FIELDS)) return false;
+    if (domTest(el, test.attrs)) return true;
+    // A count hidden from the accessible name can sit inside a named button.
+    const named = useAccessibleName && domTest(el, "@aria-label[" + trimmed + " != ''] | " +
+                                                   "id(@aria-labelledby)[" + trimmed + " != '']");
+    const skip = named ? FIELDS + ', [aria-hidden="true" i]' : FIELDS;
+    return showsText(el) ? keyFace(el, skip) : domTest(el, test.picture);
+  };
+  // A key that is only a picture nobody named, as on a pad that draws its
+  // digits in a new order each time.
+  const pictureKey = (el) => !el.closest(FIELDS) && !showsText(el) &&
+    !domTest(el, "@aria-label[" + trimmed + " != ''] | @title[" + trimmed + " != ''] | " +
+                 "id(@aria-labelledby)[" + trimmed + " != '']") &&
+    (!!el.querySelector("img, svg, canvas, picture") ||
+     getComputedStyle(el).backgroundImage !== "none");
+  // An unnamed picture among at least three other keys, a letter picker or
+  // a pad drawn in pictures. A lone icon keeps its id.
+  const padPicture = (el) => {
+    if (!pictureKey(el)) return false;
+    for (let group = el.parentElement, i = 0; group && i < 3; group = group.parentElement, i++) {
+      const walk = document.createTreeWalker(group, NodeFilter.SHOW_ELEMENT);
+      let keys = 0;
+      for (let walked = 0; walk.nextNode(); walked++) {
+        if (walked > PAD_MOST) return false;
+        const k = walk.currentNode;
+        if (k.matches(KEYS) && (k === el || singleKey(k) || pictureKey(k)) && ++keys >= 4) return true;
+      }
+    }
+    return false;
+  };
+  // A name the click handler already read, which is a key's.
+  const keyLabel = (label) => {
+    const said = label.replace(/[\u200b-\u200d\u2060\ufeff\u00ad]/g, "").replace(/\s+/g, " ").trim();
+    const listed = (list, w) => list.includes("|" + w.toLowerCase() + "|");
+    const one = (w) => /^[\p{L}\p{N}]$/u.test(w) || listed(SPELLED, w);
+    if (/^.$/u.test(said) || one(said)) return true;
+    const [first, second, more] = said.split(" ");
+    if (more !== undefined || second === undefined) return false;
+    return (listed(KEY_WORDS, first) && one(second)) || (/^[\p{L}\p{N}]$/u.test(first) &&
+      (PHONE_LETTERS.includes("|" + second + "|") || listed(SPELLED, second) || listed(KEY_WORDS, second)));
+  };
+  const PAD_MOST = 400;
+  const PAGE_LABEL = /^(?:(?:next|prev(?:ious)?)(?: page)?$|pages?\b)/i;
+  // Beside a prompt that asks for the credential, a pad's own Next is no page.
+  const ASKED_PAGE_LABEL = /^(?:(?:next|prev(?:ious)?) page$|prev(?:ious)?$|pages?\b)/i;
+  const PAGE_NAV = 'nav, [role~="navigation" i], .pagination, [aria-label*="pagination" i], ' +
+    '[aria-label^="page " i], [aria-label="pages" i]';
+  const pageLabel = (el, asked = false) => {
+    if (!el || !shown(el)) return false;
+    const rule = asked ? ASKED_PAGE_LABEL : PAGE_LABEL;
+    if (rule.test(el.getAttribute("aria-label") || "")) return true;
+    // Read only when it may say so.
+    if (!domTest(el, shows(["next", "prev", "page"]))) return false;
+    return rule.test(textOutside(el, el.matches(KEYS + ", a") ? FIELDS : PROMPT_SKIP,
+                                 40, true).trim());
+  };
+  const keypad = (beside, asked = false) => {
+    let before = beside.previousElementSibling, after = beside.nextElementSibling;
+    const keys = [];
+    if (beside.matches(KEYS)) {
+      keys.push(beside);
+      while (before && before.matches(KEYS)) {
+        if (keys.length > PAD_MOST) return false;
+        keys.push(before);
+        before = before.previousElementSibling;
+      }
+      while (after && after.matches(KEYS)) {
+        if (keys.length > PAD_MOST) return false;
+        keys.push(after);
+        after = after.nextElementSibling;
+      }
+    } else {
+      // A pad is a small part of a page. A whole section beside a prompt
+      // is not walked to its end.
+      const walk = document.createTreeWalker(beside, NodeFilter.SHOW_ELEMENT);
+      for (let walked = 0; walk.nextNode(); walked++) {
+        if (walked > PAD_MOST) return false;
+        if (walk.currentNode.matches(KEYS)) keys.push(walk.currentNode);
+      }
+    }
+    const visible = keys.filter(k =>
+      !k.parentElement?.closest(FIELDS) && !k.matches(EDITABLE) && shown(k));
+    const rule = asked ? ASKED_PAGE_LABEL : PAGE_LABEL;
+    const pageText = n => n && n.nodeType === 3 && domTest(n, mentions(["next", "prev", "page"])) &&
+      rule.test(n.data.trim());
+    if (visible.length < 4 || visible.some(k => k.closest(PAGE_NAV) ||
+        rule.test(k.getAttribute("aria-label") || "") ||
+        pageText(k.previousSibling) || pageText(k.nextSibling))) return false;
+    const others = visible.filter(k => !singleKey(k) && !pictureKey(k));
+    const singles = visible.length - others.length;
+    const paged = (k) => pageLabel(k, asked);
+    if (singles < 4 || singles <= others.length || others.concat(before, after).some(paged))
+      return false;
+    return beside.matches(KEYS) || (!paged(beside) &&
+      !Array.from(beside.getElementsByTagName("a")).some(paged));
+  };
+  const inlinePrompt = (node) => node.nodeType !== 1 ||
+    (node.matches("b, em, i, span, strong") && !node.matches(PROMPT_SKIP) &&
+     !node.querySelector(KEYS + ", select"));
+  const HELP_QUESTION = /[^.?!]*\b(?:forgot(?:ten)?|lost|trouble|problems?|help|reset)\b[^.?!]*\?/gi;
+  // Whether text names a credential, asked of the page as a yes or no, so
+  // words that name none, a result line or a heading, are never read.
+  // Each as a whole word, so "boarding pass" or "shipping" in a line that
+  // repeats a search is never read.
+  const PROMPT_WORDS = [" pin ", " password", " passcode", " pass word", " pass code",
+    " memorable ", " letter", " secret"];
+  const PUNCTUATION = "\t\n\r.,;:!?()[]{}/\\|_*+=<>@#$%^&~`\"\u2018\u2019\u201c\u201d\u00ab\u00bb-" +
+    "0123456789" + SPACES + UNSEEN;
+  // The apostrophe too, which an XPath string can hold only through concat.
+  const asWords = "concat(' ', translate(., concat('ABCDEFGHIJKLMNOPQRSTUVWXYZ" + PUNCTUATION +
+    "', \"'\"), 'abcdefghijklmnopqrstuvwxyz" + " ".repeat(PUNCTUATION.length + 1) + "'), ' ')";
+  const PROMPT_TEST = "text()[" + PROMPT_WORDS.map((w) => "contains(" + asWords + ", '" + w + "')")
+    .join(" or ") + "]";
+  const keypadPrompt = (el) => {
+    if (!el.firstChild || el.closest(PROMPT_SKIP)) return false;
+    if (!Array.prototype.some.call(el.childNodes, n => n.nodeType === 3) ||
+        !domTest(el, PROMPT_TEST)) return false;
+    const clue = Array.from(el.childNodes).find(n => n.nodeType === 3 &&
+      (CREDENTIAL.test(n.data) || ENTRY.test(n.data) || CHOICE.test(n.data)));
+    if (!clue || !shown(el)) return false;
+    // Collect just the text and emphasis beside the control.
+    let first = clue;
+    while (first.parentElement && inlinePrompt(first.parentElement)) first = first.parentElement;
+    while (first.previousSibling && inlinePrompt(first.previousSibling)) first = first.previousSibling;
+    let text = "", beside = first;
+    while (beside && inlinePrompt(beside) && text.length <= 200) {
+      if (beside.nodeType === 3) text += beside.data;
+      if (beside.nodeType === 1) text += textOutside(beside, PROMPT_SKIP, 200, true);
+      beside = beside.nextSibling;
+    }
+    if (text.length > 200) return false;
+    beside = beside || first.parentElement?.nextElementSibling;
+    // "Forgot your PIN?" offers help. It does not ask for the PIN.
+    text = text.replace(/\s+/g, " ").replace(HELP_QUESTION, " ");
+    const named = CREDENTIAL.test(text);
+    // "PIN code" is also a postal code, so it asks for a PIN only when a
+    // pad is beside it and the words ask for it to be entered.
+    const pinCode = !named && PIN_CODE.test(text);
+    const parts = (named && PART.test(text)) || NUMBERED_LETTERS.test(text);
+    if (!named && !parts && !pinCode) return false;
+    const entry = (named || pinCode) && (ENTRY.test(text) || DIRECT_CHOICE.test(text));
+    if (!parts && !entry && (pinCode || CHOICE.test(text))) return false;
+    let control = beside;
+    if (control?.childElementCount === 1 && !control.matches("label, select"))
+      control = control.firstElementChild;
+    if (control?.localName === "label") {
+      const select = control.control;
+      if (!select || !(control.contains(select) || control.nextElementSibling === select)) return false;
+      control = select;
+    }
+    // A dropdown beside a prompt that asks for the credential is a part of
+    // it, when it is named for no more than its place, "First" or "2nd".
+    // "Statement year" after "Enter your PIN at any ATM" is not.
+    if (control?.localName === "select" && shown(control)) {
+      const own = fieldWords(control), said = nameOf(control).trim();
+      // "First" with an id of "choice" is still named for its place.
+      const place = said ? PLACE_ONLY.test(said) : PLACE_ONLY.test(own);
+      return (named || parts) && (PART.test(own) || (entry && place) ||
+        (parts && (ENTRY.test(text) || CHOICE.test(text))));
+    }
+    // Dropdowns for the characters asked for, together in one wrapper.
+    if (parts && control?.nodeType === 1 && !control.matches("label, select")) {
+      const walk = document.createTreeWalker(control, NodeFilter.SHOW_ELEMENT);
+      for (let walked = 0; walked <= PAD_MOST && walk.nextNode(); walked++)
+        if (walk.currentNode.localName === "select" && shown(walk.currentNode)) return true;
+    }
+    // The pad and prompt can have separate wrappers inside the same form
+    // or dialog. Keep a footer's or sidebar's advice inside its landmark.
+    for (let at = first, depth = 0; at && depth <= 4; at = at.parentElement, depth++) {
+      if (at.nodeType === 1 && at.matches("body, main, form, dialog, aside, footer, nav, [role=dialog]"))
+        break;
+      for (const side of ["nextElementSibling", "previousElementSibling"]) {
+        let neighbor = at[side];
+        for (let i = 0; neighbor && i < 4; i++, neighbor = neighbor[side])
+          if (keypad(neighbor, entry)) return true;
+      }
+    }
+    return false;
+  };
+  // A group of keys whose own name asks for the credential, "Enter your PIN",
+  // with no words of the prompt shown beside it.
+  const namedPad = (el) => {
+    if (el.matches(FIELDS + ", " + KEYS) || !domTest(el, "@aria-label[" +
+        PROMPT_WORDS.map((w) => "contains(" + asWords + ", '" + w + "')").join(" or ") + "]"))
+      return false;
+    const said = el.getAttribute("aria-label").replace(/\s+/g, " ");
+    const named = CREDENTIAL.test(said) || PIN_CODE.test(said);
+    if (!named || !(ENTRY.test(said) || DIRECT_CHOICE.test(said))) return false;
+    return shown(el) && keypad(el, true);
+  };
+  // Whether this is a frame the page keeps and does not show. One on another
+  // host cannot see its own style, so there only its size tells.
+  const kept = () => {
+    if (window.innerWidth < 1 || window.innerHeight < 1) return true;
+    try {
+      for (let w = window; w.frameElement; w = w.parent)
+        if (w.parent.getComputedStyle(w.frameElement).visibility === "hidden") return true;
+    } catch (e) {}
+    return false;
+  };
+  let watch = null;
+  const notice = (root) => {
+    if (watch) watch.observe(root, { subtree: true, childList: true, characterData: true,
+      attributes: true, attributeFilter: ["class", "style", "hidden", "type", "open",
+        "autocomplete", "name", "id", "placeholder", "title", "aria-label",
+        "aria-labelledby"] });
+  };
+  // Fields and keypad prompts, in each open shadow root too.
+  const seen = (root) => {
+    if (kept()) return false;
+    const walk = document.createTreeWalker(root, 1);
+    while (walk.nextNode()) {
+      const el = walk.currentNode;
+      if (el.localName === "input" &&
+          (el.type === "hidden" ? namedSecret(el, HIDDEN_SECRET) : asks(el) && shown(el))) return true;
+      if (el.localName === "select" && shown(el) && secretSelect(el)) return true;
+      if (keypadPrompt(el) || namedPad(el)) return true;
+      if (el.shadowRoot) {
+        notice(el.shadowRoot);        // a change in there reaches no one outside
+        if (seen(el.shadowRoot)) return true;
+      }
+    }
+    return false;
+  };
+  const tell = () => {
+    told = true;
+    send({ action: "sign_in" });
+  };
+  const look = () => {
+    if (window.__ppRecorderOver) { told = true; if (watch) watch.disconnect(); }
+    if (told) return;
+    // A frame of this host the page may just have shown does not notice.
+    for (let i = 0; i < window.frames.length; i++)
+      try { const f = window.frames[i].__ppRecorderLook; if (f) f(); } catch (e) {}
+    try {
+      if (seen(document)) tell();
+    } catch (e) {}
+  };
+  window.addEventListener("focusin", look, true);
+  window.addEventListener("click", look, true);
+  window.addEventListener("submit", look, true);
+  window.addEventListener("resize", look, true);
+  // At once when the page changes, and then at most every 50 ms.
+  let resting = false, again = false;
+  const changed = () => {
+    if (told) return;
+    if (resting) { again = true; return; }
+    look();
+    resting = true;
+    setTimeout(() => {
+      resting = false;
+      if (again) { again = false; changed(); }
+    }, 50);
+  };
+  try {
+    watch = new MutationObserver(changed);
+  } catch (e) {}
+  const begin = (fresh) => {
+    post = window[bindingName];
+    window.__ppRecorderOver = false;
+    if (fresh) window.__ppRecorderSignedInBefore = false;
+    told = !!window.__ppRecorderSignedInBefore;
+    notice(document);
+    look();
+  };
+  window.__ppRecorderAgain = begin;
+  window.__ppRecorderLook = look;
+  // The recording saw a sign-in in another document. This one keeps no name.
+  window.__ppRecorderSignedIn = () => { window.__ppRecorderSignedInBefore = told = true; };
+  begin(fresh);
+
   document.addEventListener("submit", (ev) => {
+    // On a pad of one form for each key, which form went is the key.
+    if (told) { unnamedStep("submit"); return; }
     const el = ev.target;
-    send({ action: "submit", locator: el ? locate(el) : { how: "unresolved" },
+    const id = el && testIdOf(el);
+    const loc = stable(id) ? { how: "testid", value: id } : { how: "role", role: "form" };
+    send({ action: "submit", locator: loc,
            at: Date.now(), structure: el ? shapeOf(ev, el) : null });
   }, true);
 
@@ -536,10 +1445,11 @@ _CAPTURE_JS = r"""
 
 
 def _fill_capture_js(js: str) -> str:
-    """The lists the page builds a shape from are the ones Python checks it
-    against, written in once, so the two cannot drift apart."""
+    """Write the shared shape lists and secret words into the page script."""
     import json as _json
     for key, value in (
+            ("__SECRET_FIELD__", _json.dumps(_SECRET_FIELD)),
+            ("__HIDDEN_SECRET__", _json.dumps(_HIDDEN_SECRET)),
             ("__SHAPE_TAGS__", _json.dumps(sorted(STRUCTURE_TAGS))),
             ("__SHAPE_ROLES__", _json.dumps(sorted(STRUCTURE_ROLES))),
             ("__SHAPE_ATTRS__", _json.dumps(sorted(STRUCTURE_ATTRS))),
@@ -552,6 +1462,12 @@ def _fill_capture_js(js: str) -> str:
 
 
 _CAPTURE_JS = _fill_capture_js(_CAPTURE_JS)
+_FRESH_CAPTURE_JS = "bindingName => (%s)(bindingName, true)" % _CAPTURE_JS.strip()
+
+# Once a sign-in showed, every document is told as it starts, so a later one
+# never sends a control's name, an option or a key to be blanked here (#399).
+_SIGNED_IN_JS = ("() => { window.__ppRecorderSignedInBefore = true;"
+                 " if (window.__ppRecorderSignedIn) window.__ppRecorderSignedIn(); return true; }")
 
 # The most nodes a shape may hold on the way out. The page keeps to
 # _SHAPE_MAX_NODES but always finishes the path down to the control, so
@@ -596,14 +1512,14 @@ def clean_structure(raw) -> Optional[dict]:
             return None
         budget[0] -= 1
         tag = r.get("tag")
-        out = {"tag": tag if isinstance(tag, str) and tag in STRUCTURE_TAGS
-               else "other"}
+        out = {"tag": Fixed(tag if isinstance(tag, str) and tag in STRUCTURE_TAGS
+                            else "other")}
         role = r.get("role")
         if role is not None:
-            out["role"] = (role if isinstance(role, str)
-                           and role in STRUCTURE_ROLES else "other")
+            out["role"] = Fixed(role if isinstance(role, str)
+                                and role in STRUCTURE_ROLES else "other")
         attrs = r.get("attrs")
-        out["attrs"] = sorted({a for a in attrs if isinstance(a, str)
+        out["attrs"] = sorted({Fixed(a) for a in attrs if isinstance(a, str)
                                and a in STRUCTURE_ATTRS}) \
             if isinstance(attrs, list) else []
         for key in ("data_other", "other_attrs", "child_count", "more"):
@@ -645,6 +1561,56 @@ def clean_structure(raw) -> Optional[dict]:
 PASSWORD_FIELD = "input[type='password']"
 DRAWN_PASSWORD_FIELD = "input[type='password']:visible"
 
+NOT_READ = "not read, a sign-in"
+NOT_NOTED = "not read, not seen being sent"
+NOT_CHECKED = "not read, its names could not be told"
+# A field for a one-time code, as a page that says so marks it.
+_CODE_FIELD = "input[autocomplete~='one-time-code' i]:visible"
+# How many requests may be waiting for their answer at once.
+_MOST_UNANSWERED = 1000
+
+
+# A parameter that carries what somebody typed into a search.
+_SEARCH_PARAM = re.compile(r"^\s*(?:q|s|kw|term|terms|text|find|lookup|suche|recherche|buscar)\s*$|"
+                           r"(?:^|[^a-z])(?:search|query|keywords?|such(?:begriff|e)?)(?![a-z])", re.I)
+# A key's name in an address, one character or a digit spelled out.
+_SPELLED_DIGITS = frozenset("zero one two three four five six seven eight nine".split())
+
+
+def _masked(text) -> str:
+    """Every letter an a and every digit a 9, whatever the word list holds."""
+    return re.sub(r"\d", "9", re.sub(r"[^\W\d_]", "a", str(text or "")))
+
+
+def _names_a_key(text) -> bool:
+    text = str(text or "").strip()
+    return len(text) == 1 or text.lower() in _SPELLED_DIGITS
+
+
+def _keys_hidden(names) -> list:
+    return sorted(_masked(n) if _names_a_key(n) else n for n in names)
+
+
+def _without_keys(url) -> str:
+    """An address with each part of its path that may name a key, one
+    letter or digit or a digit spelled out, as its shape."""
+    from urllib.parse import unquote, urlsplit, urlunsplit
+    try:
+        parts = urlsplit(str(url or ""))
+    except ValueError:
+        return ""
+    path = "/".join(_masked(p) if _names_a_key(unquote(p)) else p for p in parts.path.split("/"))
+    return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
+
+
+def _path_of(url) -> str:
+    from urllib.parse import urlsplit
+    return urlsplit(_without_query(url)).path.lower()
+
+
+def _without_query(url) -> str:
+    return re.split(r"[?#]", str(url or ""), maxsplit=1)[0]
+
 
 class Recorder:
     """One recording, on one page, of one person's path to a document."""
@@ -654,7 +1620,8 @@ class Recorder:
                  looks_signed_out: Optional[Callable] = None,
                  is_safe_control: Optional[Callable[[str], bool]] = None,
                  provider: str = "", words=None, include_html: bool = False,
-                 password_field: str = PASSWORD_FIELD, json_depth: int = 3):
+                 password_field: str = PASSWORD_FIELD, json_depth: int = 3,
+                 signed_in_paths=(), sign_in_hosts=()):
         self.page = page
         self._is_safe_url = is_safe_url
         self._looks_signed_out = looks_signed_out
@@ -676,10 +1643,25 @@ class Recorder:
         self.dropped = {"repeat": 0, "unresolved": 0, "off_host_request": 0,
                         "malformed": 0}
         self._binding = "__ppRecorderPost"
-        # Every tab being recorded, the one this started on and any the
-        # provider opened from it.
+        # Every tab being recorded, and new tabs waiting for an address.
         self._watched: list = []
+        self._unaddressed: set = set()
+        # The first address of each tab the provider's own page opened.
+        self._provider_popups: dict = {}
+        # Each request sent and not answered yet, with whether the page that
+        # sent it was at a sign-in. None until that is known.
+        self._sent: dict = {}
+        # Whether a tab showed a field for a password or a code since this
+        # began. From then on no request and no answer is read, in any tab,
+        # since what a sign-in gives may be handed from one to another.
+        self._sign_in_seen = False
+        # The init scripts that tell later documents about this sign-in.
+        self._told_pages: dict = {}
+        self._began_at = None
+        self._signed_in_paths = tuple(signed_in_paths)
+        self._sign_in_hosts = frozenset(sign_in_hosts)
         self._started = False
+        self._stopping = False
         self._stopped = False
 
     # -- gating ------------------------------------------------------------
@@ -724,11 +1706,15 @@ class Recorder:
         why = self.refusal()
         if why:
             raise RuntimeError(why)
+        if self._looks_signed_out is not None:
+            self._began_at = _without_query(self.page.url)     # it said signed in
         self.page.expose_binding(self._binding, self._on_event)
         self._arm()
-        self._install()
+        self._install_in(self.page, fresh=True)
         self.page.on("framenavigated", self._on_navigated)
+        self.page.on("request", self._on_request)
         self.page.on("response", self._on_response)
+        self.page.on("requestfailed", self._forget_request)
         self.page.on("download", self._on_download)
         self._watched.append(self.page)
         try:
@@ -759,17 +1745,57 @@ class Recorder:
     def _install(self) -> None:
         """The same script on the document that is already here, which an
         init script alone would not reach. It is idempotent."""
+        self._install_in(self.page)
+
+    def _run_in(self, frame, script: str) -> None:
+        """One frame that does not answer is waited for a second and no more."""
         try:
-            self.page.evaluate(_CAPTURE_JS, self._binding)
+            if getattr(frame, "parent_frame", None) is None:
+                frame.evaluate(script, self._binding)
+            else:
+                # Its time covers the script itself, as evaluate's does not.
+                frame.wait_for_function(script.strip(), arg=self._binding,
+                                        timeout=1000, polling=100)
         except Exception:
             pass
+
+    def _frames_of(self, page) -> list:
+        try:
+            return list(page.frames)
+        except Exception:
+            return [page]
+
+    def _install_in(self, page, *, fresh: bool = False) -> None:
+        """In each frame the page already holds, since a sign-in may open in
+        one, and an init script reaches only the documents to come."""
+        for frame in self._frames_of(page):
+            self._run_in(frame, _FRESH_CAPTURE_JS if fresh else _CAPTURE_JS)
+            # Once a sign-in showed, a document that came after it is told,
+            # here as it is noticed and from then on as each one starts, so
+            # none sends a name, an option or a key to be blanked (#399).
+            # Never from the binding's own call, which would wait on itself.
+            if self._sign_in_seen:
+                self._run_in(frame, _SIGNED_IN_JS)
+        if self._sign_in_seen and page not in self._told_pages:
+            self._told_pages[page] = None
+            try:
+                self._told_pages[page] = page.add_init_script("(%s)();" % _SIGNED_IN_JS)
+            except Exception:
+                pass
 
     def stop(self) -> dict:
         if self._stopped:
             return self.report()
+        # Each call below waits on the browser, and what happens meanwhile is
+        # handed out, so nothing new is taken up from here on.
+        self._stopping = True
+        for page in self._unaddressed.copy():
+            self._leave_unaddressed(page)
         for watched in list(self._watched):
             for event, handler in (("framenavigated", self._on_navigated),
+                                   ("request", self._on_request),
                                    ("response", self._on_response),
+                                   ("requestfailed", self._forget_request),
                                    ("download", self._on_download)):
                 try:
                     watched.remove_listener(event, handler)
@@ -777,22 +1803,36 @@ class Recorder:
                     pass
             # Its capture script is told to stop posting too, or a tab the
             # provider opened keeps talking to a recording that has ended.
-            try:
-                watched.evaluate("() => { window.__ppRecorderPost = () => {}; }")
-            except Exception:
-                pass
+            self._end_in(watched)
         try:
             self.page.context.remove_listener("page", self._on_new_tab)
         except Exception:
             pass
         # The page keeps its listeners until it navigates, so they are told
         # to stop posting. Nothing is left running in the user's browser.
+        if self.page not in self._watched:
+            self._end_in(self.page)
+        self._stopped = True
+        for script in self._told_pages.values():
+            if script is not None:
+                try:
+                    script.dispose()
+                except Exception:
+                    pass
+        self._told_pages.clear()
+        self._sent.clear()
+        return self.report()
+
+    def _end_in(self, page) -> None:
+        # Never in the frames it holds, since one that stopped answering
+        # would keep the recording from being saved. What they post is not
+        # taken any more.
         try:
-            self.page.evaluate("() => { window.__ppRecorderPost = () => {}; }")
+            page.evaluate("() => { window.__ppRecorderPost = () => {};"
+                          " window.__ppRecorderOver = true;"
+                          " window.__ppRecorderSignedInBefore = false; }")
         except Exception:
             pass
-        self._stopped = True
-        return self.report()
 
     # -- what comes back from the page ------------------------------------
 
@@ -818,7 +1858,10 @@ class Recorder:
                 where = (src_page.url or "") if src_page is not None else ""
                 opened = src_page is not None and src_page is not self.page
             except Exception:
-                where = ""
+                src_page, where = None, ""
+            if isinstance(record, dict) and record.get("action") == "sign_in":
+                self._sign_in_seen = True
+                return
             self._record_event(record, where, opened)
         except Exception:
             self.dropped["malformed"] = self.dropped.get("malformed", 0) + 1
@@ -839,9 +1882,15 @@ class Recorder:
             return
         if action not in ("click", "select", "check", "fill", "submit"):
             return
+        # A form sent from a pad of one form for each key tells the key.
+        unnamed = action in ("click", "select", "check", "submit") and self._sign_in_seen
+        if unnamed:
+            # The sign-in may have been seen in another document.
+            record = {"at": record.get("at")}
         loc = record.get("locator")
         loc = loc if isinstance(loc, dict) else {}
         label = str(record.get("label") or "")
+        key_click = action == "click" and record.get("key") is True
 
         # A click that landed on nothing nameable, or on a heading or a
         # paragraph, is the mouse wandering rather than a step. Not one on
@@ -851,14 +1900,14 @@ class Recorder:
             tag = record.get("tag")
             tag = tag if isinstance(tag, str) else ""
             marked = record.get("marked") is True
-            if not label.strip() or (tag in _NOT_A_CONTROL and not marked):
+            if (not label.strip() and not key_click) or (tag in _NOT_A_CONTROL and not marked):
                 self.dropped["unresolved"] += 1
                 self._count_unresolved(record, tag, opened)
                 return
 
         step = {
             "i": len(self.steps),
-            "action": action,
+            "action": Fixed(action),
             "locator": self._clean_locator(loc),
             # A control's name keeps only the words a name may keep. A card's
             # tile, "Custom Cash Card - 1234", is a control a person clicks,
@@ -874,11 +1923,11 @@ class Recorder:
             step["option"] = shape_label(str(record.get("option") or ""), self.words)[:60]
         if action == "select" and not step["option"]:
             step["option"] = ""
-        if action == "check":
+        if action == "check" and not unnamed:
             step["checked"] = bool(record.get("checked"))
         if action == "fill":
             # Never the value. There is no value here to redact.
-            step["value"] = REDACTED
+            step["value"] = Fixed(REDACTED)
         if self._is_safe_control is not None and label.strip():
             try:
                 step["guard_allows"] = bool(self._is_safe_control(label))
@@ -900,7 +1949,8 @@ class Recorder:
                                       ("in_opened_tab", opened)) if v is True}
         if where:
             step["where"] = where
-        if self._is_repeat(step):
+        # Adjacent page buttons now have the same unnamed locator.
+        if not key_click and self._is_repeat(step):
             self.dropped["repeat"] += 1
             return
         # The shape of the page around the step, for writing a selector
@@ -921,6 +1971,8 @@ class Recorder:
         self._absorb_click_before(step)
         step["effect"] = {"navigated": False, "new_tab": False,
                           "download": False, "requests": 0}
+        if key_click or unnamed:
+            step["_key"] = True       # its requests keep no key's name
         self.steps.append(step)
 
     def _absorb_click_before(self, step: dict) -> None:
@@ -945,11 +1997,11 @@ class Recorder:
         value is shaped like any other words off the page, a test id or an
         id included, since a site builds those from what it shows."""
         how = loc.get("how")
-        out = {"how": how if isinstance(how, str) and how in _HOWS else "unresolved"}
+        out = {"how": Fixed(how if isinstance(how, str) and how in _HOWS else "unresolved")}
         role = loc.get("role")
         if role not in (None, "", [], {}):
             role = str(role).strip().lower()
-            out["role"] = role if role in STRUCTURE_ROLES else "other"
+            out["role"] = Fixed(role if role in STRUCTURE_ROLES else "other")
         for key in ("name", "value"):
             value = loc.get(key)
             if value not in (None, "", [], {}):
@@ -961,8 +2013,14 @@ class Recorder:
         tag = loc.get("tag")
         if tag not in (None, "", [], {}):
             tag = str(tag).strip().lower()
-            out["tag"] = tag if tag in STRUCTURE_TAGS else (
-                "custom" if "-" in tag else "other")
+            out["tag"] = Fixed(tag if tag in STRUCTURE_TAGS else (
+                "custom" if "-" in tag else "other"))
+        # A marker of one character is a key's own, the letter it types, and
+        # the shaping keeps a lone letter. The control is found by its role.
+        if out["how"] in ("testid", "id", "name") and \
+                len(str(loc.get("value") or "").strip()) <= 1:
+            out.pop("value", None)
+            out["how"] = Fixed("role" if "role" in out else "unresolved")
         return out
 
     def _is_repeat(self, step: dict) -> bool:
@@ -1012,37 +2070,105 @@ class Recorder:
         step = self._current()
         if step is not None:
             step["effect"]["navigated"] = True
-            step["effect"]["landed_on"] = shape_url(
-                frame.url or "", self.words, query=not self._include_html)[:200]
+            step["effect"]["landed_on"] = self._landed(frame.url or "")
         self._install()
+
+    def _landed(self, url: str) -> str:
+        """The address a tab went to, shaped. A sign-in's way back may carry
+        its code or token after a # as well as in the query."""
+        keep = self._may_keep_query(url)
+        return shape_url(url if keep else url.split("#", 1)[0], self.words,
+                         query=keep and not self._include_html)[:200]
+
+    def _may_keep_query(self, url) -> bool:
+        """Whether the query of an address a tab went to may be described. A
+        sign-in's way back carries its code there."""
+        return not (self._sign_in_seen or self._page_at_sign_in(url))
 
     def _opened_tab_navigated(self, frame) -> None:
         try:
-            opened = any(frame == p.main_frame for p in self._watched if p is not self.page)
+            page = frame.page
+            opened = page is not self.page and page in self._watched and frame == page.main_frame
             url = frame.url or ""
         except Exception:
             return
-        step = self._current()
-        if not opened or step is None or not url or url == "about:blank":
+        if not opened or self._no_address_yet(url):
             return
-        step["effect"]["opened_tab_landed_on"] = shape_url(
-            url, self.words, query=not self._include_html)[:200]
+        if page in self._provider_popups and self._provider_popups[page] is None:
+            self._provider_popups[page] = url
+        step = self._current()
+        if step is not None:
+            step["effect"]["opened_tab_landed_on"] = self._landed(url)
 
     def _on_new_tab(self, page) -> None:
-        step = self._current()
-        on_host = True
+        if page in self._watched or page in self._unaddressed or self._stopping:
+            return
         try:
-            on_host = self._is_safe_url(page.url or "")
+            if self._no_address_yet(page.url or ""):
+                self._unaddressed.add(page)
+                page.on("download", self._on_unaddressed_download)
+                page.on("framenavigated", self._on_first_address)
+            opener = page.opener()
+            url = page.url or ""
+            opened = opener in self._watched
+        except Exception:
+            if page in self._unaddressed:
+                self._leave_unaddressed(page)
+            return
+        no_address = self._no_address_yet(url)
+        on_host = False
+        try:
+            on_host = not no_address and self._is_safe_url(url)
+            if opened and self._is_safe_url(opener.url or ""):
+                self._provider_popups[page] = None if no_address else url
         except Exception:
             pass
+        if opened or on_host or self._known_viewer(url):
+            if page in self._unaddressed:
+                self._leave_unaddressed(page)
+            self._watch_new_tab(page, on_host)
+
+    def _known_viewer(self, url: str) -> bool:
+        # A shared vendor host can serve other providers. Use only the
+        # address the provider opened, unless the app itself allows the host.
+        return url.startswith("https://") and url in self._provider_popups.values()
+
+    @staticmethod
+    def _no_address_yet(url: str) -> bool:
+        return url in ("", "about:blank", "chrome://newtab/", "chrome://new-tab-page/",
+                       "edge://newtab/")
+
+    def _leave_unaddressed(self, page) -> None:
+        self._unaddressed.discard(page)
+        for event, handler in (("framenavigated", self._on_first_address),
+                               ("download", self._on_unaddressed_download)):
+            try:
+                page.remove_listener(event, handler)
+            except Exception:
+                pass
+
+    def _on_first_address(self, frame) -> None:
+        try:
+            page, url = frame.page, frame.url or ""
+            if page not in self._unaddressed or frame != page.main_frame or self._no_address_yet(url):
+                return
+            self._leave_unaddressed(page)
+            on_host = self._is_safe_url(url)
+            if not self._stopping and (on_host or self._known_viewer(url)):
+                self._watch_new_tab(page, on_host)
+                self._opened_tab_navigated(frame)
+        except Exception:
+            pass
+
+    def _watch_new_tab(self, page, on_host: bool) -> None:
+        step = self._current()
         if step is not None:
             step["effect"]["new_tab"] = True
             step["effect"]["new_tab_off_host"] = not on_host
         self._watch(page)
 
     def _watch(self, page) -> None:
-        """Record what happens in a tab the provider opened, as well as in
-        the one it was opened from.
+        """Record what happens in another tab in the same trip.
 
         A recording used to note that a tab had opened and then hear
         nothing more, because every listener and the binding the capture
@@ -1069,7 +2195,7 @@ class Recorder:
         controls pressed, named the way a person reads them. Recording
         still refuses to START outside the provider's own site, and still
         refuses a page with a password field on it."""
-        if page is None or page in self._watched:
+        if page is None or page in self._watched or self._stopping:
             return
         self._watched.append(page)
         # The listeners first. Each call below waits on the browser, and
@@ -1077,7 +2203,9 @@ class Recorder:
         # tab that starts a download as it loads and closes (Consorsbank,
         # #178) had its download handed out before anything listened.
         for event, handler in (("framenavigated", self._on_navigated),
+                               ("request", self._on_request),
                                ("response", self._on_response),
+                               ("requestfailed", self._forget_request),
                                ("download", self._on_download)):
             try:
                 page.on(event, handler)
@@ -1093,8 +2221,13 @@ class Recorder:
                 "(%s)(%s);" % (_CAPTURE_JS.strip(), _json.dumps(self._binding)))
         except Exception:
             pass
+        self._install_in(page, fresh=True)
+
+    def _on_unaddressed_download(self, download) -> None:
+        # An attachment can download without giving the tab a document.
         try:
-            page.evaluate(_CAPTURE_JS, self._binding)
+            if not self._stopping and self._is_safe_url(download.url):
+                self._on_download(download)
         except Exception:
             pass
 
@@ -1170,6 +2303,88 @@ class Recorder:
             return []
         return sorted({shape(k, self.words)[:40] for k, _ in pairs[:100]})[:20]
 
+    # -- a sign-in in the middle of a recording (#350) ---------------------
+
+    def _on_request(self, request) -> None:
+        """Note, as a request is sent, whether its page is at a sign-in. By
+        the time the answer is here the sign-in form may be gone. What the
+        request carries is not asked for."""
+        try:
+            kind = str(request.resource_type or "")
+            if self._stopping or (kind not in _PAGE_CALLS and kind != "document"):
+                return
+            if self._sign_in_seen or len(self._sent) >= _MOST_UNANSWERED:
+                return                # not noted, so never read
+            # Held with the request itself, so its id is not another's.
+            held = self._sent[id(request)] = [request, None]
+            held[1] = self._at_sign_in(request, kind)
+        except Exception:
+            pass                      # not known, so never read
+
+    def _forget_request(self, request) -> None:
+        self._sent.pop(id(request), None)
+
+    def _at_sign_in(self, request, kind: str) -> bool:
+        """Whether a request is a sign-in's or a token's, or its page is at a
+        sign-in. One that cannot be checked is taken for one. The app's
+        looks_signed_out is not asked, since some wait for the page or read
+        all of it."""
+        try:
+            # A redirect may carry on what the request before it sent.
+            hop, form = request, False
+            while hop is not None:
+                if sign_in_address(hop.url):
+                    return True
+                form = form or str(hop.method or "").upper() != "GET"
+                hop = getattr(hop, "redirected_from", None)
+            frame = request.frame
+            if self._page_at_sign_in(frame.page.url) or self._page_at_sign_in(frame.url):
+                return True
+            if kind == "document":
+                # The page is going, so it is not asked. What a form sends is
+                # never read, and neither is the JSON it is answered with.
+                return form
+            while frame is not None:
+                fields = "%s, %s" % (self._password_field, _CODE_FIELD)
+                if frame.locator(fields).count() > 0:
+                    # A frame's own field may be in one the page never shows.
+                    if frame.parent_frame is None and frame.locator(
+                            "%s, %s" % (DRAWN_PASSWORD_FIELD, _CODE_FIELD)).count() > 0:
+                        self._sign_in_seen = True
+                    return True
+                frame = frame.parent_frame
+            return False
+        except Exception:
+            return True
+
+    def _page_at_sign_in(self, url) -> bool:
+        """Whether a page is at a sign-in's address. The one this began on is
+        not, since it was signed in, whatever its path says, and neither is
+        one under a path its app names as signed in. What follows a # still
+        counts, since a page may go to its sign-in by that alone."""
+        url = str(url or "")
+        if _host_of(url) in self._sign_in_hosts:
+            return True
+        if not sign_in_address(url):
+            return False
+        if sign_in_address("#" + url.partition("#")[2]):
+            return True
+        path = _path_of(url)
+        return not (_without_query(url) == self._began_at
+                    or any(path.startswith(p) for p in self._signed_in_paths))
+
+    def _is_sign_in(self, request, held) -> bool:
+        """Whether a request and its answer are left unread. One that was
+        not noted as it was sent is, and so is each once a sign-in showed."""
+        if held is None or self._sign_in_seen:
+            return True
+        for _ in range(50):
+            if held[1] is not None:
+                break
+            # The answer came while the page was still being asked.
+            request.frame.page.wait_for_timeout(20)
+        return self._sign_in_seen or held[1] is not False
+
     def _on_response(self, response) -> None:
         """Record response metadata and JSON shapes, never HTML bodies. A
         request to anywhere but the provider is counted and not described,
@@ -1177,6 +2392,13 @@ class Recorder:
         A provider whose API has a host of its own that the app does not list
         yet had every call of that API left out, the list, the messages and
         the PDFs, and kept only the page's own text tables (BBVA)."""
+        if self._stopping:
+            return
+        held = None
+        try:
+            held = self._sent.pop(id(response.request), None)
+        except Exception:
+            pass
         try:
             url = response.url or ""
             off_host = not self._is_safe_url(url)
@@ -1200,44 +2422,102 @@ class Recorder:
                 key = Fixed("request_limit")
                 self.dropped[key] = self.dropped.get(key, 0) + 1
                 return
+            unread = not html and self._is_sign_in(response.request, held)
+            if self._stopping:
+                return
             step = self._current()
             entry = {
                 "step": step["i"] if step else None,
                 "url": shape_url(url, self.words, query=False)[:200],
                 "status": _count(response.status),
-                "type": response_type,
+                "type": Fixed(response_type),
             }
             if off_host:
                 entry["on_the_providers_own_site"] = False
-            if html or off_host:
+            batched = False
+            unchecked = False
+            try:
+                method = str(response.request.method or "").upper()
+                entry["method"] = Fixed(method if method in _METHODS else "other")
+            except Exception:
+                if html:
+                    raise
+                entry["method"] = Fixed("other")
+            if not html and not unread:
+                # The body is told by its names alone. One whose names cannot
+                # be told, too large, of no kind read here, or anything that
+                # fails, is not read, nor is what came back for it.
+                try:
+                    request = response.request
+                    content_type = getattr(request, "headers", {}).get("content-type") or ""
+                    media_type = content_type.partition(";")[0].strip().lower()
+                    body = request.post_data_buffer or b""
+                    if not body:
+                        pass
+                    elif len(body) > _MAX_BODY_BYTES:
+                        unchecked = True
+                    elif media_type in _FORM_TYPES:
+                        level = _sign_in_level(_form_keys(body, media_type, content_type))
+                        unread = level > 0
+                        if level > 1:
+                            self._sign_in_seen = True
+                    else:
+                        batched = self._describe_body(body, entry)
+                        if batched is None:
+                            self._sign_in_seen = unread = True
+                        elif batched is _MENTIONS_ONE:
+                            batched, unread = False, True
+                        elif batched is UNCHECKED:
+                            batched, unchecked = False, True
+                except Exception:
+                    unchecked = True
+                if unchecked:
+                    unread = True
+                    for name in ("post_keys", "post_items", "batch", "operation"):
+                        entry.pop(name, None)
+            # A form that brings a PDF has nothing here to leave out but its
+            # own body, so it is no sign-in to count.
+            form = unread and response_type == "pdf" \
+                and response.request.resource_type == "document"
+            if unread and not form:
+                # One already on its way when this began is no sign-in known.
+                unnoted = held is None and not self._sign_in_seen and not sign_in_address(url)
+                key = Fixed("unchecked_request" if unchecked else
+                            "unnoted_request" if unnoted else "sign_in_request")
+                self.dropped[key] = self.dropped.get(key, 0) + 1
+            # A sign-in's address, or one a key sent, may name the key in its
+            # path, /key/seven or /letter/Q, and its values may too.
+            keyed = (unread and not form) or (step is not None and step.get("_key") is True)
+            if keyed:
+                entry["url"] = shape_url(_without_keys(url), self.words, query=False)[:200]
+                # And in its body's names, {"seven": true}.
+                if "post_keys" in entry:
+                    entry["post_keys"] = _keys_hidden(entry["post_keys"])
+                for item in entry.get("post_items") or ():
+                    if "keys" in item:
+                        item["keys"] = _keys_hidden(item["keys"])
+            if (unread and not form) or not self._may_keep_query(url):
+                pass                  # its address may carry a code or a token
+            elif html or off_host or keyed:
                 # Another host's parameters are named, never their values,
                 # since the host is the provider's only by its name.
                 keys = self._param_names(url) if off_host else _query_keys(url)
                 if keys:
                     entry["query_keys"] = keys
             else:
-                query = shape_query(url, self.words)
+                query = self._query_of(url)
                 if query:
                     entry["query"] = query[:240]
-            batched = False
-            try:
-                method = str(response.request.method or "").upper()
-                entry["method"] = method if method in _METHODS else "other"
-                if not html:
-                    body = response.request.post_data or ""
-                    if len(body) <= _MAX_BODY_BYTES:
-                        batched = self._describe_body(body, entry)
-            except Exception:
-                if html:
-                    raise
-            if "json" in kind:
+            if unread and not form:
+                entry["shape"] = Fixed(NOT_CHECKED if unchecked else NOT_NOTED if unnoted else NOT_READ)
+            elif "json" in kind:
                 size = 0
                 try:
                     size = int(response.headers.get("content-length") or 0)
                 except (TypeError, ValueError):
                     size = 0
                 if size > _MAX_BODY_BYTES:
-                    entry["shape"] = "not read, too large"
+                    entry["shape"] = Fixed("not read, too large")
                 else:
                     try:
                         answer = whole_json(response.json())
@@ -1249,7 +2529,7 @@ class Recorder:
                         else:
                             entry["shape"] = self._json_shape(answer)
                     except Exception:
-                        entry["shape"] = "unreadable"
+                        entry["shape"] = Fixed("unreadable")
             self.requests.append(entry)
             if step is not None:
                 step["effect"]["requests"] += 1
@@ -1257,54 +2537,74 @@ class Recorder:
             key = Fixed("unreadable_response")
             self.dropped[key] = self.dropped.get(key, 0) + 1
 
-    def _describe_body(self, body: str, entry: dict) -> bool:
+    def _describe_body(self, body: bytes, entry: dict):
         """The names in a JSON request body, never a value, written into
         `entry`. Says whether the body was a batch, an array of calls.
 
         An object keeps its keys, and a GraphQL call its operation's name.
         An array keeps how many calls it held and, for the first few, each
         call's keys and operation's name, or what kind of thing it was when
-        it is not an object. Every name goes through the word list, and the
-        query's text and its variables are never read. Anything that will
-        not parse costs these fields and nothing else."""
-        start = body.lstrip()[:1]
-        if start not in ("{", "["):
-            return False
-        import json as _json
+        it is not an object. Every name goes through the word list. The
+        body is scanned for names (_json_names) and no value is decoded,
+        so what a person typed into a search or a password never becomes
+        text here. None means a sign-in, which keeps no description,
+        _MENTIONS_ONE a name that mentions a credential, which keeps none
+        either, and UNCHECKED a body whose names could not be told, which is
+        not read."""
         try:
-            parsed = whole_json(_json.loads(body))
+            names = _json_names(body)
         except (ValueError, RecursionError):
-            return False
+            names = None
+        if names is None:
+            return UNCHECKED
+        top, keys, operations = names
+        level = _sign_in_level(keys)
+        if level > 1 or any(
+                _SIGN_IN_OPERATION.search(_CAMEL_WORD.sub(" ", op)) for op in operations):
+            return None
+        if level:
+            return _MENTIONS_ONE
         found: dict = {}
-        if isinstance(parsed, dict):
-            found["post_keys"] = self._keys_of(parsed)
-            operation = self._operation_of(parsed)
+        if top["kind"] == "dict":
+            found["post_keys"] = self._keys_of(top["keys"])
+            operation = self._operation_of(top.get("operation"))
             if operation:
                 found["operation"] = operation
-        elif isinstance(parsed, list):
+        else:
             items = []
-            for item in parsed[:_BATCH_MOST]:
-                if isinstance(item, dict):
-                    one = {"keys": self._keys_of(item)}
-                    operation = self._operation_of(item)
+            for item in top["items"]:
+                if item["kind"] == "dict":
+                    one = {"keys": self._keys_of(item["keys"])}
+                    operation = self._operation_of(item.get("operation"))
                     if operation:
                         one["operation"] = operation
                 else:
-                    one = {"kind": Fixed(_KINDS.get(type(item), "other"))}
+                    one = {"kind": Fixed(item["kind"])}
                 items.append(one)
-            found["batch"] = len(parsed)
+            found["batch"] = top["count"]
             found["post_items"] = items
-        else:
-            return False
         entry.update(found)
         return "batch" in found
 
-    def _keys_of(self, obj: dict) -> list:
-        return sorted(shape(str(k), self.words)[:40] for k in obj)[:30]
+    def _query_of(self, url) -> str:
+        """An address's parameters, each name and each value shaped, so
+        docType=STATEMENT stays. A search's value is what somebody typed, so
+        it leaves as its shape even when its words are on the list."""
+        from urllib.parse import parse_qsl, urlsplit
+        try:
+            pairs = parse_qsl(urlsplit(str(url or "")).query, keep_blank_values=True)
+        except ValueError:
+            return ""
+        return "&".join("%s=%s" % (shape(k, self.words)[:40],
+                                   (_masked(v) if _SEARCH_PARAM.search(_CAMEL_WORD.sub(" ", k))
+                                    else shape(v, self.words))[:40])
+                        for k, v in pairs[:20])
 
-    def _operation_of(self, obj: dict) -> str:
+    def _keys_of(self, keys) -> list:
+        return sorted(shape(str(k), self.words)[:40] for k in dict.fromkeys(keys))[:30]
+
+    def _operation_of(self, name) -> str:
         """A GraphQL call's operation name, shaped, when it is a string."""
-        name = obj.get("operationName")
         return shape(name[:200], self.words)[:60] if isinstance(name, str) else ""
 
     def _asked_by_the_provider(self, response) -> bool:
@@ -1355,14 +2655,13 @@ class Recorder:
             # leave as its shape like any other digits.
             return [Fixed("list of %d" % len(obj)),
                     self._json_shape(obj[0], depth + 1) if obj else None]
-        return {bool: "bool", int: "int", float: "float", str: "str",
-                type(None): "NoneType"}.get(type(obj), "other")
+        return Fixed({bool: "bool", int: "int", float: "float", str: "str",
+                      type(None): "NoneType"}.get(type(obj), "other"))
 
     # -- the file ----------------------------------------------------------
 
     def report(self) -> dict:
-        """Everything worth keeping, and nothing else. Safe to attach to a
-        public issue, which is what it is for.
+        """The steps the account holder can check before sharing.
 
         Every field above is already built from the lists, and the whole of
         it goes through the same rule once more on the way out, so a field
@@ -1373,17 +2672,21 @@ class Recorder:
                       if isinstance(s.get("at"), int)), None)
         steps = []
         for s in self.steps:
-            out = {k: v for k, v in s.items() if k != "at"}
+            out = {k: v for k, v in s.items() if k not in ("at", "_key")}
             if first is not None and isinstance(s.get("at"), int):
                 out["seconds_in"] = max(0, (s["at"] - first) // 1000)
             steps.append(out)
+        dropped = dict(self.dropped)
+        if self._sign_in_seen:
+            dropped[Fixed("sign_in_seen")] = 1
+        # The only keys from a page are shaped as they are read in _json_shape.
         return shape_tree({
-            "kind": "paperpull-recording",
-            "provider": self.provider,
+            "kind": Fixed("paperpull-recording"),
+            "provider": Fixed(self.provider),
             "recorded_at": Fixed(time.strftime("%Y-%m-%dT%H:%M:%S")),
             "steps": steps,
             "requests": self.requests,
-            "dropped": self.dropped,
+            "dropped": dropped,
             "note": Fixed(
                 "Typed values are never captured, only that a field was "
                 "typed into. No cookies, headers or storage are read. "
@@ -1394,7 +2697,7 @@ class Recorder:
                 "page's shape around the control, element kinds, attribute "
                 "names and counts, and never any text or attribute value. "
                 "Read this through before attaching it anywhere."),
-        }, self.words, full_list=True)
+        }, self.words, full_list=True, mask_owner_keys=False)
 
     def summary(self) -> str:
         """One line for the console and the panel."""
@@ -1409,6 +2712,11 @@ class Recorder:
             summary += ", %d of them to another host the provider's page called" % elsewhere
         if self.dropped.get("request_limit"):
             summary += ". The request limit was reached, so some answers were not recorded"
+        if self._sign_in_seen:
+            summary += (". A sign-in showed while this ran, and nothing the pages sent or "
+                        "were sent was read after it. Sign in first, then record again")
+        elif self.dropped.get("sign_in_request"):
+            summary += ". %d request(s) of a sign-in were not read" % self.dropped["sign_in_request"]
         if self.dropped.get("unreadable_response"):
             summary += ". %d answer(s) could not be recorded" % self.dropped["unreadable_response"]
         return summary
@@ -1568,6 +2876,15 @@ def concerns(report: dict) -> list:
 # One whole recording, from the app's point of view
 # ---------------------------------------------------------------------------
 
+def _sign_in_hosts(site) -> set:
+    """The whole hosts an app names as its provider's sign-in. Its other
+    markers are read by each app in its own way, so they are not used."""
+    named = [*getattr(site, "SIGN_IN_HOSTS", ()), *getattr(site, "LOGIN_HOSTS", ()),
+             *getattr(site, "LOGIN_URL_MARKERS", ())]
+    return {m.strip("/").lower() for m in named if isinstance(m, str)
+            and re.fullmatch(r"(?://)?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/?", m)}
+
+
 def _host_of(url: str) -> str:
     from urllib.parse import urlsplit
     try:
@@ -1611,7 +2928,7 @@ RECORDING - what this does and does not capture
   It does not  read cookies, headers or anything that holds your session.
 
 Nothing is downloaded. Click your way to a statement the way you normally
-would, once, then stop. Read the file it writes before sending it.
+would, once, then stop. Check the file for private details before sharing it.
 """
 
 
@@ -1650,6 +2967,34 @@ def page_to_watch(page, is_safe_url):
     return best or page
 
 
+# The id the panel gives a recording it starts (RECORDING_ENV in
+# gui/app.py). Its Stop button writes STOP_FILE-<id>, so a Stop for another
+# recording, an earlier one or another account's in the same folder, is
+# never this one's. A recording started anywhere else has no id and answers
+# STOP_FILE itself.
+RECORDING_ENV = "PAPERPULL_RECORDING_ID"
+STOP_FILE = ".stop-recording"
+
+
+def stop_file_for(diagnostics_dir):
+    """The file that ends this recording, in `diagnostics_dir`."""
+    from pathlib import Path
+    import os
+    run = os.environ.get(RECORDING_ENV, "").strip()
+    named = STOP_FILE + "-" + run if re.fullmatch(r"[0-9a-f]{1,64}", run) else STOP_FILE
+    return Path(diagnostics_dir) / named
+
+
+def _stop_pressed(stop_file) -> bool:
+    """Whether a Stop is there. Only a regular file counts, and nothing in
+    it is read, so a FIFO or a device left at that path can never hold the
+    wait."""
+    try:
+        return stop_file.is_file()
+    except OSError:
+        return False
+
+
 def _wait_for_stop(page, stop_file, say) -> None:
     """Enter at a console, or the panel's Stop button, whichever comes.
 
@@ -1667,7 +3012,13 @@ def _wait_for_stop(page, stop_file, say) -> None:
     stop. can_ask() decides which, and the prompt is only printed when
     somebody could answer it. input() on a closed stdin raises
     ValueError rather than EOFError, which a live run found, so both are
-    caught."""
+    caught.
+
+    The file is removed here, once it has ended the wait, and it is this
+    recording's own (stop_file_for), so nothing meant for another recording
+    is ever removed. A panel recording's file is removed nowhere else, so a
+    Stop pressed while it starts stays until it is read. A terminal one
+    also clears a plain file left by an interrupted run before it starts."""
     import threading
     say("")
     done = threading.Event()
@@ -1693,13 +3044,18 @@ def _wait_for_stop(page, stop_file, say) -> None:
     say("Recording. Click through to a document, then press Enter here."
         if console else
         "Recording. Press Stop in the control panel when you are done.")
-    while not done.is_set() and not stop_file.exists():
+    while not done.is_set() and not _stop_pressed(stop_file):
         try:
             page.wait_for_timeout(400)
         except Exception:
             # The page is gone, or this is not a real one. Either way
             # there is nothing left to hear.
             time.sleep(0.4)
+    if _stop_pressed(stop_file):
+        try:
+            stop_file.unlink()
+        except OSError:
+            pass
 
 
 def record_session(page, site, diagnostics_dir, provider: str = "",
@@ -1714,11 +3070,12 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
     values, and omit navigation query strings from step effects. With
     json_depth, keep that many levels of a JSON answer's keys, at most
     _JSON_DEPTH_MOST, never a value."""
-    from .redact import set_private_words
+    from .redact import mask_owner, set_owner_words
     from .words import write_shaped
     from pathlib import Path
 
-    set_private_words([owner] if owner else [])
+    if owner:
+        set_owner_words(owner)
     words = words_for(provider, site)
     watching = page_to_watch(page, site.is_safe_url)
     if watching is not page:
@@ -1735,6 +3092,8 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
                    is_safe_control=getattr(site, "is_safe_control", None),
                    provider=provider, words=words, include_html=include_html,
                    password_field=getattr(site, "PASSWORD_FIELD", PASSWORD_FIELD),
+                   signed_in_paths=getattr(site, "SIGNED_IN_PATHS", ()),
+                   sign_in_hosts=_sign_in_hosts(site),
                    json_depth=json_depth)
     why = rec.refusal()
     if why:
@@ -1754,37 +3113,41 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
             " written as its shape anyway, unless it is also an ordinary"
             " word, like Bill or May. Look for one when you read the file.")
         say("")
-    rec.start()
-    stop_file = Path(diagnostics_dir) / ".stop-recording"
+    stop_file = stop_file_for(diagnostics_dir)
+    if stop_file.name == STOP_FILE:
+        # A recording with no id was started from a terminal, where no
+        # panel Stop can be waiting for it, so a plain file here is one an
+        # interrupted run left. A panel recording's file is left alone.
+        try:
+            stop_file.unlink()
+        except OSError:
+            pass
+    # An app's own watch over the page's answers reads none of them meanwhile.
+    api_census.pause(True)
     try:
-        stop_file.unlink()
-    except OSError:
-        pass
+        rec.start()
+    except BaseException:
+        api_census.pause(False)
+        raise
     try:
         _wait_for_stop(page, stop_file, say)
     except KeyboardInterrupt:
         say("\nStopped.")
     finally:
         report = rec.stop()
-        try:
-            stop_file.unlink()
-        except OSError:
-            pass
+        api_census.pause(False)
 
     out = Path(diagnostics_dir) / "recording.json"
-    write_shaped(out, report, words, full_list=True)
+    write_shaped(out, report, words, full_list=True, mask_owner_keys=False)
     say("")
-    say("Wrote %s" % out)
+    say("Wrote %s" % mask_owner(str(out)))
     say("  %s" % rec.summary())
     if not report["steps"]:
         say("  Nothing was recorded. If you clicked, the page may have been")
         say("  replaced between starting and clicking. Try again.")
         return None
 
-    # The file has already been built from the word list. This is the
-    # second pair of eyes over the result, and it runs here rather than
-    # only in the maintainer's tool because the person deciding whether to
-    # attach the file is standing in front of this console, not that one.
+    # Even a name can be made of words on the list.
     try:
         worry = concerns(report)
     except Exception:
@@ -1794,13 +3157,15 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
                  " through with particular care"]
     say("")
     if worry:
-        say("Before this file goes anywhere, look at %d thing%s in it."
+        say("Check the recording for %d possible personal detail%s."
             % (len(worry), "" if len(worry) == 1 else "s"))
         for line in worry[:20]:
             say("  - %s" % line)
         if len(worry) > 20:
             say("  - and %d more of the same kind." % (len(worry) - 20))
         say("")
-    say("Read that file through for anything you would not want public,")
-    say("then attach it to the provider's issue on GitHub.")
+    say("Open the recording and look for your name, account numbers, addresses or amounts.")
+    say("PaperPull hides what it can, but it can miss some.")
+    say("Remove or hide anything private.")
+    say("Then attach it to the provider's issue on GitHub.")
     return str(out)

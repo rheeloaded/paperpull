@@ -199,7 +199,7 @@ def test_resume_on_a_brokerage_tab_leaves_workplace_records_as_they_are(tmp_path
     before = json.dumps(app.discovery.data, sort_keys=True)
     app.page = lambda: SimpleNamespace(url=site.URLS["documents"])
     selected = []
-    monkeypatch.setattr(docs.listing, "resume", lambda _a, left, _p: selected.extend(left))
+    monkeypatch.setattr(app, "process", lambda left, **kw: selected.extend(left))
     app.cmd_resume()
     assert selected == []
     assert json.dumps(app.discovery.data, sort_keys=True) == before

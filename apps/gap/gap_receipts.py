@@ -376,7 +376,8 @@ class App:
     # 13 months) - so discovery is a single pass. --year / --start-date /
     # --end-date still apply, as filters at selection time.
 
-    def cmd_discover(self, types: Optional[List[str]] = None, quiet: bool = False) -> dict:
+    def cmd_discover(self, types: Optional[List[str]] = None, quiet: bool = False,
+                     *, finish: bool = True) -> dict:
         """Discovery pass: load the order-history page, scroll until Gap stops
         appending orders, and record every order card found."""
         # A listing that stops on the way, however it stops, is noted as one
@@ -390,7 +391,8 @@ class App:
         # opened, then scrolled until Gap stops appending orders, so one pass
         # sees the entire available history.
         self._open_orders(page)
-        site.scroll_all_orders(page)
+        unread = []
+        site.scroll_all_orders(page, unread=unread)
         cards = site.collect_cards(page)
         log.info("Purchase history: %d card(s) (%d in-store)",
                  len(cards), sum(1 for c in cards if c.in_store))
@@ -419,17 +421,22 @@ class App:
                     or self.discovery.get(key).get("store_info", ""),
                 }, save=False)
         self.discovery.save()
-        # The whole list is in, and only now may a Resume carry on from it
-        # without reading it again (paperpull_core.listing).
-        listing.read_whole(self)
-
         all_recs = list(self.discovery.data.values())
         self.stats["online_discovered"] = sum(
             1 for r in all_recs if r.get("purchase_type") == ONLINE)
         self.stats["instore_discovered"] = sum(
             1 for r in all_recs if r.get("purchase_type") == IN_STORE)
 
-        if not quiet:
+        # The whole list is in, and only now may a Resume carry on from it
+        # without reading it again (paperpull_core.listing).
+        if unread:
+            print("\n!! The Gap order history could not be read whole.")
+            print("   " + unread[0].capitalize() + ".")
+            listing.read_partial(self, finish=finish)
+        else:
+            listing.read_whole(self)
+
+        if not quiet and not unread:
             print(f"\nDiscovery complete. Purchases known: {len(all_recs)}")
             by_year = {}
             for r in all_recs:
@@ -529,7 +536,7 @@ class App:
                 print("\nInterrupted. Progress is saved; run --resume to continue.")
                 raise
             except Exception as e:
-                log.exception("Unhandled failure on %s", purchase.key)
+                log.error("Purchase download failed: %s", type(e).__name__)
                 self._record_state(purchase, State.FAILED, notes=f"Unhandled error: {e}")
                 self.stats["failed"] += 1
             self._delay()
@@ -547,7 +554,7 @@ class App:
                     site.goto_details(page, purchase)
                 break
             except Exception as e:
-                log.warning("Details page failed (attempt %d): %s", attempt, e)
+                log.warning("Details page failed (attempt %d): %s", attempt, type(e).__name__)
                 if attempt == 2:
                     self._record_state(purchase, State.NEEDS_MANUAL_REVIEW,
                                        notes="Details page failed to load twice")
@@ -675,7 +682,7 @@ class App:
             ok = self._finish_pdf(page, purchase, out_path, source_page=page)
             return ok
         except Exception as e:
-            log.exception("PDF generation failed for %s", purchase.key)
+            log.error("PDF generation failed: %s", type(e).__name__)
             self._record_state(purchase, State.FAILED,
                                notes=f"PDF generation failed: {e}")
             self.stats["failed"] += 1
@@ -713,7 +720,7 @@ class App:
             receipt_pdf.print_page_to_pdf(target_page, out_path)
             return
         except Exception as e:
-            log.warning("Live printToPDF failed (%s); trying fallbacks", e)
+            log.warning("Live printToPDF failed (%s); trying fallbacks", type(e).__name__)
         # Fallback: a print iframe still in the DOM.
         frame = site.find_printing_frame(target_page, wait_ms=2000)
         if frame is not None:
@@ -722,7 +729,7 @@ class App:
                 receipt_pdf.print_frame_to_pdf(target_page, frame, out_path)
                 return
             except Exception as e:
-                log.warning("Print-iframe capture failed (%s); falling back", e)
+                log.warning("Print-iframe capture failed (%s); falling back", type(e).__name__)
         # Last resort: the HTML snapshot captured at print() time.
         snapshot = receipt_pdf.get_print_snapshot(target_page)
         if snapshot:
@@ -748,13 +755,14 @@ class App:
                 receipt_pdf.print_page_to_pdf(retry_page, out_path)
                 result = receipt_pdf.validate_pdf(out_path, self.config["min_pdf_bytes"], tokens)
             except Exception as e:
-                log.warning("Retry failed: %s", e)
+                log.warning("Retry failed: %s", type(e).__name__)
         if not result.ok:
             # Quarantine the questionable file; never mark Completed.
             quarantine = unique_path(self.paths.manual_review, out_path.name,
                                      self.config["max_path_length"])
             try:
-                out_path.replace(quarantine)
+                quarantine = receipt_pdf.move_to_review(
+                    out_path, quarantine, self.config["max_path_length"])
             except OSError:
                 quarantine = out_path
             purchase.pdf_path = str(quarantine)
@@ -850,12 +858,13 @@ class App:
     def cmd_pilot(self):
         self.stats["mode"] = "pilot"
         print("PILOT MODE - limited supervised test run.")
-        self.cmd_discover(types=[ONLINE, IN_STORE], quiet=False)
+        self.cmd_discover(types=[ONLINE, IN_STORE], quiet=False, finish=False)
         selected: List[Purchase] = self._select_purchases(
             ONLINE, limit=self.config["pilot_online"])
         selected += self._select_purchases(
             IN_STORE, limit=self.config["pilot_instore"])
         if not selected:
+            listing.finish_partial(self)
             print("\nNo purchases discovered to pilot. Run --diagnose to inspect pages.")
             return
         print(f"\nProcessing {len(selected)} pilot purchase(s)...")
@@ -867,6 +876,7 @@ class App:
             not_shown.report_anyway(self._pilot_report, selected)
             raise
         self._pilot_report(selected)
+        listing.finish_partial(self)
 
     def _pilot_report(self, selected: List[Purchase]):
         print("\n" + "=" * 70)
@@ -910,29 +920,30 @@ class App:
         print("e.g.:  python gap_receipts.py --all")
 
     def cmd_run(self, types: List[str], mode_name: str):
-        self.stats["mode"] = mode_name
         if mode_name == "all" and not self.args.yes:
             print("This will download your FULL available Gap purchase history")
             print(f"({', '.join(types)}). Type YES to continue:")
             if ask("> ").strip().upper() != "YES":
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
-        self.cmd_discover(types=types, quiet=False)
+        self.stats["mode"] = mode_name
+        self.cmd_discover(types=types, quiet=False, finish=False)
         selected: List[Purchase] = []
         for t in types:
             selected += self._select_purchases(t)
         print(f"\nProcessing {len(selected)} purchase(s)...")
         self.process_purchases(selected, dry_run=self.args.dry_run)
+        listing.finish_partial(self)
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
         # Resume works from the purchases a Discover found. After one that
         # stopped before the list was read whole, that is some of them or none,
         # and Resume finished clean with the rest never looked for. So the list
-        # is read before anything else, and a listing that stops again stops
-        # the run (paperpull_core.listing).
+        # is read first. A partial list can supply more purchases before
+        # the run reports the stop (paperpull_core.listing).
         if listing.read_again_first(self):
-            self.cmd_discover(quiet=True)
+            self.cmd_discover(quiet=True, finish=False)
         # Only the purchases inside the run's scope, chosen as Pilot and Run
         # All choose them, so a Resume with a year chosen takes that year
         # alone. The limit waits until the done ones are left out.
@@ -942,6 +953,7 @@ class App:
         if self.args.max_purchases:
             pend = pend[:self.args.max_purchases]
         if not pend:
+            listing.finish_partial(self)
             # A scoped Resume knows only that its own part is done.
             print("Nothing to resume - everything in scope is complete."
                   if listing.scoped(self) else
@@ -949,6 +961,7 @@ class App:
             return
         print(f"Resuming: {len(pend)} incomplete purchase(s).")
         self.process_purchases(pend, dry_run=self.args.dry_run)
+        listing.finish_partial(self)
 
 
     def cmd_rename(self):
@@ -1095,7 +1108,7 @@ class App:
         words = words_for('Gap', site)
         page = self.page()
         if not self.discovery.data:
-            self.cmd_discover(quiet=True)
+            self.cmd_discover(quiet=True, finish=False)
         for ptype in (ONLINE, IN_STORE):
             candidates = self._select_purchases(ptype, limit=1)
             if self.args.order_number:
