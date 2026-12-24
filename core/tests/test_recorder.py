@@ -13,6 +13,7 @@ import json
 import os
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import paperpull_core.recorder as recorder
@@ -61,8 +62,13 @@ class FakePage:
         self.evaluated = []
         self.init_scripts = []
         self.main_frame = FakeFrame(url)
+        self.main_frame.page = self
         self.context = self
         self.removed = []
+        self.opened_by = None
+
+    def opener(self):
+        return self.opened_by
 
     def locator(self, sel):
         if "password" not in sel:
@@ -90,6 +96,8 @@ class FakePage:
 
     def remove_listener(self, event, handler):
         self.removed.append(event)
+        if handler in self.handlers.get(event, []):
+            self.handlers[event].remove(handler)
 
     # -- test helpers ----------------------------------------------------
     def fire(self, record):
@@ -101,7 +109,7 @@ class FakePage:
                 self.emit("request", args[0].request)
             except Exception:
                 pass
-        for h in self.handlers.get(event, []):
+        for h in list(self.handlers.get(event, [])):
             h(*args)
 
 
@@ -113,6 +121,7 @@ class FakeResponse:
         self.status = status
         self._body = body
         self.request = type("R", (), {"method": method, "post_data": post, "resource_type": "xhr", "url": url,
+                                       "post_data_buffer": post.encode() if isinstance(post, str) else post,
                                        "frame": FakeFrame("https://bank.example/accounts")})()
 
     def json(self):
@@ -253,10 +262,13 @@ def test_the_capture_script_listens_for_nothing_that_could_see_a_keystroke():
 
 
 def test_the_capture_script_never_reads_an_input_value():
-    """el.value would be the typed text. The only `value` it may read is a
-    button's caption attribute, and only for a button."""
+    """The value attribute can hold the contents of a prefilled field. It is
+    read once, as the caption of a button that is an input (#399, round 10)."""
     assert ".value" not in _CAPTURE_JS.replace("el.options[el.selectedIndex]", "")
-    assert "getAttribute(\"value\")" in _CAPTURE_JS
+    assert _CAPTURE_JS.count('getAttribute("value")') == 1
+    at = _CAPTURE_JS.index('getAttribute("value")')
+    assert 'tag === "input" && (kind === "submit" || kind === "button" || kind === "reset")' in \
+        _CAPTURE_JS[at - 200:at]
 
 
 def test_a_field_is_never_named_by_what_is_already_in_it():
@@ -270,9 +282,8 @@ def test_a_field_is_never_named_by_what_is_already_in_it():
     FakePage cannot produce."""
     body = _CAPTURE_JS[_CAPTURE_JS.index("const nameOf"):
                        _CAPTURE_JS.index("const locate")]
-    fallback = [ln for ln in body.splitlines() if "el.innerText" in ln]
-    assert len(fallback) == 1, fallback
-    assert "typed ?" in fallback[0], fallback[0]
+    assert 'typed ? "" : ownText(el)' in body
+    assert 'el.innerText' not in body and 'el.textContent' not in body
     assert 'tag === "textarea"' in body
     assert 'tag === "select"' in body
 
@@ -346,6 +357,109 @@ def test_a_request_is_described_by_names_and_shapes_not_values():
     blob = json.dumps(r.report())
     for value in ("1234.56", "X1", "99887766"):
         assert value not in blob, value
+
+
+def test_a_password_help_preference_with_a_user_id_leaves_later_steps_readable():
+    r, page = rec()
+    page.emit("response", FakeResponse(
+        "https://bank.example/api/preferences", method="POST",
+        post='{"userId":"x","showPasswordHelp":false}', body={"saved": True}))
+    page.fire({"action": "click", "locator": {"how": "role", "role": "link",
+                                              "name": "Statements"}, "label": "Statements"})
+    page.emit("response", FakeResponse("https://bank.example/api/docs", body={"count": 1}))
+
+    report = r.stop()
+    preference, documents = report["requests"]
+    assert preference["shape"] == recorder.NOT_READ
+    assert "sign_in_seen" not in report["dropped"]
+    assert report["steps"][0]["label"] == "Statements"
+    assert documents["shape"] == {"count": "int"}
+
+
+@pytest.mark.parametrize("body", [
+    {"password": "sample"}, {"accountPIN": "sample"}, {"pass_code": "sample"},
+    {"userId": "u", "password1": "sample"},
+    {"username": "u", "otp": "sample"}, {"clientSecret": "sample"}, {"memorableword": "sample"},
+    {"securityAnswer": "sample"}, {"operationName": "LoginMutation", "query": "mutation LoginMutation"},
+    {"operationName": "Authenticate", "variables": {}},
+    *[{key: "sample"} for key in ("pw", "pwd", "passwort", "kennwort", "passphrase", "credential")],
+    [{"operationName": "DocumentList", "extensions": {}}] * 10 + [
+        {"operationName": "AccountSignIn", "extensions": {}}],
+    {"variables": [{"input": {"security_answer": "sample"}}]},
+])
+def test_a_sign_in_body_at_an_ordinary_address_is_not_described(body):
+    r, page = rec()
+    response = FakeResponse("https://bank.example/api/submit?ref=sample",
+                            method="POST", post=json.dumps(body))
+    reads = []
+    response.json = lambda: reads.append(True)
+    page.emit("response", response)
+    (entry,) = r.requests
+    assert entry["shape"] == recorder.NOT_READ
+    assert not {"post_keys", "post_items", "operation", "batch", "query"} & set(entry)
+    assert r.dropped["sign_in_request"] == 1 and reads == []
+
+    follow_up = FakeResponse("https://bank.example/api/continue?reference=January")
+    follow_up.json = lambda: reads.append(True)
+    page.emit("response", follow_up)
+    entry = r.requests[-1]
+    assert "query" not in entry
+    assert entry["shape"] == recorder.NOT_READ
+    assert r.dropped["sign_in_request"] == 2 and reads == []
+
+
+@pytest.mark.parametrize("action", ["click", "select", "check"])
+def test_a_click_or_choice_after_a_sign_in_keeps_no_name_or_choice(action):
+    r, page = rec()
+    page.fire({"action": "sign_in"})
+    page.fire({"action": action, "locator": {"how": "role", "role": "button", "name": "7"},
+               "label": "7", "option": "q", "checked": True})
+    (step,) = r.report()["steps"]
+    assert step["action"] == action
+    assert step["label"] == "" and step["locator"] == {"how": "unresolved"}
+    assert not step.get("option") and "checked" not in step
+
+
+@pytest.mark.parametrize("key", ["answer", "pin", "otp", "secret"])
+def test_an_ambiguous_key_needs_a_sign_in_context(key):
+    r, page = rec()
+    page.emit("response", FakeResponse("https://bank.example/api/data",
+                                      method="POST", post=json.dumps({key: "sample"}),
+                                      body={"count": 1}))
+    assert r.requests[-1]["shape"] == {"count": "int"}
+    assert not r._sign_in_seen
+
+    page.emit("response", FakeResponse("https://bank.example/api/data", method="POST",
+                                      post=json.dumps({"userName": "u", "input": {key: "sample"}})))
+    assert r.requests[-1]["shape"] == recorder.NOT_READ and r._sign_in_seen
+
+
+@pytest.mark.parametrize("media_type, ordinary, signing_in", [
+    ("application/x-www-form-urlencoded; charset=UTF-8",
+     b"answer=Zorvexquill&year=pwd%3DZorvexquill", b"user=u&%70%77%64=Zorvexquill"),
+    ('multipart/form-data; boundary="form-boundary"',
+     b'--form-boundary\r\nContent-Disposition: form-data; name="year"; filename="pwd"\r\n'
+     b'\r\npwd=Zorvexquill\r\n--form-boundary--\r\n',
+     b'--form-boundary\r\nContent-Disposition: form-data; name="attachment"; filename="x"\r\n'
+     b'Content-Type: application/octet-stream\r\n\r\n\xff\r\n'
+     b'--form-boundary\r\nContent-Disposition: form-data; name="passwort"\r\n'
+     b'\r\nZorvexquill\r\n--form-boundary--\r\n'),
+], ids=["urlencoded", "multipart"])
+def test_a_form_body_is_checked_by_its_field_names(media_type, ordinary, signing_in):
+    r, page = rec()
+    reads = []
+    for body in (ordinary, signing_in):
+        response = FakeResponse("https://bank.example/api/data", method="POST",
+                                post=body.decode("utf-8", errors="replace"))
+        response.request.headers = {"content-type": media_type}
+        response.request.post_data_buffer = body
+        response.json = lambda: (reads.append(True), {"count": 1})[1]
+        page.emit("response", response)
+    first, second = r.requests
+    assert first["shape"] == {"count": "int"} and reads == [True]
+    assert second["shape"] == recorder.NOT_READ and r._sign_in_seen
+    assert not {"post_keys", "post_items", "operation"} & set(second)
+    assert "zorvexquill" not in json.dumps(r.report()).lower()
 
 
 def test_html_responses_are_not_recorded_by_default():
@@ -476,7 +590,8 @@ def test_a_hashed_id_is_not_treated_as_stable():
 
 
 def test_role_and_name_come_first_in_the_preference_order():
-    order = [m for m in re.findall(r'how: "(\w+)"', _CAPTURE_JS)]
+    locate = _CAPTURE_JS.split("const locate = ", 1)[1].split("const up = ", 1)[0]
+    order = re.findall(r'how: "(\w+)"', locate)
     assert order[0] == "role"
     assert order.index("testid") < order.index("text")
     assert order[-1] == "unresolved"
@@ -535,9 +650,99 @@ def test_a_new_tab_is_noted_with_whether_it_left_the_provider():
     r, page = rec()
     page.fire({"action": "click", "locator": {"how": "role", "role": "link",
                                               "name": "View"}, "label": "View", "at": 1})
-    page.emit("page", FakePage(url="https://docs.vendor.example/x"))
+    tab = FakePage(url="https://docs.vendor.example/x")
+    tab.opened_by = page
+    page.emit("page", tab)
     assert r.steps[0]["effect"]["new_tab"] is True
     assert r.steps[0]["effect"]["new_tab_off_host"] is True
+
+
+def test_an_unrelated_tab_gets_no_capture_script():
+    r, page = rec()
+    page.fire({"action": "click", "locator": {"how": "role", "role": "link",
+                                              "name": "View"}, "label": "View", "at": 1})
+    for opener in (None, FakePage()):
+        tab = FakePage(url="https://elsewhere.test/")
+        tab.opened_by = opener
+        page.emit("page", tab)
+        assert not (tab.init_scripts or tab.evaluated or tab.bindings or tab.handlers)
+    assert r.steps[0]["effect"]["new_tab"] is False
+
+
+def test_the_first_address_decides_whether_an_unrelated_tab_is_recorded():
+    r, page = rec()
+
+    def navigate(tab, url):
+        tab.url = tab.main_frame.url = url
+        tab.emit("framenavigated", tab.main_frame)
+
+    provider = FakePage(url="about:blank")
+    elsewhere = FakePage(url="chrome://newtab/")
+    for tab in (provider, elsewhere):
+        page.emit("page", tab)
+        assert not (tab.init_scripts or tab.evaluated or tab.bindings)
+
+    navigate(elsewhere, "https://elsewhere.test/")
+    navigate(elsewhere, "https://bank.example/documents")
+    assert not (elsewhere.init_scripts or elsewhere.evaluated or elsewhere.bindings)
+
+    navigate(provider, "https://bank.example/documents")
+    provider.fire({"action": "click", "label": "Download", "at": 1})
+    direct = FakePage(url="https://bank.example/documents")
+    direct.opened_by = FakePage()
+    page.emit("page", direct)
+    direct.fire({"action": "click", "label": "Statements", "at": 1000})
+    assert [step["label"] for step in r.stop()["steps"]] == ["Download", "Statements"]
+
+
+def test_a_fresh_tab_can_download_from_the_provider_before_a_page_commits():
+    r, page = rec()
+    page.fire({"action": "click", "label": "Statements", "at": 1})
+    tab = FakePage(url="about:blank")
+
+    def opener():
+        tab.emit("download", SimpleNamespace(url="https://bank.example/files/statement.pdf",
+                                             suggested_filename="statement.pdf"))
+        return None
+
+    tab.opener = opener
+    page.emit("page", tab)
+    tab.emit("download", SimpleNamespace(url="https://elsewhere.test/files/other.pdf",
+                                         suggested_filename="other.pdf"))
+    effect = r.stop()["steps"][0]["effect"]
+    assert effect["download"] is True
+    assert effect["download_from"] == "https://bank.example/files/statement.pdf"
+    assert effect["download_off_host"] is False
+    assert not (tab.init_scripts or tab.evaluated or tab.bindings)
+    assert "download" in tab.removed
+
+
+@pytest.mark.parametrize("starts_blank", [False, True], ids=["committed", "blank"])
+def test_a_statement_viewer_seen_in_a_provider_popup_can_be_opened_directly(starts_blank):
+    r, page = rec()
+    viewer = "https://docs.vendor.example/statements"
+    popup = FakePage(url="about:blank" if starts_blank else viewer)
+    popup.opened_by = page
+    page.emit("page", popup)
+    if starts_blank:
+        popup.url = popup.main_frame.url = viewer
+        popup.emit("framenavigated", popup.main_frame)
+
+    tab = FakePage(url="about:blank")
+    page.emit("page", tab)
+    tab.url = tab.main_frame.url = viewer
+    tab.emit("framenavigated", tab.main_frame)
+    assert "__ppRecorderPost" in tab.bindings
+    tab.bindings["__ppRecorderPost"](
+        {"page": tab}, {"action": "click", "label": "Statements", "at": 1})
+
+    other = FakePage(url="https://docs.vendor.example/other")
+    page.emit("page", other)
+    assert not (other.bindings or other.handlers)
+
+    (step,) = r.stop()["steps"]
+    assert step["label"] == "Statements"
+    assert step["on_the_providers_own_site"] is False
 
 
 def test_a_tab_the_provider_opened_says_where_it_landed_as_a_shape():
@@ -547,6 +752,7 @@ def test_a_tab_the_provider_opened_says_where_it_landed_as_a_shape():
     page.fire({"action": "click", "locator": {"how": "role", "role": "listitem"},
                "label": "", "at": 1})
     tab = FakePage(url="about:blank")
+    tab.opened_by = page
     page.emit("page", tab)
     tab.main_frame.url = "https://bank.example/documents/48213977?token=Zorvexquill"
     tab.emit("framenavigated", tab.main_frame)
@@ -803,6 +1009,22 @@ def test_record_keeps_its_fields_and_actions(tmp_path, monkeypatch, word):
     request, = report["requests"]
     assert request["type"] == "json"
     assert request["shape"] == {"a" * len(word): "int"}
+
+
+@pytest.mark.parametrize("owner", ["Alex Role-Smith", "Alex Unresolved"])
+def test_a_one_character_key_falls_back_to_a_way_of_finding_it_the_owner_does_not_hide(
+        tmp_path, monkeypatch, owner):
+    def record_one_key(page):
+        page.fire({"action": "click", "label": "",
+                   "locator": {"how": "id", "value": "Q", "role": "button"}})
+        page.fire({"action": "click", "label": "",
+                   "locator": {"how": "id", "value": "R"}})
+
+    _, out = _session(tmp_path, monkeypatch, owner, record_one_key)
+
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert [s["locator"]["how"] for s in report["steps"]] == ["role", "unresolved"]
+    assert all("value" not in s["locator"] for s in report["steps"])
 
 
 def test_record_masks_the_announced_path(tmp_path, monkeypatch):

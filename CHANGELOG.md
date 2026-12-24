@@ -60,6 +60,32 @@ All notable changes to PaperPull are recorded here. Versioning follows
   forms and unavailable ADP worker IDs can finish normally.
 - PayPal finds and downloads statements when Next or Previous opens a new
   statements page.
+- Record steps keeps later request details and answers private after a sign-in
+  sends a user ID and a numbered password field (#399).
+- Record steps protects codes prompted for in alerts, keeps provider downloads
+  and known statement viewers opened in fresh tabs, and preserves control
+  names after ordinary preferences requests and on buttons with counts (#399).
+- Record steps leaves a key unnamed on every page: one letter or digit in any
+  script, on its face, in its name, in its picture, or in a radio button's
+  value or beside it. It never records a key's place among other keys, its row
+  on a pad, which form a key sent, its name in an address, a letter chosen
+  with a radio button, or the choice in a dropdown beside a password prompt. A
+  PIN pad of buttons, links or pictures, a pad named "Enter your PIN", and a
+  password shown as it is typed hide request details and later control names,
+  also in pages opened after them. A request is checked by its field names
+  without decoding any value, and one whose names cannot be checked is not
+  read. A name that only mentions a password, such as showPasswordHelp, hides
+  that request alone. A search in an address leaves as its shape, and a status
+  line that repeats a search is not read. Icon buttons named in words, buttons
+  such as Download or a Next that sends a page number, links such as "3
+  Documents", Chase dashboards, statement filters and page navigation stay
+  readable. Tabs that first land off the provider's site need a recorded
+  opener. Record still reads a JSON answer whole before keeping only its
+  shape, keeps other address values that are on PaperPull's word list, and
+  cannot recognize every way a page can draw a keypad or echo a search, so
+  read the file before you share it (#399).
+- Record steps follows provider tabs you open yourself, starts fresh after
+  you stop, and protects fields labeled PIN code (#399).
 - **PayPal no longer skips the later of two reports with the same dates
   (#384).** A report made before its period ended can hold less than one made
   after, and both carry the same dates. When two ready reports share their
