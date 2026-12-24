@@ -40,6 +40,24 @@ All notable changes to PaperPull are recorded here. Versioning follows
   returns the same list during the check before a PDF.
 - AOK downloads continue when a single-page inbox refresh finishes within five
   seconds and returns the same messages, even in a different order.
+- T-Mobile waits for slow bill batches before finishing and reports when the
+  bill history could only be read partway.
+- Stripe keeps saving later invoices when a refused invoice leaves the list
+  and accepts an empty final page. Wells Fargo uses limited download slots
+  for the account's statements when they replace older records. AT&T accepts
+  redirected bill history, T-Mobile finishes when Show more is disabled,
+  and PG&E accepts a bill history picker with no numbered pages.
+- Stripe keeps saving later invoices when an invoice download and the tax
+  settings page are refused. T-Mobile reaches older bills past batches without
+  detailed bills. PG&E keeps a fully read history complete if it cannot return
+  to page one, and AT&T accepts an empty history response.
+- AT&T keeps pending bills after a failed history read. PG&E and State Farm
+  keep reachable older documents, and Stripe saves invoices when its tax page
+  refuses to open.
+- When a provider's list stops partway through, PaperPull downloads the eligible
+  documents it found and asks you to read the list again. PG&E keeps the bills
+  in view if the first page cannot open. Empty years, accounts without tax
+  forms and unavailable ADP worker IDs can finish normally.
 - **PayPal no longer skips the later of two reports with the same dates
   (#384).** A report made before its period ended can hold less than one made
   after, and both carry the same dates. When two ready reports share their

@@ -501,7 +501,7 @@ def expand_all(page) -> None:
             break
 
 
-def goto_table_page(page, number: int) -> bool:
+def goto_table_page(page, number: int, *, unread=None) -> bool:
     """Click the pager link for a page number, and only for a page number.
 
     The pager is two rows of postback links reading "1 2 3". A link is clicked
@@ -517,15 +517,19 @@ def goto_table_page(page, number: int) -> bool:
         el = loc.first
         text = " ".join((el.inner_text(timeout=800) or "").split())
         if text != label or FORBIDDEN_CONTROL_RE.search(text):
+            if unread is not None:
+                unread.append("a pager link did not pass its checks")
             return False
         el.click()
         page.wait_for_timeout(2500)
         return True
     except Exception:
+        if unread is not None:
+            unread.append("a pager link could not be read or pressed")
         return False
 
 
-def collect_all_pages(page, max_pages: int = 20) -> List[dict]:
+def collect_all_pages(page, max_pages: int = 20, *, unread=None) -> List[dict]:
     """Walk the pager and collect every page's rows.
 
     Page 1 is read as it stands. Then numbered pager links are clicked in
@@ -543,7 +547,7 @@ def collect_all_pages(page, max_pages: int = 20) -> List[dict]:
     # LAST page - a run then read page 3 twice, never saw page 1, and five
     # documents quietly went missing. If "1" is not a link, this is already
     # page 1 and the click is a no-op by construction.
-    goto_table_page(page, 1)
+    goto_table_page(page, 1, unread=unread)
 
     seen_keys = set()
     out: List[dict] = []
@@ -559,13 +563,15 @@ def collect_all_pages(page, max_pages: int = 20) -> List[dict]:
             added += 1
         return added
 
-    take(collect_document_index(page))
+    take(collect_document_index(page, unread=unread))
     for number in range(2, max_pages + 1):
-        if not goto_table_page(page, number):
+        if not goto_table_page(page, number, unread=unread):
             break
-        added = take(collect_document_index(page))
+        added = take(collect_document_index(page, unread=unread))
         log.info("table page %d: %d new document(s)", number, added)
         if added == 0:
+            if unread is not None:
+                unread.append("a numbered page showed no new rows")
             break
     log.info("documents table: %d document(s) across the pager", len(out))
     return out
@@ -669,7 +675,7 @@ _TABLE_JS = """() => [...document.querySelectorAll('tr')].map(tr => {
 def _clean(text: str) -> str:
     return " ".join((text or "").split())
 
-def collect_document_index(page) -> List[dict]:
+def collect_document_index(page, *, unread=None) -> List[dict]:
     """Every document row on the current page of the table.
 
     Read in ONE page.evaluate rather than by walking cells with Playwright.
@@ -689,6 +695,8 @@ def collect_document_index(page) -> List[dict]:
         rows = page.evaluate(_TABLE_JS) or []
     except Exception as e:
         log.info("could not read the documents table: %s", type(e).__name__)
+        if unread is not None:
+            unread.append("the documents table could not be read")
         return []
 
     docs: List[dict] = []

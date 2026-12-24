@@ -836,6 +836,8 @@ def _arrived(page, kind: str, seconds: Optional[int] = None, old=None,
     if trace is not None:
         entry = {"note": "the list on screen was not taken", "kind": kind}
         entry.update(checks)
+        if count and not checks["documents_drawn"]:
+            entry["documents_expected"] = True
         trace.append(entry)
     return False
 
@@ -872,6 +874,8 @@ def _press_step(page, step, trace: Optional[list] = None, kind: str = "",
         el.click(timeout=5000)
     except Exception as e:
         log.info("pressing a section menu entry failed (%s)", type(e).__name__)
+        if trace is not None:
+            trace.append({"note": "a section menu entry could not be pressed", "kind": kind})
         return None
     _pause(page, STEP_SETTLE_MS)
     if trace is not None:
@@ -1328,6 +1332,7 @@ _TRACE_WORDS = frozenset(KINDS) | frozenset({
     "nav", "main",
     # notes written in this module
     "pressed a section menu entry", "the menu was never drawn", "the section was not found",
+    "a section menu entry could not be pressed",
     "the list on screen was not taken", "the list's link counted none", "read a section",
     "no control carried this document's date", "more than one control carried this document's date",
     "a control's name could not be read",

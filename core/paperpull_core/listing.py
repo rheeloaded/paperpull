@@ -180,6 +180,7 @@ def started(app) -> None:
     # could not be written leaves an older listing's on disk.
     try:
         app._listing_before = _NOT_STARTED
+        app._listing_partial = False
     except Exception:
         pass
     if _note(app, False, before=before, scoped=scoped(app), **{WHOLE_AT: _whole_at(app)}):
@@ -591,15 +592,31 @@ def read_again_stopped(app, said: str = "") -> None:
 
 
 def say_unread(app) -> ListNotRead:
-    """The last words of a stop for a list read again while the documents
-    were taken, after the stop's own and once started() has noted the
-    listing as one that stopped, and the ListNotRead to leave on. They say
-    which run reads the list first, as the run's scope has it.
+    """The last words of a list stop, after the app has named the cause
+    and started() has noted the listing as one that stopped. Returns the
+    ListNotRead to leave on and says which run reads the list first.
     pressing.stop_run says them for a stop made with list_unread."""
     whole_run = _whole_run(app)
     print("   Everything saved so far is kept. Look at the browser window, then run")
     print("   %s, either of which reads the list first." % whole_run)
     return ListNotRead(whole_run)
+
+
+def read_partial(app, *, finish: bool) -> None:
+    """Keep the listing stopped after saving the rows that came in.
+
+    Discover stops here. A command that will use the rows calls
+    finish_partial after processing them.
+    """
+    app._listing_partial = True
+    if finish:
+        finish_partial(app)
+
+
+def finish_partial(app) -> None:
+    """Report a partial listing made in this run, even after downloads."""
+    if getattr(app, "_listing_partial", False):
+        raise say_unread(app)
 
 
 def read_again_first(app, noun: str = "purchases") -> bool:

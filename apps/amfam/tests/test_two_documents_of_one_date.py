@@ -120,13 +120,17 @@ def browser():
 
 
 @pytest.fixture
-def page(browser, monkeypatch):
+def no_navigation(monkeypatch):
+    monkeypatch.setattr(site, "goto_documents", lambda pg: True)
+    monkeypatch.setattr(site, "expand_all", lambda pg, view=None, *, report=None: True)
+    monkeypatch.setattr(site, "scroll_full_page", lambda pg, *a, **k: None)
+
+
+@pytest.fixture
+def page(browser, no_navigation):
     """A blank tab the page is set into, rather than one opened at
     myaccount.amfam.com, with nothing to expand or scroll and no bills.
     Nothing it asks for leaves this machine."""
-    monkeypatch.setattr(site, "goto_documents", lambda pg: True)
-    monkeypatch.setattr(site, "expand_all", lambda pg, view=None: True)
-    monkeypatch.setattr(site, "scroll_full_page", lambda pg, *a, **k: None)
     pg = browser.new_page()
     pg.context.route("**/*", lambda r: r.abort())
     yield pg
@@ -1632,3 +1636,8 @@ def test_a_statement_already_in_manual_review_named_in_full_stays_where_it_is(tm
     app._distrust("k")
     assert sorted(p.name for p in held.parent.iterdir()) == [held.name]
     assert app.progress.get("k")["pdf_path"] == str(held)
+
+
+def test_the_document_reader_can_pass_an_expansion_report(no_navigation, monkeypatch):
+    monkeypatch.setattr(site, "_survey", lambda page, **kwargs: site._Survey([]))
+    site._documents_shown(object(), "", set(), site._Found(), report={})

@@ -84,11 +84,14 @@ def discover_of(path: Path):
 
 
 def notes(stmt, what: str) -> bool:
-    """Whether the statement is listing.<what>(self), alone, or alone under
-    an if with no else, as PayPal's is under its mark for a list that said
-    more follow."""
-    if isinstance(stmt, ast.If) and len(stmt.body) == 1 and not stmt.orelse:
-        stmt = stmt.body[0]
+    """Whether the statement is listing.<what>(self), alone or as the only
+    statement under an if with no else. A whole list can also be noted
+    in the else branch when Discover handles the partial read first."""
+    if isinstance(stmt, ast.If):
+        if len(stmt.body) == 1 and not stmt.orelse:
+            stmt = stmt.body[0]
+        elif what == "read_whole" and len(stmt.orelse) == 1:
+            stmt = stmt.orelse[0]
     return (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
             and ast.unparse(stmt.value) == "listing.%s(self)" % what)
 
@@ -153,6 +156,15 @@ class App:
     marked = good.replace("        listing.read_whole(self)\n",
                           "        if not self._cut_short:\n            listing.read_whole(self)\n")
     assert check(marked) == []
+    partial = good.replace("        listing.read_whole(self)\n", """\
+        if unread:
+            listing.read_partial(self, finish=finish)
+        else:
+            listing.read_whole(self)
+""")
+    assert check(partial) == []
+    assert check(partial.replace("        self.discovery.save()\n", "")) == [
+        "the list is noted whole before it is saved"]
 
 
 # -- the browser that is not there -------------------------------------------------

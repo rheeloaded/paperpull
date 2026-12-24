@@ -444,7 +444,7 @@ _FETCH_JSON_JS = r"""async (url) => {
 }"""
 
 
-def _api_get(page, path: str):
+def _api_get(page, path: str, key: str) -> Optional[list]:
     """One statement service, called from inside the signed-in page."""
     url = API_BASE + path
     if not is_safe_url(url):
@@ -454,20 +454,24 @@ def _api_get(page, path: str):
     except Exception as e:
         log.warning("statement service failed: %s", type(e).__name__)
         return None
-    if out.get("status") != 200:
-        log.warning("statement service %s answered HTTP %s", redact(path)[:80], out.get("status"))
+    status = out.get("status")
+    if status in (204, 404):
+        return []
+    if isinstance(status, int) and not 200 <= status < 300:
+        log.warning("statement service answered HTTP %s", status)
         return None
-    return out.get("body")
+    # A successful answer without a statement list can be an empty account.
+    body = out.get("body")
+    rows = body.get(key) if isinstance(body, dict) else None
+    return rows if isinstance(rows, list) else []
 
 
-def fetch_pay_statements(page, aoid: str) -> list:
-    body = _api_get(page, PAY_STATEMENTS_PATH.format(aoid=aoid, n=PAY_DATES_TO_ASK))
-    return list((body or {}).get("payStatements") or []) if isinstance(body, dict) else []
+def fetch_pay_statements(page, aoid: str) -> Optional[list]:
+    return _api_get(page, PAY_STATEMENTS_PATH.format(aoid=aoid, n=PAY_DATES_TO_ASK), "payStatements")
 
 
-def fetch_tax_statements(page, aoid: str) -> list:
-    body = _api_get(page, TAX_STATEMENTS_PATH.format(aoid=aoid))
-    return list((body or {}).get("workerTaxStatements") or []) if isinstance(body, dict) else []
+def fetch_tax_statements(page, aoid: str) -> Optional[list]:
+    return _api_get(page, TAX_STATEMENTS_PATH.format(aoid=aoid), "workerTaxStatements")
 
 
 def _image_url(rec: dict) -> str:
@@ -639,7 +643,7 @@ class RawDoc:
     kind: str = "doc"
 
 
-def collect_download_docs(page) -> List[RawDoc]:
+def collect_download_docs(page, *, unread=None) -> List[RawDoc]:
     """Every pay statement and tax statement the services list. Nothing on
     the page is read or clicked."""
     aoid = worker_id(page)
@@ -647,11 +651,17 @@ def collect_download_docs(page) -> List[RawDoc]:
         log.warning("could not learn the worker id from the page's own calls")
         return []
     docs: List[RawDoc] = []
-    for rec in fetch_pay_statements(page, aoid):
+    pay = fetch_pay_statements(page, aoid)
+    if pay is None and unread is not None:
+        unread.append("the pay statements list did not answer")
+    for rec in pay or ():
         d = pay_statement_doc(rec) if isinstance(rec, dict) else None
         if d:
             docs.append(d)
-    for rec in fetch_tax_statements(page, aoid):
+    tax = fetch_tax_statements(page, aoid)
+    if tax is None and unread is not None:
+        unread.append("the tax statements list did not answer")
+    for rec in tax or ():
         d = tax_statement_doc(rec) if isinstance(rec, dict) else None
         if d:
             docs.append(d)
