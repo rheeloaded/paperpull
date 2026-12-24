@@ -79,7 +79,7 @@ _AS_FOUND: dict = {}
 def _move_for_the_run():
     home = Path(tempfile.mkdtemp(prefix="panel-tests-home-"))
     _RUN_HOME[:] = [home]
-    moved = dict(_folders(home), APPS_ROOT=None)
+    moved = dict(_folders(home), APPS_ROOT=None, PAPERPULL_CONTRIB_DIR=None)
     if BROWSERS:
         moved["PLAYWRIGHT_BROWSERS_PATH"] = BROWSERS
     for name, value in moved.items():

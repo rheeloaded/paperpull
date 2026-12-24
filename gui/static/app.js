@@ -1530,7 +1530,9 @@ function runOutcome() {
     discover: ['Checked ' + who, RUN.found != null ? many(RUN.found, n) + ' listed. Nothing was downloaded.' : 'Nothing was downloaded. The technical details list what was found.'],
     verify: ['Saved files checked', 'The technical details list each file.'],
     diagnose: ['Support report saved', 'It is in ' + whose(who) + ' Diagnostics folder. Attach the file whose name starts with survey- to a problem report.'],
-    record: ['Recording saved', 'It is in ' + whose(who) + ' Diagnostics folder, ready to attach to a problem report.'],
+    record: ['Recording saved', "It's in " + whose(who) + ' Diagnostics folder. Before you share it, open it and look for ' +
+      'your name, account numbers, addresses or amounts. PaperPull hides what it can, but it can miss some. ' +
+      "Then attach it to the provider's issue on GitHub."],
     rename: ['Preview ready', 'Nothing has been changed. The technical details list every file that would change.'],
     rename_apply: ['Files renamed', 'The technical details list each file.'],
     review_names: rvRenamed(RUN.lines) ? ['Receipts renamed', 'The technical details list each file.']
@@ -1694,7 +1696,9 @@ function renderRun() {
     }
     if (r && ['diagnose', 'record'].includes(RUN.action) && (o.clean || o.report)) {
       // The server's folder is on the server, so the file comes to the browser.
-      html += '<div class="keepopen"><p>The file holds counts and page states, never text from your account.</p>' +
+      const recording = RUN.action === 'record';
+      html += '<div class="keepopen"><p>' + (recording ? 'Remove or hide anything private before you attach the recording.'
+        : 'The file holds counts and page states, never text from your account.') + '</p>' +
         (SERVER ? '<button type="button" class="btn btn-s" data-do="report-download" data-key="' + key + '" data-action="' +
           esc(RUN.action) + '">' + sv(P.download) + 'Download the file to attach</button>'
           : '<button type="button" class="btn btn-s" data-do="report-reveal" data-kind="' + esc(RUN.action) + '" data-key="' + key + '">' +

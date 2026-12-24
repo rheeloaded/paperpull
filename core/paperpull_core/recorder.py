@@ -7,8 +7,8 @@ seven rounds of guessing. This records the answer instead.
 
 The tester signs in themselves, presses Record, clicks their way to a
 statement once, and presses Stop. What comes out is a list of steps and
-the requests each step caused. The maintainer reads it and writes the
-site layer. One round.
+the requests each step caused. The tester checks the recording for private
+details before attaching it to the provider's issue.
 
     from paperpull_core.recorder import Recorder
 
@@ -1702,8 +1702,7 @@ class Recorder:
     # -- the file ----------------------------------------------------------
 
     def report(self) -> dict:
-        """Everything worth keeping, and nothing else. Safe to attach to a
-        public issue, which is what it is for.
+        """The steps the account holder can check before sharing.
 
         Every field above is already built from the lists, and the whole of
         it goes through the same rule once more on the way out, so a field
@@ -1970,7 +1969,7 @@ RECORDING - what this does and does not capture
   It does not  read cookies, headers or anything that holds your session.
 
 Nothing is downloaded. Click your way to a statement the way you normally
-would, once, then stop. Read the file it writes before sending it.
+would, once, then stop. Check the file for private details before sharing it.
 """
 
 
@@ -2189,10 +2188,7 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
         say("  replaced between starting and clicking. Try again.")
         return None
 
-    # The file has already been built from the word list. This is the
-    # second pair of eyes over the result, and it runs here rather than
-    # only in the maintainer's tool because the person deciding whether to
-    # attach the file is standing in front of this console, not that one.
+    # Even a name can be made of words on the list.
     try:
         worry = concerns(report)
     except Exception:
@@ -2202,13 +2198,15 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
                  " through with particular care"]
     say("")
     if worry:
-        say("Before this file goes anywhere, look at %d thing%s in it."
+        say("Check the recording for %d possible personal detail%s."
             % (len(worry), "" if len(worry) == 1 else "s"))
         for line in worry[:20]:
             say("  - %s" % line)
         if len(worry) > 20:
             say("  - and %d more of the same kind." % (len(worry) - 20))
         say("")
-    say("Read that file through for anything you would not want public,")
-    say("then attach it to the provider's issue on GitHub.")
+    say("Open the recording and look for your name, account numbers, addresses or amounts.")
+    say("PaperPull hides what it can, but it can miss some.")
+    say("Remove or hide anything private.")
+    say("Then attach it to the provider's issue on GitHub.")
     return str(out)

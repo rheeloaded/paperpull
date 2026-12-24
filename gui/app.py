@@ -157,6 +157,8 @@ def _settings_path() -> Path:
     installer puts the program itself, and the file sat beside it for two
     releases, surviving only because nothing happened to delete it. A file
     from there is moved across the first time this runs."""
+    if folder := os.environ.get("PAPERPULL_CONTRIB_DIR"):
+        return Path(folder).expanduser() / "settings.json"
     if sys.platform == "win32":
         base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
         new = base / "PaperPull" / "settings.json"
@@ -239,6 +241,8 @@ def apps_root() -> Path:
     saved = _read_settings().get("apps_root")
     if saved:
         return Path(saved).expanduser()
+    if os.environ.get("PAPERPULL_CONTRIB_DIR"):
+        return _settings_path().parent / "apps"
     if _is_packaged():
         # Never inside the bundle. On macOS that is a folder under
         # /Applications the system will not let anything write into, and on
@@ -3890,6 +3894,8 @@ def api_providers():
             p["installed"] = len(p["stores_set_up"]) == len(p["stores"])
     suggested = (server_mode.data_root() if server_mode.enabled()
                  else Path.home() / "Documents" / "PaperPull")
+    if os.environ.get("PAPERPULL_CONTRIB_DIR"):
+        suggested = root
     return {"providers": out, "templates": _templates_root() is not None,
             "suggested_root": str(suggested), "server": server_mode.enabled()}
 
