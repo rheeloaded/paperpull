@@ -589,12 +589,14 @@ class App:
             self._business = True
 
     def _say_reports_unread(self, e, stopping: bool = False) -> None:
-        """A business account's statements page opened and its list never
-        came. Said once, with no traceback."""
-        print(f"\n!! PayPal's business statements page ({e.where}) opened, and the")
-        print("   list it gets for itself never arrived, or came in a shape this")
-        print("   app does not read. This app reads that list as the page loads and")
-        print("   never asks for it itself.")
+        """Say why a business account's statements list could not be read."""
+        if e.browser:
+            print("\n!! PayPal's business statements page did not load.")
+        else:
+            print(f"\n!! PayPal's business statements page ({e.where}) opened, and the")
+            print("   list it gets for itself never arrived, or came in a shape this")
+            print("   app does not read. This app reads that list as the page loads and")
+            print("   never asks for it itself.")
         if stopping:
             print("   So the run stops here. Nothing was downloaded.")
         print("   Run Diagnose, which reads that page and presses nothing, then read")
@@ -808,8 +810,13 @@ class App:
         if self._business:
             self._reports = site.open_reports(page)
             if not self._reports.listed:
+                why = site.why_unlisted(page, self._reports)
+                if not isinstance(why, site.SessionExpired):
+                    raise why
                 self.check_session(page)
                 self._reports = site.open_reports(page)
+                if not self._reports.listed:
+                    raise site.why_unlisted(page, self._reports)
             return
         if not site.goto_documents(page):
             self.check_session(page)
@@ -845,10 +852,10 @@ class App:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
             except site.SessionExpired:
-                # Already explained by download_one. Stop rather than grind
-                # through the rest producing empty "manual review" entries,
-                # and stop as a stop. Returning here was read as a run that
-                # finished clean, with nothing to look at (review of #61).
+                if self._business:
+                    print("\n  !! PayPal showed a sign-in page or a check instead of the")
+                    print("     business statements. Sign in again in the open browser,")
+                    print("     then press Resume to carry on.")
                 print("Stopped. Everything downloaded so far is saved.")
                 raise SystemExit(0)
             except site.PageUnavailable as e:
@@ -912,15 +919,14 @@ class App:
             raise
 
     def _business_view(self, page):
-        """The business statements list as the tab draws it now. What the last
-        load heard is used while the tab still shows that page and has not
-        been paged forward since, a list that never came included, so a
-        page that did not answer is not loaded once more for nothing. The
-        page is loaded again otherwise."""
+        """Use the list checked for downloads or a load still on its first
+        page. Start a replay again at page one after it has paged forward."""
         view = self._reports
-        if view is not None and view.tab is page and view.forward == 0 \
-                and site.on_reports(page):
-            return view
+        if view is not None and view.on_load(page):
+            if view.verified or view.forward == 0:
+                return view
+            if view.forward_pages:
+                return self._replay_reports(page, view)
         self._reports = site.open_reports(page)
         return self._reports
 
@@ -952,36 +958,36 @@ class App:
         return same_day, near
 
     def _whole_reports(self, page, view):
-        """The list the press is made from, checked as it is now. Every load
-        is read to its end, whatever an earlier one said, since a list that
-        was whole once can say more follows the next time. A list that says
-        more follows is paged through on a load of its own, and when it
-        cannot be read whole, or holds a report this app cannot read,
-        nothing is pressed for, from this page or beyond it, and
-        ReportsCutShort stops the run as a list that did not end whole. The
-        list is then loaded again at its first page for the presses, and
-        that load must still say what the one paged through said."""
-        if getattr(view, "verified", False):
+        """Read the list to its end before pressing Download."""
+        if not view.listed:
+            raise site.why_unlisted(page, view)
+        if view.verified or view.forward_pages:
             return view
-        if view.whole and not site.listing_of(view).unread:
-            view.verified = True
-            return view
-        probe = site.open_reports(page)
-        if not probe.listed:
-            raise site.why_unlisted(page, probe)
-        found = site.listing_of(probe) if site.read_through(page, probe) else None
+        found = site.listing_of(view) if site.read_through(page, view) else None
+        if not site.on_reports(page):
+            raise site.why_unlisted(page, view)
         if found is None or found.unread:
             facts = None
             if found is not None and found.counts.get(site.UNREAD_SAME_RANGE):
                 self._say_business_listing(found)
                 facts = dict(site.reports_facts(found), unread=found.unread[:20])
-            raise site.ReportsCutShort(site.page_named(page.url or ""), seen=probe.seen, facts=facts)
+            raise site.ReportsCutShort(site.page_named(page.url or ""), seen=view.seen, facts=facts)
+        if view.forward and not site.has_previous_reports_page(page):
+            return self._replay_reports(page, view)
+        view.verified = True
+        return view
+
+    def _replay_reports(self, page, view):
+        """Return to page one when there is only Next. Every page visited
+        again must still match the checked list."""
+        view.require_load(page)
+        checked = view.forward_pages or view.pages
         again = site.open_reports(page)
         if not again.listed:
             raise site.why_unlisted(page, again)
-        if again.unread or again.pages[:1] != probe.pages[:1]:
+        if again.unread or again.pages != checked[:len(again.pages)]:
             raise site.ReportsCutShort(site.page_named(page.url or ""), seen=again.seen)
-        again.verified = True
+        again.forward_pages = checked
         self._reports = again
         return again
 
@@ -994,27 +1000,17 @@ class App:
         when it was saved and its days were found in its text, False when
         nothing usable came, and None when it is already recorded, a wrong
         document refused or a statement kept for review."""
-        view = self._business_view(page)
-        if not view.listed:
-            why = site.why_unlisted(page, view)
-            if isinstance(why, site.SessionExpired):
-                print("\n  !! PayPal showed a sign-in page or a check instead of the")
-                print("     business statements. Sign in again in the open browser,")
-                print("     then press Resume to carry on.")
-                self._record(doc, State.DISCOVERED, notes="Session expired before download")
-            raise why
-        view = self._whole_reports(page, view)
+        view = self._whole_reports(page, self._business_view(page))
         same_day, near = self._business_rivals(ref)
         # Checked against the statements ending on its last day, or with none,
         # against those either side ending on other days.
         rivals = same_day or near
         request, why = site.statement_request(page, ref, view, rivals=rivals)
-        if request is None and view.more is True:
-            # The statement is not on the pages read, and the list says more
-            # follow that could not be paged to, so it is not known to be
-            # missing. The run stops with its record as it was.
-            raise site.ReportsCutShort(site.page_named(page.url or ""), seen=view.seen)
         if request is None:
+            view.require_load(page)
+            if view.more is True or (why == site.NO_ROWS and view.forward_pages):
+                # A partial replay or a replay with no table leaves the record alone.
+                raise site.ReportsCutShort(site.page_named(page.url or ""), seen=view.seen)
             self._record(doc, State.NEEDS_MANUAL_REVIEW,
                          notes="Not pressed for, because %s" % why)
             self._write_row(doc, "Not pressed for", "Needs Manual Review")
@@ -1034,6 +1030,7 @@ class App:
             is_safe_url=site.is_safe_url, dl_dir=self._dl_dir, rivals=rivals,
             settle_ms=site.BUSINESS_SETTLE_MS, journal=self.journal, strict=False)
         if got.outcome in (delivery.NOTHING, delivery.NOT_A_PDF):
+            view.require_load(page)
             data = site.taken_from_the_page(page, out_path)
             if data:
                 got = delivery.place(data, out_path, expect=request.expect, rivals=rivals,
@@ -1563,7 +1560,7 @@ class App:
             # So the survey written beside this counts the business page's
             # own selectors.
             self._business = business
-            info["survey"] = site.survey(page)
+            info["survey"], monthly = site.survey(page)
             if found:
                 site.expand_all(page)
                 site.scroll_full_page(page)
@@ -1576,9 +1573,9 @@ class App:
                     info["row_counts"][name] = page.locator(sel).count()
                 except Exception as e:
                     info["row_counts"][name] = f"ERR {e}"
-            stopped = False
             try:
-                found_docs = site.collect_download_docs(page, page_forward=False) if found else []
+                found_docs = (site.collect_download_docs(page, page_forward=False, monthly=monthly)
+                              if found else [])
             except site.PageUnavailable as stop:
                 # The error page with a reports page behind it that gave
                 # nothing to take. What that page held is kept as counts,
@@ -1586,7 +1583,6 @@ class App:
                 # has just been refused. The page may have shown the error
                 # only after the reload, so it is noted again.
                 found_docs = []
-                stopped = True
                 info["error_page"] = True
                 info[Fixed("error_page_reports")] = {
                     k: (Fixed(v) if isinstance(v, str) else v) for k, v in stop.facts.items()}
@@ -1604,10 +1600,11 @@ class App:
             info["documents_recognized"] = [{"date": b.date_text, "kind": b.kind,
                                              "account": site.redact(b.account)}
                                             for b in found_docs[:40]]
-            # A list that came from the reports page has no monthly list
-            # behind it, so that one is not asked for again either.
-            docs = ([] if stopped or info[Fixed("reports_page_used")]
-                    else site.collect_documents(page))
+            docs = found_docs
+            if not found and isinstance(monthly, list):
+                docs = monthly
+            if info[Fixed("reports_page_used")]:
+                docs = []
             info["rows_collected"] = len(docs)
             info["samples"] = []
             for d in docs[:12]:

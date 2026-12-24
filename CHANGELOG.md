@@ -58,6 +58,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   documents it found and asks you to read the list again. PG&E keeps the bills
   in view if the first page cannot open. Empty years, accounts without tax
   forms and unavailable ADP worker IDs can finish normally.
+- PayPal finds and downloads statements when Next or Previous opens a new
+  statements page.
 - **PayPal no longer skips the later of two reports with the same dates
   (#384).** A report made before its period ended can hold less than one made
   after, and both carry the same dates. When two ready reports share their
@@ -109,6 +111,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
 - Chase Diagnose keeps the documents page field, NetBenefits Diagnose follows
   Tax Forms even when Tax is in the owner's name, and Capital One keeps the
   wording of search errors while masking the owner's name.
+
+- **PayPal keeps your statement records and files when it cannot check the
+  reports list (#346, #307).** Resume goes back to page one when only Next is
+  available. Paging can continue once a Loading row clears, and a table that
+  never draws leaves the statement's record alone. PaperPull keeps reading
+  when Next opens a new page. The list can arrive before the page finishes
+  loading. If the reports page fails after PayPal shows business settings, the
+  run names the settings page. Diagnose uses the same monthly answer throughout.
 
 ## [0.81.0] - 2026-12-20
 

@@ -55,7 +55,7 @@ SAFETY (this account moves money):
   account it loads the statements page, reads the answer the page itself
   gets for its list, and presses only a statement row's own Download
   control, read twice and passed by is_safe_control, and the list's own
-  next-page control. It never asks for the list itself, never requests,
+  pagination controls. It never asks for the list itself, never requests,
   creates or schedules a report or a statement, and a CSV or any other
   kind of file is never pressed for. It never sends or requests money,
   transfers a balance, applies for credit, saves an offer, donates, or
@@ -358,7 +358,7 @@ class ListUnread(ListRefused):
 
 class ListAbsent(ListRefused):
     """The list's address answered that there is no such list, a 404 or a
-    410, or answered in JSON with no "data" in it at all. Some personal
+    410, or a 403 that _get recognizes as an absent monthly list. Some personal
     accounts keep no monthly list and have their statements made on request
     on the reports page instead (#284). A ListRefused still, so PayPal's own
     error page in the tab, the one other reason for a refusal, is checked
@@ -612,7 +612,10 @@ def unread_in(answer) -> int:
 
 
 def list_statements(page) -> List[dict]:
-    r = _get(page, LIST_API, soft_403=True)
+    return _statements_from_answer(_get(page, LIST_API, soft_403=True))
+
+
+def _statements_from_answer(r) -> List[dict]:
     answer = r.get("json")
     status = r.get("status")
     if status in LIST_ABSENT_STATUSES or status == 403:
@@ -643,12 +646,17 @@ class RawDoc:
 
 
 def _listed(page) -> List[RawDoc]:
+    return _monthly_docs(list_statements(page))
+
+
+def _monthly_docs(statements) -> List[RawDoc]:
     return [RawDoc(title=s["title"], date_text=s["date"], href=s["href"],
                    text=f"PayPal {s['title']}")
-            for s in list_statements(page)]
+            for s in statements]
 
 
-def collect_download_docs(page, page_forward: bool = True) -> List[RawDoc]:
+def collect_download_docs(page, page_forward: bool = True,
+                          monthly: List[RawDoc] | ListRefused | None = None) -> List[RawDoc]:
     """Every monthly statement the site lists. `href` is the download
     address, built back from the month so nothing else rides along.
 
@@ -657,8 +665,8 @@ def collect_download_docs(page, page_forward: bool = True) -> List[RawDoc]:
     address instead and its own list is read (business_statements). Another
     PayPal page that is not a sign-in page or a security check raises
     SentElsewhere. A sign-in page, a check, or a page off paypal.com raises
-    SessionExpired."""
-    if not goto_documents(page, fresh=True):
+    SessionExpired. Diagnose can pass the monthly list or its refusal."""
+    if monthly is None and not goto_documents(page, fresh=True):
         if is_business_page(page.url or ""):
             return business_statements(page, landed=page.url or "", page_forward=page_forward)
         where = error_page(page)
@@ -673,7 +681,9 @@ def collect_download_docs(page, page_forward: bool = True) -> List[RawDoc]:
     # a page that drew a notice but whose list still comes is read as it
     # always was. Only a list that did not come is put down to that page.
     try:
-        found = _listed(page)
+        if isinstance(monthly, ListRefused):
+            raise monthly
+        found = _listed(page) if monthly is None else monthly
     except (SessionExpired, PlaywrightError) as e:
         where = unavailable_from(page, e)
         if where:
@@ -754,9 +764,7 @@ def _from_reports_page(page, absent: Optional[Exception] = None, page_forward: b
     try:
         got = business_statements(page, page_forward=page_forward)
     except PlaywrightError:
-        failed = ReportsUnread(page_named(page.url or ""))
-        failed.browser = True
-        raise failed from None
+        raise ReportsUnread(page_named(page.url or ""), browser=True) from None
     got.on_request = True
     return got
 
@@ -869,11 +877,12 @@ BUSINESS_FALLBACK = {
     "download_control": "table tbody tr button",
     "page_ready": "table",
 }
-# Where the list's own next-page control would be, in the table's footer or
-# a region marked as pagination. Whether one of these pages forward at all
-# is decided by its label alone (controls.is_next_control).
-NEXT_PAGE_SELECTOR = ("table tfoot button, table tfoot a, table tfoot [role='button'], "
-                      "[aria-label*='pagination' i] button, [aria-label*='pagination' i] a")
+# Where the list's own pagination controls would be, in the table's footer
+# or a region marked as pagination.
+PAGINATION_SELECTOR = ("table tfoot button, table tfoot a, table tfoot [role='button'], "
+                       "[aria-label*='pagination' i] button, [aria-label*='pagination' i] a")
+PREVIOUS_PAGE_RE = re.compile(
+    r"^(?:(?:go to )?previous page|previous|<|‹|←)$", re.I)
 
 # A control that downloads one statement, matched whole. The tester's said
 # Download.
@@ -1344,12 +1353,15 @@ def row_facts(row: dict, verdict: str) -> dict:
 class ReportsUnread(RuntimeError):
     """The business statements page opened, and the list its page gets as it
     loads never came, or came in a shape this app does not read. `where` is
-    the page as page_named() gives it and `seen` how many answers came."""
+    the page as page_named() gives it and `seen` how many answers came.
+    `browser` says the browser failed to load or read the page."""
 
-    def __init__(self, where: str, seen: int = 0):
-        super().__init__("PayPal's business statements page did not hand over its list")
+    def __init__(self, where: str, seen: int = 0, browser: bool = False):
+        super().__init__("PayPal's business statements page did not load" if browser else
+                         "PayPal's business statements page did not hand over its list")
         self.where = where
         self.seen = seen
+        self.browser = browser
 
 
 class ReportsCutShort(ReportsUnread):
@@ -1405,16 +1417,34 @@ class _ListAnswers:
 
     def __init__(self, page):
         self.page = page
-        self.got: list = []
+        # Keep answers apart when the tab can load a new document.
+        self.by_load = {}
+        self.requested = False
         try:
             page.on("response", self._answered)
+            page.on("request", self._requested)
         except Exception:
             pass
+
+    @property
+    def got(self) -> list:
+        """The answers for the document the tab shows now."""
+        if self.by_load:
+            return self.by_load.get(_reports_load(self.page), [])
+        return []
+
+    def _requested(self, request):
+        if is_list_answer(request.url, request.method):
+            self.requested = True
 
     def _answered(self, response):
         try:
             if not is_list_answer(response.url, response.request.method):
                 return
+            load = _reports_load(self.page)
+            if load is None:
+                return
+            got = self.by_load.setdefault(load, [])
             body = None
             kind = ((response.headers or {}).get("content-type") or "").lower()
             if response.status == 200 and "json" in kind:
@@ -1422,13 +1452,14 @@ class _ListAnswers:
                     body = whole_json(response.json())
                 except Exception:
                     body = None
-            self.got.append((response.status, body))
+            got.append((response.status, body))
         except Exception:
             pass
 
     def stop(self) -> None:
         try:
             self.page.remove_listener("response", self._answered)
+            self.page.remove_listener("request", self._requested)
         except Exception:
             pass
 
@@ -1436,19 +1467,24 @@ class _ListAnswers:
 class Reports:
     """What the business statements page answered for its list while this
     app watched, in one tab. `pages` holds each answer it could read as
-    (reports, has_more), the last being the list the tab draws now. `seen`
+    (reports, has_more), and `current` points to the one the tab draws now. `seen`
     counts every answer and `unread` those it could not read. `forward`
     counts the presses on the list's next-page control."""
 
     def __init__(self, tab):
         self.tab = tab
+        self.load = None
         self.pages: list = []
+        self.current = 0
         self.first = None
         self.seen = 0
         self.unread = 0
         self.forward = 0
+        self.checked_rows = {}
         # Set once the list this view holds has been paged to its end.
         self.verified = False
+        # The pages to compare on a new load of a whole list with only Next.
+        self.forward_pages = []
         # The load of the reports address failed and the tab stayed on the
         # page it was on, so it never went anywhere else.
         self.stayed_at = None
@@ -1459,7 +1495,7 @@ class Reports:
 
     @property
     def drawn(self) -> list:
-        return self.pages[-1][0] if self.pages else []
+        return self.pages[self.current][0] if self.pages else []
 
     @property
     def more(self) -> Optional[bool]:
@@ -1469,6 +1505,16 @@ class Reports:
     def whole(self) -> bool:
         """Every page of the list was read, the last saying no more follow."""
         return bool(self.pages) and self.more is False and self.unread == 0
+
+    def on_load(self, page) -> bool:
+        """Whether this is still the document that answered for the list."""
+        return self.tab is page and self.load is not None and self.load == _reports_load(page)
+
+    def require_load(self, page) -> None:
+        if not self.on_load(page):
+            if not on_reports(page):
+                raise why_unlisted(page, self)
+            raise ReportsCutShort(page_named(page.url or ""), seen=self.seen)
 
     def take(self, got) -> int:
         """Add the answers a listener kept, and say how many were new pages.
@@ -1487,6 +1533,7 @@ class Reports:
                 self.pages[-1] = read
                 continue
             self.pages.append(read)
+            self.current = len(self.pages) - 1
             added += 1
         return added
 
@@ -1499,7 +1546,17 @@ def on_reports(page) -> bool:
     except ValueError:
         return False
     return (is_safe_url(url) and u.hostname == "www.paypal.com"
-            and u.path.rstrip("/") == REPORTS_PATH and not looks_signed_out(page))
+            and (u.path == REPORTS_PATH or u.path.startswith(REPORTS_PATH + "/"))
+            and not looks_signed_out(page))
+
+
+def _reports_load(page) -> Optional[float]:
+    if on_reports(page):
+        try:
+            return page.evaluate("performance.timeOrigin")
+        except PlaywrightError:
+            pass
+    return None
 
 
 def _pause(page, ms: int) -> bool:
@@ -1512,15 +1569,22 @@ def _pause(page, ms: int) -> bool:
         return False
 
 
-def _wait_for_list(page, listening, wait_ms: int) -> bool:
-    """Wait until the page's own list answer has come, then a moment more
-    for the table. False at a sign-in page, a security check, a page other
-    than the business statements page, or the time limit."""
+def _wait_for_list(page, listening, wait_ms: int, cached_rows=(), cached_load=None) -> bool:
+    """Wait for the page's own list answer and give the table time to draw.
+    Pagination in the same document can also draw checked rows from its
+    cache without a request."""
     waited, step = 0, 500
     while waited < wait_ms:
-        if listening.got:
+        got = listening.got
+        if got:
             _pause(page, REPORTS_SETTLE_MS)
-            return True
+            # A redirect can replace the document while it settles.
+            if listening.got is got:
+                return True
+        if cached_rows and not listening.requested:
+            if (_drawn_rows(page) == cached_rows and _reports_load(page) == cached_load
+                    and not listening.requested and not listening.got):
+                return True
         if waited % 2000 == 0 and (not on_reports(page) or detect_security_challenge(page)):
             return bool(listening.got)
         if not _pause(page, step):
@@ -1535,39 +1599,57 @@ def open_reports(page, wait_ms: Optional[int] = None) -> Reports:
     is never asked for here. A session is proven by that list, so this
     waits for it, and stops waiting at a sign-in page or a security check."""
     view = Reports(page)
-    listening = _ListAnswers(page)
     before = getattr(page, "url", "") or ""
+    before_load = _reports_load(page)
+    listening = _ListAnswers(page)
     try:
         try:
             page.goto(REPORTS_PAGE, wait_until="domcontentloaded", timeout=60000)
         except Exception as e:
             log.info("goto business statements failed: %s", type(e).__name__)
             view.stayed_at = before
+            # Chromium can finish showing its error page after goto fails.
+            _pause(page, REPORTS_SETTLE_MS)
         _wait_for_list(page, listening, REPORTS_WAIT_MS if wait_ms is None else wait_ms)
     finally:
         listening.stop()
-    view.take(listening.got)
+    load = _reports_load(page)
+    # A navigation timeout can come after the new page has drawn its list.
+    if view.stayed_at is None or load != before_load:
+        view.load = load
+        view.take(listening.by_load.get(view.load, ()))
     return view
 
 
 def next_reports_page(page) -> bool:
     """Page the business statements list forward once, by the control whose
-    every name it carries says it pages forward and nothing else, and none
-    the guard forbids (is_next_page_control). False when there is none, and nothing else is ever pressed for it."""
+    labels say it pages forward and pass the guard."""
+    return _press_pagination(page, is_next_page_control)
+
+
+def _pagination_controls(page, allowed):
     try:
-        loc = page.locator(NEXT_PAGE_SELECTOR)
+        loc = page.locator(PAGINATION_SELECTOR)
         count = loc.count()
     except Exception:
-        return False
+        return
     for i in range(min(count, 8)):
         try:
             el = loc.nth(i)
             if not (el.is_visible() and el.is_enabled()):
                 continue
-            if not is_next_page_control(*read_twice(el)):
+            if not allowed(*read_twice(el)):
                 continue
             if not is_plain_press(el):
                 continue
+        except Exception:
+            continue
+        yield el
+
+
+def _press_pagination(page, allowed) -> bool:
+    for el in _pagination_controls(page, allowed):
+        try:
             el.click()
             page.wait_for_timeout(500)
             return True
@@ -1589,6 +1671,18 @@ def is_next_page_control(old, careful) -> bool:
     to, an icon's inside it included, may be one the guard forbids, but an
     icon's name need not say next. A control that says nothing of its own is
     refused."""
+    return _is_pagination_control(old, careful, is_next_control)
+
+
+def _is_previous_page_control(old, careful) -> bool:
+    return _is_pagination_control(old, careful, PREVIOUS_PAGE_RE.fullmatch)
+
+
+def has_previous_reports_page(page) -> bool:
+    return next(_pagination_controls(page, _is_previous_page_control), None) is not None
+
+
+def _is_pagination_control(old, careful, matches) -> bool:
     if not old or not careful:
         return False
     own = [str(n) for n in old if str(n).strip()]
@@ -1598,22 +1692,83 @@ def is_next_page_control(old, careful) -> bool:
     if not own:
         return False
     named = [str(n) for n in careful.get("named") or []]
-    return (all(is_next_control(n) for n in own)
+    return (all(matches(n) for n in own)
             and not any(_forbidden(n) for n in own + named))
 
 
 def more_reports(page, view: Reports) -> bool:
     """The list's next page, by its own next-page control, added to `view`.
-    False when there is no such control or no new page came."""
+    True when a new page came and every answer could be read."""
     listening = _ListAnswers(page)
     try:
-        if not next_reports_page(page):
+        if not view.on_load(page) or not next_reports_page(page):
             return False
         view.forward += 1
         _wait_for_list(page, listening, REPORTS_WAIT_MS)
     finally:
         listening.stop()
-    return view.take(listening.got) > 0
+    load = _reports_load(page)
+    if view.take(listening.by_load.get(load, ())) > 0 and not view.unread:
+        view.load = load
+        return True
+    return False
+
+
+def _wait_for_report_rows(page, load: float, before, checked) -> bool:
+    """Wait for the table to replace the rows shown before the press."""
+    waited = 0
+    while load == _reports_load(page):
+        rows = _drawn_rows(page)
+        if rows and rows != before and (not checked or rows == checked):
+            return True
+        if waited >= REPORTS_WAIT_MS or not _pause(page, 500):
+            break
+        waited += 500
+    return False
+
+
+def show_report_page(page, view: Reports, target: int) -> bool:
+    """Return to a page of the checked list using its own pagination.
+    Either direction can redraw the checked rows from the page's cache."""
+    if not view.on_load(page):
+        return False
+    if target == view.current:
+        return True
+    step = 1 if target > view.current else -1
+    allowed = is_next_page_control if step == 1 else _is_previous_page_control
+    listening = _ListAnswers(page)
+    try:
+        while view.current != target:
+            listening.by_load.clear()
+            listening.requested = False
+            index = view.current + step
+            before = _drawn_rows(page)
+            cached_rows = view.checked_rows.get(index)
+            if cached_rows == before:
+                cached_rows = None
+            if not _press_pagination(page, allowed) or not _wait_for_list(
+                    page, listening, REPORTS_WAIT_MS, cached_rows=cached_rows, cached_load=view.load):
+                return False
+            load = _reports_load(page)
+            if load is None:
+                return False
+            got = listening.by_load.get(load)
+            if got:
+                if not _wait_for_report_rows(page, load, before, cached_rows):
+                    return False
+                reread = Reports(page)
+                reread.take(got)
+                if reread.unread or reread.pages != [view.pages[index]]:
+                    return False
+            elif load != view.load or listening.requested:
+                return False
+            view.load = load
+            view.current = index
+    except PlaywrightError:
+        return False
+    finally:
+        listening.stop()
+    return True
 
 
 class Listing(list):
@@ -1715,16 +1870,17 @@ def why_unlisted(page, view: Reports, landed: str = "") -> Exception:
     """Why the business statements list did not come, as the exception a run
     stops on. `landed` is the address the statements address landed on
     before, said when the business statements page did not open at all."""
+    url = page.url or ""
+    if not landed and (url == "about:blank" or url.startswith("chrome-error:")):
+        return ReportsUnread(page_named(REPORTS_PAGE), seen=view.seen, browser=True)
     if looks_signed_out(page):
         return SessionExpired("PayPal showed a sign-in page")
     if detect_security_challenge(page):
         return SessionExpired("PayPal showed a security check")
     if on_reports(page):
         return ReportsUnread(page_named(page.url or ""), seen=view.seen)
-    url = page.url or ""
     if not is_safe_url(url) and landed:
-        # The page did not open at all, and the tab shows the browser's
-        # own error. Where PayPal had sent it is what can be said.
+        # Where PayPal had sent the tab before is what can be said.
         url = landed
     if is_safe_url(url):
         return SentElsewhere(page_named(url), business=is_business_page(url), reports=True,
@@ -1736,10 +1892,19 @@ def read_through(page, view: Reports) -> bool:
     """Page `view` forward by the list's own next-page control until PayPal
     says no more follow, or none can be pressed. True when the whole list
     was read."""
-    while view.more is True and len(view.pages) < REPORTS_MAX_PAGES:
+    while view.more is True and not view.unread and len(view.pages) < REPORTS_MAX_PAGES:
+        _remember_report_rows(page, view)
         if not more_reports(page, view):
             break
+    if view.whole and view.forward:
+        _remember_report_rows(page, view)
     return view.whole
+
+
+def _remember_report_rows(page, view: Reports) -> None:
+    rows = _drawn_rows(page)
+    if rows:
+        view.checked_rows[view.current] = rows
 
 
 def business_statements(page, landed: str = "", page_forward: bool = True) -> Listing:
@@ -1832,7 +1997,11 @@ def _drawn_rows(page) -> List[str]:
         rows = page.evaluate(ROWS_JS, ROW_SELECTOR)
     except Exception:
         return []
-    return [str(r or "") for r in rows] if isinstance(rows, list) else []
+    rows = [str(r or "") for r in rows] if isinstance(rows, list) else []
+    # The list can answer while the table still shows a loading placeholder.
+    if any(re.fullmatch(r"loading(?:\s*(?:\.\.\.|…))?", row, re.I) for row in rows):
+        return []
+    return rows
 
 
 def _table_drawn(page, wait_ms: int = 10000) -> bool:
@@ -1870,21 +2039,35 @@ def statement_request(page, ref: Period, view: Reports,
     """Everything up to the press, for the business statement `ref` names,
     or None and why not, in words of this app's own.
 
-    The statement is found in the list's answer, a later page of it pressed
-    for when it is not on this one. Then its row in the drawn table, by the
-    days its words name and never by a position (choose_row). In that row,
-    the one control whose two readings both call it Download
+    The statement is found in the checked list, and its page shown again
+    when the tab is on another. A forward-only list is paged from its
+    checked first page, comparing each later page as it comes. Its row is
+    found in the drawn table by the days its words name (choose_row). In
+    that row, the one control whose two readings both call it Download
     (is_download_control, which holds every label to is_safe_control) is
     the one pressed. At the moment of the press the rows are read again and
     the whole choice made again, and it has to come to the same row naming
     the days as plainly, and the control has to read the same."""
-    while _index_in(view.drawn, ref) < 0:
-        if view.more is not True or len(view.pages) >= REPORTS_MAX_PAGES \
-                or not more_reports(page, view):
+    if view.forward_pages:
+        while _index_in(view.drawn, ref) < 0:
+            if view.more is False:
+                return None, NOT_LISTED
+            if view.more is not True or len(view.pages) >= REPORTS_MAX_PAGES \
+                    or not more_reports(page, view) \
+                    or view.pages != view.forward_pages[:len(view.pages)]:
+                raise ReportsCutShort(page_named(page.url or ""), seen=view.seen)
+    else:
+        target = next((i for i, (rows, _) in enumerate(view.pages) if _index_in(rows, ref) >= 0), None)
+        if target is None:
             return None, NOT_LISTED
-    if not _table_drawn(page):
+        if not show_report_page(page, view, target):
+            if not on_reports(page):
+                raise why_unlisted(page, view)
+            raise ReportsCutShort(page_named(page.url or ""), seen=view.seen)
+    rows = _drawn_rows(page) if _table_drawn(page) else []
+    if not rows:
         return None, NO_ROWS
-    chosen, level, why = choose_row(_drawn_rows(page), ref)
+    chosen, level, why = choose_row(rows, ref)
     if chosen < 0:
         return None, why
     row = page.locator("table tbody tr").nth(chosen)
@@ -1911,6 +2094,7 @@ def statement_request(page, ref: Period, view: Reports,
             raise RuntimeError("the rows no longer choose this statement's row")
         if not is_download_control(*read_twice(control)) or not is_plain_press(control):
             raise RuntimeError("the control no longer reads as its Download")
+        view.require_load(page)
         control.click(timeout=8000)
 
     return DocumentRequest(trigger=press, expect=ref.identity(), rivals=tuple(rivals),
@@ -2002,12 +2186,14 @@ def _page_summary(page) -> dict:
     return out
 
 
-def survey(page, dwell_ms: int = 2000, max_follow: int = 0) -> dict:
+def survey(page, dwell_ms: int = 2000, max_follow: int = 0) -> Tuple[dict, List[RawDoc] | ListRefused | None]:
     """The statements page and what the list answers, without downloading
-    anything. Nothing is clicked."""
+    anything. Diagnose reuses the monthly list or its refusal. Nothing
+    is clicked."""
     report = {"page": _page_summary(page), "accounts": [], "api": {}}
+    docs = None
     try:
-        r = _get(page, LIST_API)
+        r = _get(page, LIST_API, soft_403=True)
         answer = r.get("json") if isinstance(r.get("json"), dict) else {}
         items = statements_in(answer)
         report["api"]["statements"] = {
@@ -2015,9 +2201,13 @@ def survey(page, dwell_ms: int = 2000, max_follow: int = 0) -> dict:
             "newest": items[0]["date"] if items else "",
             "oldest": items[-1]["date"] if items else "",
             "shape": _shape(answer.get("data") or {})}
+        try:
+            docs = _monthly_docs(_statements_from_answer(r))
+        except ListRefused as e:
+            docs = e
     except Exception as e:
         report["error"] = str(e)[:200]
-    return report
+    return report, docs
 
 
 def _value_shape(value):
@@ -2161,7 +2351,7 @@ def survey_business(page) -> dict:
                     "cells": table.get("cells", []),
                     "links": [link_kind(h) for h in table.get("links", [])]}
     try:
-        nexts = page.locator(NEXT_PAGE_SELECTOR)
+        nexts = page.locator(PAGINATION_SELECTOR)
         out["table"]["next_controls"] = [
             {"labels": control_labels(nexts.nth(i))[:2],
              "pages_forward": any(is_next_control(x) for x in control_labels(nexts.nth(i)))}
@@ -2170,17 +2360,6 @@ def survey_business(page) -> dict:
         out["table"]["next_controls"] = []
     out["ready_row"] = _ready_row_survey(page, view)
     return out
-
-
-def collect_documents(page) -> List[RawDoc]:
-    """Used only by --diagnose, which has opened the statements page
-    already. The same list discovery reads, asked for from the page the tab
-    is on. It used to load the statements address again first, one more
-    trip to a business account's settings page (#61)."""
-    try:
-        return _listed(page)
-    except Exception:
-        return []
 
 
 def expand_all(page) -> None:

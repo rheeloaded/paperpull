@@ -15,6 +15,7 @@ because a redirect answered by the router is followed on the real network.
 import json
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -165,6 +166,27 @@ def _said(capsys):
 
 
 # -- the site layer ----------------------------------------------------------
+
+def test_a_failed_reports_load_still_names_the_business_settings_page():
+    page = Mock(url=SUMMARY)
+    page.locator.return_value.count.return_value = 0
+    page.locator.return_value.inner_text.return_value = ""
+    page.title.return_value = ""
+
+    def goto(url, **_):
+        if url == STATEMENTS:
+            page.url = site.BASE + BUSINESS
+        else:
+            assert url == site.REPORTS_PAGE
+            page.url = "chrome-error://chromewebdata/"
+            raise site.PlaywrightError("net::ERR_ABORTED")
+
+    page.goto.side_effect = goto
+    with pytest.raises(site.SentElsewhere) as got:
+        site.collect_download_docs(page)
+
+    assert (got.value.where, got.value.business, got.value.reports) == (BUSINESS, True, True)
+
 
 def test_a_business_accounts_settings_is_not_called_a_sign_in_page(paypal):
     fake, _, page = paypal
