@@ -423,11 +423,41 @@ def _visible_page(frame) -> DocumentsPage:
     return _parse_page(frame.evaluate(_READ_PAGE))
 
 
-def _turn_page(frame, current: DocumentsPage, direction: str) -> DocumentsPage:
-    if (direction == "next" and current.last == current.total
-            or direction == "prev" and current.first == 1):
-        raise ListStopped("My Documents reached the edge of the list unexpectedly.")
-    _dismiss_feedback(frame.page, frame)
+def _wait_for_list_layout(frame, current: DocumentsPage) -> None:
+    """Kaiser may still be resizing the embedded list after the rows change."""
+    if frame.parent_frame is None:
+        return
+    deadline = monotonic() + 3
+    previous = None
+    since = monotonic()
+    while monotonic() < deadline:
+        size = frame.evaluate("() => [window.innerWidth, window.innerHeight]")
+        if size != previous:
+            previous, since = size, monotonic()
+        elif monotonic() - since >= 0.2:
+            if (_history_frame(frame.page) is not frame
+                    or _parse_page(frame.evaluate(_READ_PAGE)) != current):
+                raise ListStopped("My Documents changed while the list was resizing.")
+            return
+        sleep(0.05)
+    raise ListStopped("My Documents kept resizing. Wait for it to settle and try again.")
+
+
+def _on_list(frame, current: DocumentsPage, action):
+    """Recheck once only when the shared guard could not locate the frame
+    before any press. Reacquire the control and repeat all its checks."""
+    _wait_for_list_layout(frame, current)
+    try:
+        return action()
+    except pressing.Unread as stop:
+        if (frame.parent_frame is None or stop.after_a_press
+                or stop.facts.get("why") not in {"frame", "frame drawn at another size", "nothing at the point"}):
+            raise
+    _wait_for_list_layout(frame, current)
+    return action()
+
+
+def _press_pager(frame, direction: str) -> None:
     selector = f"{_NAV} li.-{direction} > a.ds-pagination__link"
     controls = frame.locator(selector + ":visible").element_handles()
     label = "Next results" if direction == "next" else "Previous results"
@@ -439,6 +469,14 @@ def _turn_page(frame, current: DocumentsPage, direction: str) -> DocumentsPage:
         """, label):
         raise ListStopped("The My Documents paging control could not be verified.")
     press_named(frame.page, controls[0], selector, frame=frame)
+
+
+def _turn_page(frame, current: DocumentsPage, direction: str) -> DocumentsPage:
+    if (direction == "next" and current.last == current.total
+            or direction == "prev" and current.first == 1):
+        raise ListStopped("My Documents reached the edge of the list unexpectedly.")
+    _dismiss_feedback(frame.page, frame)
+    _on_list(frame, current, lambda: _press_pager(frame, direction))
     try:
         changed = frame.wait_for_function(_WAIT_FOR_PAGE, arg={
             "direction": direction, "first": current.first, "last": current.last,
@@ -492,11 +530,18 @@ def _dismiss_feedback(page, frame):
 
 
 def _read_bill(page, frame, row: BillRow) -> tuple[Bill, str]:
-    if _history_frame(page) is not frame or row not in _seek_page(frame, row.page_start, row.list_total).rows:
+    if _history_frame(page) is not frame:
         raise ListStopped("The selected Premium Bills row is no longer on My Documents.")
+    current = _seek_page(frame, row.page_start, row.list_total)
+    if row not in current.rows:
+        raise ListStopped("The selected Premium Bills row is no longer on My Documents.")
+    _dismiss_feedback(frame.page, frame)
+    return _on_list(frame, current, lambda: _read_selected_bill(page, frame, row))
+
+
+def _read_selected_bill(page, frame, row):
     list_path = urlsplit(frame.url).path
     view_path = list_path + "/viewer"
-    _dismiss_feedback(frame.page, frame)
     controls = frame.locator(f"a._document_name#{row.control_id}").element_handles()
     if len(controls) != 1:
         raise BillMismatch("The Premium Bills control could not be identified uniquely.")
@@ -614,9 +659,16 @@ def bill_source_url(bill: Bill | NativeDocument | medical.MedicalBill) -> str:
 
 
 def _native_pdf(page, frame, row: BillRow, dl_dir: Path | None) -> bytes | None:
-    if _history_frame(page) is not frame or row not in _seek_page(frame, row.page_start, row.list_total).rows:
+    if _history_frame(page) is not frame:
+        raise ListStopped("The selected item is no longer on My Documents.")
+    current = _seek_page(frame, row.page_start, row.list_total)
+    if row not in current.rows:
         raise ListStopped("The selected item is no longer on My Documents.")
     _dismiss_feedback(frame.page, frame)
+    return _on_list(frame, current, lambda: _selected_pdf(page, frame, row, dl_dir))
+
+
+def _selected_pdf(page, frame, row, dl_dir):
     doc_id = row.control_id.removeprefix("getdoc_")
     selector = f'a.download-pdf-link[data-docid="{doc_id}"]'
     controls = frame.locator(selector + ":visible").element_handles()

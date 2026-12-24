@@ -151,3 +151,94 @@ def test_only_an_explicit_empty_result_completes_an_empty_list(browser_page, mon
     else:
         with pytest.raises(site.ListStopped, match="finish showing"):
             site.collect_download_docs(page)
+
+
+@pytest.mark.parametrize("action", ["previous", "document"])
+def test_embedded_list_settles_before_a_press(browser_page, monkeypatch, action):
+    frame = open_list(browser_page)
+    page = site._seek_page(frame, 5 if action == "previous" else 3)
+    # Move the real iframe between samples without racing a browser timer.
+    clock = [0.0]
+    heights = iter([420, 390, 360, 330])
+
+    def advance(seconds):
+        clock[0] += seconds
+        height = next(heights, 330)
+        browser_page.locator("iframe").evaluate("(el, h) => el.style.height = h + 'px'", height)
+
+    monkeypatch.setattr(site, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(site, "sleep", advance)
+    click = site.pressing.click
+
+    def checked_click(*args, **kwargs):
+        assert clock[0] >= 0.39
+        assert frame.evaluate("innerHeight") == 330
+        return click(*args, **kwargs)
+
+    monkeypatch.setattr(site.pressing, "click", checked_click)
+    if action == "previous":
+        assert site._turn_page(frame, page, "prev").first == 3
+    else:
+        assert site._read_bill(browser_page, frame, page.rows[0])[0].date_text == "2031-03-31"
+
+
+@pytest.mark.parametrize("change", ["rows", "resizing"])
+def test_unstable_list_stops_before_press(browser_page, monkeypatch, change):
+    frame = open_list(browser_page)
+    page = site._visible_page(frame)
+    clock = [0.0]
+
+    def advance(seconds):
+        clock[0] += seconds
+        if change == "rows":
+            frame.locator("#getdoc_11").evaluate("e => e.innerText = 'Changed'")
+        else:
+            browser_page.locator("iframe").evaluate("e => e.style.height = e.clientHeight + 1 + 'px'")
+
+    monkeypatch.setattr(site, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(site, "sleep", advance)
+    monkeypatch.setattr(site, "press_named", lambda *a, **kw: pytest.fail("unexpected press"))
+    with pytest.raises(site.ListStopped, match="changed|resizing"):
+        site._turn_page(frame, page, "next")
+    assert clock[0] < 3.1
+
+
+@pytest.mark.parametrize("action", ["previous", "document", "pdf"])
+def test_geometry_unread_before_press_rechecks_once(browser_page, monkeypatch, action, tmp_path):
+    frame = open_list(browser_page)
+    page = site._seek_page(frame, 3 if action == "document" else 5)
+    click = site.pressing.click
+    checks = []
+
+    def transient(*args, **kwargs):
+        checks.append(kwargs["css"])
+        if len(checks) == 1:
+            raise site.pressing.Unread("check", "unread", ["unread"], {"why": "frame"})
+        return click(*args, **kwargs)
+
+    monkeypatch.setattr(site.pressing, "click", transient)
+    if action == "previous":
+        assert site._turn_page(frame, page, "prev").first == 3
+    elif action == "document":
+        assert site._read_bill(browser_page, frame, page.rows[0])[0].date_text == "2031-03-31"
+    else:
+        assert site._native_pdf(browser_page, frame, page.rows[0], tmp_path) == PDF
+    assert len(checks) == 2 and checks[0] == checks[1]
+
+
+@pytest.mark.parametrize("why, pressed, expected", [
+    ("frame", True, 1), ("off the control", False, 1), ("nothing at the point", False, 2),
+])
+def test_only_one_extra_prepress_geometry_check(browser_page, monkeypatch, why, pressed, expected):
+    frame = open_list(browser_page)
+    page = site._visible_page(frame)
+    checks = []
+
+    def refuse(*args, **kwargs):
+        checks.append(kwargs["css"])
+        raise site.pressing.Unread("check", "unread", ["unread"], {"why": why}, after_a_press=pressed)
+
+    monkeypatch.setattr(site.pressing, "click", refuse)
+    with pytest.raises(site.pressing.Unread):
+        site._turn_page(frame, page, "next")
+    assert len(checks) == expected
