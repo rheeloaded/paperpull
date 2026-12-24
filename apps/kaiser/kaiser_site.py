@@ -423,38 +423,38 @@ def _visible_page(frame) -> DocumentsPage:
     return _parse_page(frame.evaluate(_READ_PAGE))
 
 
-def _wait_for_list_layout(frame, current: DocumentsPage) -> None:
-    """Kaiser may still be resizing the embedded list after the rows change."""
-    if frame.parent_frame is None:
-        return
-    deadline = monotonic() + 3
-    previous = None
-    since = monotonic()
-    while monotonic() < deadline:
-        size = frame.evaluate("() => [window.innerWidth, window.innerHeight]")
-        if size != previous:
-            previous, since = size, monotonic()
-        elif monotonic() - since >= 0.2:
-            if (_history_frame(frame.page) is not frame
-                    or _parse_page(frame.evaluate(_READ_PAGE)) != current):
-                raise ListStopped("My Documents changed while the list was resizing.")
-            return
-        sleep(0.05)
-    raise ListStopped("My Documents kept resizing. Wait for it to settle and try again.")
-
-
 def _on_list(frame, current: DocumentsPage, action):
-    """Recheck once only when the shared guard could not locate the frame
-    before any press. Reacquire the control and repeat all its checks."""
-    _wait_for_list_layout(frame, current)
-    try:
+    """Wait for the embedded list to stop moving, even in the outer page.
+    A fresh check is safe only if the guard stopped before any press."""
+    if frame.parent_frame is None:
         return action()
-    except pressing.Unread as stop:
-        if (frame.parent_frame is None or stop.after_a_press
-                or stop.facts.get("why") not in {"frame", "frame drawn at another size", "nothing at the point"}):
-            raise
-    _wait_for_list_layout(frame, current)
-    return action()
+    deadline = monotonic() + 4
+    owner = frame.frame_element()
+    try:
+        quiet = 0.2
+        previous = None
+        since = monotonic()
+        while monotonic() < deadline:
+            box = owner.bounding_box()
+            if not box or box != previous:
+                previous, since = box, monotonic()
+            elif monotonic() - since >= quiet:
+                if (_history_frame(frame.page) is not frame
+                        or _parse_page(frame.evaluate(_READ_PAGE)) != current):
+                    raise ListStopped("My Documents changed while the list was resizing.")
+                try:
+                    return action()
+                except pressing.Unread as stop:
+                    if (stop.after_a_press or quiet >= 1.6 or stop.facts.get("why") not in
+                            {"frame", "frame drawn at another size", "nothing at the point"}):
+                        raise
+                    # Reacquire the control and repeat all checks after a longer pause.
+                    quiet *= 2
+                    since = monotonic()
+            sleep(0.05)
+    finally:
+        owner.dispose()
+    raise ListStopped("My Documents kept resizing. Wait for it to settle and try again.")
 
 
 def _press_pager(frame, direction: str) -> None:

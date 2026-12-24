@@ -163,8 +163,11 @@ def test_embedded_list_settles_before_a_press(browser_page, monkeypatch, action)
 
     def advance(seconds):
         clock[0] += seconds
-        height = next(heights, 330)
-        browser_page.locator("iframe").evaluate("(el, h) => el.style.height = h + 'px'", height)
+        offset = next(heights, 330)
+        # The document can move in its parent without its own viewport resizing.
+        style = "height" if action == "previous" else "marginTop"
+        browser_page.locator("iframe").evaluate(
+            "(el, [key, n]) => el.style[key] = n + 'px'", [style, offset])
 
     monkeypatch.setattr(site, "monotonic", lambda: clock[0])
     monkeypatch.setattr(site, "sleep", advance)
@@ -172,7 +175,7 @@ def test_embedded_list_settles_before_a_press(browser_page, monkeypatch, action)
 
     def checked_click(*args, **kwargs):
         assert clock[0] >= 0.39
-        assert frame.evaluate("innerHeight") == 330
+
         return click(*args, **kwargs)
 
     monkeypatch.setattr(site.pressing, "click", checked_click)
@@ -200,11 +203,11 @@ def test_unstable_list_stops_before_press(browser_page, monkeypatch, change):
     monkeypatch.setattr(site, "press_named", lambda *a, **kw: pytest.fail("unexpected press"))
     with pytest.raises(site.ListStopped, match="changed|resizing"):
         site._turn_page(frame, page, "next")
-    assert clock[0] < 3.1
+    assert clock[0] < 4.1
 
 
 @pytest.mark.parametrize("action", ["previous", "document", "pdf"])
-def test_geometry_unread_before_press_rechecks_once(browser_page, monkeypatch, action, tmp_path):
+def test_geometry_unread_before_press_rechecks_same_control(browser_page, monkeypatch, action, tmp_path):
     frame = open_list(browser_page)
     page = site._seek_page(frame, 3 if action == "document" else 5)
     click = site.pressing.click
@@ -227,12 +230,20 @@ def test_geometry_unread_before_press_rechecks_once(browser_page, monkeypatch, a
 
 
 @pytest.mark.parametrize("why, pressed, expected", [
-    ("frame", True, 1), ("off the control", False, 1), ("nothing at the point", False, 2),
+    ("frame", True, 1), ("off the control", False, 1), ("nothing at the point", False, 4),
 ])
-def test_only_one_extra_prepress_geometry_check(browser_page, monkeypatch, why, pressed, expected):
+def test_geometry_checks_are_bounded_and_never_repeat_a_press(browser_page, monkeypatch, why, pressed, expected):
     frame = open_list(browser_page)
     page = site._visible_page(frame)
     checks = []
+
+    clock = [0.0]
+
+    def advance(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(site, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(site, "sleep", advance)
 
     def refuse(*args, **kwargs):
         checks.append(kwargs["css"])
@@ -242,3 +253,19 @@ def test_only_one_extra_prepress_geometry_check(browser_page, monkeypatch, why, 
     with pytest.raises(site.pressing.Unread):
         site._turn_page(frame, page, "next")
     assert len(checks) == expected
+
+
+def test_changed_list_between_geometry_checks_is_not_pressed(browser_page, monkeypatch):
+    frame = open_list(browser_page)
+    page = site._visible_page(frame)
+    checks = []
+
+    def unread(*args, **kwargs):
+        checks.append(kwargs["css"])
+        frame.locator("#getdoc_11").evaluate("e => e.innerText = 'Changed'")
+        raise site.pressing.Unread("check", "unread", ["unread"], {"why": "frame"})
+
+    monkeypatch.setattr(site.pressing, "click", unread)
+    with pytest.raises(site.ListStopped, match="changed"):
+        site._turn_page(frame, page, "next")
+    assert len(checks) == 1

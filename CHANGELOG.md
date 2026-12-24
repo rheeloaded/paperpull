@@ -12,8 +12,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
 ### Fixed
 
 - Kaiser Permanente waits for My Documents to finish resizing before
-  changing pages or opening a document. If the frame still moves before
-  a click, PaperPull checks the same list and control once more.
+  changing pages or opening a document. If it cannot locate the frame
+  before a click, it rechecks the list and control for up to four seconds.
 
 ## [0.82.0] - 2026-12-23
 
