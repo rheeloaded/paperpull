@@ -1156,8 +1156,9 @@ class App:
         # once the year it prints has been read against what it was listed as.
         target = out_path
         if doc.category == doc_types.TAX:
-            out_path = target.with_name(target.name + ".delivering")
-            _clear(out_path)
+            # An earlier move may have left the only copy under a staging name.
+            out_path = unique_path(target.parent, target.name + ".delivering",
+                                   self.config["max_path_length"])
         saved = site.download_named(page, doc.title, out_path, year=year)
         if not saved:
             _clear(out_path if out_path != target else None)
@@ -1191,20 +1192,15 @@ class App:
         result = receipt_pdf.validate_pdf(out_path, self.config["min_pdf_bytes"])
         if not result.ok:
             self.stats["validation_failures"] += 1
-            quarantine = unique_path(self.paths.manual_review, target.name,
-                                     self.config["max_path_length"])
-            try:
-                quarantine = receipt_pdf.move_to_review(
-                    out_path, quarantine, self.config["max_path_length"], filename=target.name)
-            except OSError:
-                quarantine = out_path
-            doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
+            quarantine, where = self._move_for_review(out_path, target)
+            doc.pdf_path = str(quarantine) if quarantine else ""
+            doc.pdf_filename = quarantine.name if quarantine else ""
             self._record(doc, State.NEEDS_MANUAL_REVIEW,
                          notes=f"PDF validation failed: {result.reason}")
             self._write_row(doc, "Validation failed", "Needs Manual Review")
             self.write_failure('validate the saved pdf', 'the saved pdf did not validate')
             self.stats["manual_review"] += 1
-            print(f"  !! Validation failed ({result.reason}); moved to Manual Review.")
+            print(f"  !! PDF validation failed. {where}")
             return
 
         # A statement of an account page whose file, or whose text, is the

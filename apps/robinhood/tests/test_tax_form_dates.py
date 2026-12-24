@@ -476,7 +476,7 @@ def test_a_form_left_under_the_name_it_was_delivered_to_is_finished_by_rename(tm
     assert app.progress.get(doc.key)["pdf_path"] == row["PDF Full Path"]
 
 
-def test_a_form_that_failed_its_check_is_left_for_the_next_run(tmp_path, monkeypatch):
+def test_a_form_that_failed_its_check_is_left_for_the_next_run(tmp_path, monkeypatch, capsys):
     """A form that fails its check goes to Manual Review, and when that move
     fails too it stays under the name it was written to beside its place,
     marked for review. Rename leaves it so, and the next run fetches the
@@ -499,8 +499,13 @@ def test_a_form_that_failed_its_check_is_left_for_the_next_run(tmp_path, monkeyp
     doc = _listed("2004")
     name = storage.build_pdf_filename(doc.date, doc.summary, "")
     app.download_one(_Page(), doc, name)
+    said = capsys.readouterr().out
+    assert "It is still in the original folder" in said
+    assert "moved to manual review" not in said.lower()
     monkeypatch.setattr(shared_folder, "_rename_refusing", real_replace)
     staged = "2004-12-31 Robinhood Consolidated 1099 Tax Form.pdf.delivering"
+    left = app.paths.folder_for(doc_types.TAX) / staged
+    original = left.read_bytes()
     assert _everything(app) == [staged]
     assert app.progress.get(doc.key)["state"] == State.NEEDS_MANUAL_REVIEW.value
 
@@ -510,7 +515,30 @@ def test_a_form_that_failed_its_check_is_left_for_the_next_run(tmp_path, monkeyp
 
     _fake_download(monkeypatch, FORM_2004)
     app.download_one(_Page(), _listed("2004"), name)
-    assert _everything(app) == ["2004-12-31 Robinhood Consolidated 1099 Tax Form.pdf"]
+    assert _everything(app) == [name, staged]
+    assert left.read_bytes() == original
+
+
+def test_a_wrong_year_form_survives_a_failed_retry(tmp_path, monkeypatch):
+    app = _app(tmp_path)
+    _fake_download(monkeypatch, FORM_2022)
+    doc = _listed("2021")
+    name = storage.build_pdf_filename(doc.date, doc.summary, "")
+
+    def locked(*args, **kwargs):
+        raise PermissionError("held open")
+
+    monkeypatch.setattr(shared_folder, "_rename_refusing", locked)
+    app.download_one(_Page(), doc, name)
+    left = app.paths.folder_for(doc_types.TAX) / (name + ".delivering")
+    original = left.read_bytes()
+    assert not app._already_done(doc)
+
+    monkeypatch.setattr(site, "download_named", lambda *args, **kwargs: False)
+    app.download_one(_Page(), _listed("2021"), name)
+    assert app.stats["failed"] == 1
+    assert left.read_bytes() == original
+    assert _everything(app) == [left.name]
 
 
 def test_rename_leaves_alone_the_date_of_a_row_it_does_not_hold(tmp_path):

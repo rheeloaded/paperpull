@@ -25,12 +25,12 @@ def drive(monkeypatch, src, kind):
     """Stand in only for operations the drive cannot do."""
     native = shared_folder._rename_refusing
 
-    def rename(a, b):
+    def rename(a, b, **kwargs):
         if a == src and kind.startswith("across"):
             raise OSError(errno.EXDEV, "different drives")
         if kind in ("links", "neither", "across without either"):
             raise OSError(errno.ENOTSUP, "no refusing rename")
-        native(a, b)
+        native(a, b, **kwargs)
 
     def no_links(*args):
         raise OSError(errno.ENOTSUP, "no hard links")
@@ -255,6 +255,75 @@ def test_a_move_finishes_if_only_the_empty_staging_folder_cannot_be_removed(file
     assert not src.exists() and dst.read_bytes() == b"the incoming file"
     (staging,) = [path for path in dst.parent.iterdir() if path != dst]
     assert staging.is_dir() and not list(staging.iterdir())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows uses write-through publication")
+@pytest.mark.parametrize("refused", [None, "file", "folder"])
+def test_a_cross_drive_move_syncs_the_copy_and_folder_before_unlink(files, monkeypatch, refused):
+    src, dst = files
+    drive(monkeypatch, src, "across")
+    sync, unlink = os.fsync, os.unlink
+    synced = []
+
+    def fsync(fd):
+        checked = os.fstat(fd)
+        kind = "folder" if stat.S_ISDIR(checked.st_mode) else "file"
+        if kind == "folder":
+            assert os.path.samestat(checked, dst.parent.stat())
+            assert dst.read_bytes() == b"the incoming file"
+        else:
+            assert checked.st_size == src.stat().st_size
+        assert src.exists()
+        synced.append(kind)
+        if kind == refused:
+            raise OSError(errno.EIO, "sync refused")
+        sync(fd)
+
+    def remove(path, *args, **kwargs):
+        if path == src:
+            assert refused is None and synced == ["file", "folder"]
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "unlink", remove)
+    if refused == "file":
+        with pytest.raises(OSError):
+            shared_folder.move_to_review(src, dst)
+        assert synced == ["file"] and not list(dst.parent.iterdir())
+    elif refused == "folder":
+        with pytest.raises(shared_folder.ReviewMoveStopped):
+            shared_folder.move_to_review(src, dst)
+        assert synced == ["file", "folder"] and dst.read_bytes() == b"the incoming file"
+    else:
+        assert shared_folder.move_to_review(src, dst) == dst
+        assert synced == ["file", "folder"] and dst.read_bytes() == b"the incoming file"
+    assert src.exists() == (refused is not None)
+
+
+def test_a_refused_cleanup_reports_the_untracked_review_copy(files, monkeypatch):
+    src, dst = files
+    drive(monkeypatch, src, "across")
+    rename, unlink = shared_folder._rename_refusing, Path.unlink
+    staged = []
+
+    def arrived(part, target, **kwargs):
+        if part != src:
+            dst.write_bytes(b"another file arrived")
+            staged.append(part)
+        return rename(part, target, **kwargs)
+
+    def locked(path, *args, **kwargs):
+        if path in staged:
+            raise PermissionError(errno.EACCES, "held open")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(shared_folder, "_rename_refusing", arrived)
+    monkeypatch.setattr(Path, "unlink", locked)
+    with pytest.raises(shared_folder.ReviewMoveStopped, match="temporary copy.*Manual Review"):
+        shared_folder.move_to_review(src, dst, 259)
+    (left,) = staged
+    assert src.read_bytes() == left.read_bytes() == b"the incoming file"
+    assert dst.read_bytes() == b"another file arrived"
 
 
 @pytest.mark.parametrize("kind", ["neither", "across without either"])
@@ -522,8 +591,8 @@ def test_a_reused_source_is_left_after_a_checked_copy(files, monkeypatch):
     drive(monkeypatch, src, "across")
     move = shared_folder._move_exclusive
 
-    def reused(a, b, staged):
-        moved = move(a, b, staged)
+    def reused(a, b, staged, **kwargs):
+        moved = move(a, b, staged, **kwargs)
         if b == dst and moved:
             later = src.with_name("next")
             later.write_bytes(b"later file")
@@ -584,8 +653,8 @@ def test_a_copy_that_lost_its_name_leaves_the_source(files, monkeypatch):
     drive(monkeypatch, src, "across")
     move = shared_folder._move_exclusive
 
-    def replaced(a, b, staged):
-        moved = move(a, b, staged)
+    def replaced(a, b, staged, **kwargs):
+        moved = move(a, b, staged, **kwargs)
         if moved:
             other = dst.with_name("other")
             other.write_bytes(b"new occupant")

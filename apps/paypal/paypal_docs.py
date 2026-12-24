@@ -1235,15 +1235,23 @@ class App:
             try:
                 quarantine = receipt_pdf.move_to_review(
                     out_path, quarantine, self.config["max_path_length"])
+            except ReviewSourceChanged as changed:
+                quarantine = changed.kept
+                where = ("Moved to Manual Review." if quarantine else
+                         "The source changed before a file reached Manual Review.")
             except OSError:
                 quarantine = out_path
-            doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
+                where = "Could not move it to Manual Review. It is still in the original folder."
+            else:
+                where = "Moved to Manual Review."
+            doc.pdf_path = str(quarantine) if quarantine else ""
+            doc.pdf_filename = quarantine.name if quarantine else ""
             self._record(doc, State.NEEDS_MANUAL_REVIEW,
                          notes=f"PDF validation failed: {result.reason}")
             self._write_row(doc, "Validation failed", "Needs Manual Review")
             self.write_failure('validate the saved pdf', 'the saved pdf did not validate')
             self.stats["manual_review"] += 1
-            print(f"  !! Validation failed ({result.reason}); moved to Manual Review.")
+            print(f"  !! PDF validation failed. {where}")
             return
 
         doc.pdf_size, doc.pdf_pages = result.size_bytes, result.page_count

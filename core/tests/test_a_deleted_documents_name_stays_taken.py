@@ -409,6 +409,27 @@ def test_review_retry_skips_a_name_kept_for_another_document(tmp_path, monkeypat
     assert target.read_bytes() == b"already here" and not source.exists()
 
 
+def test_a_review_archive_skips_names_kept_by_the_index_and_progress(tmp_path, monkeypatch):
+    sonic = fixtures(monkeypatch, "sonic", "test_bills")
+    app = sonic._app(tmp_path, monkeypatch, sonic.Page())
+    source = app.paths.folder_for("Statement") / "Form.pdf"
+    with zipfile.ZipFile(source, "w") as archive:
+        archive.writestr("first.pdf", sonic.pdf())
+        archive.writestr("second.pdf", sonic.pdf())
+    incoming = source.read_bytes()
+    folder = app.paths.manual_review
+    indexed, recorded = folder / "FORM.ZIP", folder / "Form (2).zip"
+    app.index_csv.append_rows([{"PDF Filename": indexed.name, "PDF Full Path": str(indexed)}])
+    app.progress.update("another form", {"pdf_path": str(recorded)})
+    app = sonic._app(tmp_path, monkeypatch, sonic.Page())
+
+    opened = receipt_pdf.open_zip(source, app.paths.manual_review)
+
+    assert opened.pdf is None and opened.kept == folder / "Form (3).zip"
+    assert opened.kept.read_bytes() == incoming and not source.exists()
+    assert set(folder.iterdir()) == {opened.kept}
+
+
 def test_an_index_path_header_edit_keeps_its_reservations_after_restart(tmp_path, monkeypatch):
     sonic = fixtures(monkeypatch, "sonic", "test_bills")
     app = sonic._app(tmp_path, monkeypatch, sonic.Page())

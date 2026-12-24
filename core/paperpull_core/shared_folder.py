@@ -373,9 +373,10 @@ _NO_SUCH_LINK = (*_NO_SUCH_RENAME, errno.EACCES)
 _AT_FDCWD = -100            # linux/fcntl.h
 _RENAME_NOREPLACE = 1       # linux/fs.h
 _RENAME_EXCL = 4            # macOS, sys/stdio.h
+_MOVEFILE_WRITE_THROUGH = 8   # Windows, winbase.h
 
 
-def _rename_refusing(src, dst) -> None:
+def _rename_refusing(src, dst, *, write_through=False) -> None:
     """A rename in one step that refuses a name already taken, with
     FileExistsError. Windows' own rename is one. Linux and macOS have a call
     for it that Python does not offer, so the C library is asked. OSError
@@ -387,7 +388,19 @@ def _rename_refusing(src, dst) -> None:
         if (os.path.normcase(os.path.abspath(src)) != os.path.normcase(os.path.abspath(dst))
                 and _second_name(src, dst)):
             raise FileExistsError(errno.EEXIST, "a file has that name", str(dst))
-        os.rename(src, dst)
+        if write_through:
+            # Windows cannot fsync a directory descriptor. Publish the
+            # staged copy with a rename that waits for the disk instead.
+            import ctypes
+            source, target = os.fsdecode(src), os.fsdecode(dst)
+            if "\0" in source or "\0" in target:
+                raise ValueError("embedded null byte")
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            if not kernel.MoveFileExW(ctypes.c_wchar_p(source), ctypes.c_wchar_p(target),
+                                      _MOVEFILE_WRITE_THROUGH):
+                raise ctypes.WinError(ctypes.get_last_error())
+        else:
+            os.rename(src, dst)
         return
     source, target = os.fsencode(src), os.fsencode(dst)
     if b"\0" in source or b"\0" in target:
@@ -435,10 +448,13 @@ def move_new(src, dst, *, staged=True) -> None:
     raise FileExistsError(errno.EEXIST, "a file has that name", str(dst))
 
 
-def _move_exclusive(src, dst, staged) -> bool:
+def _move_exclusive(src, dst, staged, *, write_through=False) -> bool:
     """Move or raise, or False if neither exclusive operation is available."""
     try:
-        _rename_refusing(src, dst)
+        if write_through:
+            _rename_refusing(src, dst, write_through=True)
+        else:
+            _rename_refusing(src, dst)
         return True
     except OSError as e:
         if isinstance(e, FileExistsError) or os.name == "nt" or e.errno not in _NO_SUCH_RENAME:
@@ -668,60 +684,53 @@ def _copy_review_file(src: Path, dst: Path, before, *, copy_only: bool) -> None:
                     break
                 folder = candidate
                 break
-        published = None
-        try:
-            with ExitStack() as cleanup:
-                if folder is not None:
-                    part = folder / "f"
-                    cleanup.callback(folder.rmdir)
-                    copied = _write_review_copy(src, part, before, keep_metadata, cleanup)
-                else:
-                    # Some shares allow files but not subfolders. Finish the
-                    # copy under a short exclusive name beside the review name.
-                    for _ in range(100):
-                        part = dst.with_name(os.urandom(6).hex()[:len(dst.name)])
-                        if part.name == dst.name.casefold():
-                            continue
-                        try:
-                            copied = _write_review_copy(src, part, before, keep_metadata, cleanup)
-                            break
-                        except FileExistsError:
-                            continue
-                    else:
-                        raise OSError(errno.EBUSY, "no free temporary name for the review copy")
-                # Copying file metadata can change the staged file's mtime.
-                staged = part.lstat()
-                if not os.path.samestat(copied, staged) or copied.st_size != staged.st_size:
-                    raise OSError(errno.EIO, "the staged review copy changed")
-                try:
-                    published = _move_exclusive(part, dst, staged=True)
-                except OSError:
+        with ExitStack() as cleanup:
+            if folder is not None:
+                part = folder / "f"
+                cleanup.callback(_remove_review_folder, folder)
+                copied = _write_review_copy(src, part, before, keep_metadata, cleanup,
+                                            sync=not copy_only)
+            else:
+                # Some shares allow files but not subfolders. Finish the
+                # copy under a short exclusive name beside the review name.
+                for _ in range(100):
+                    part = dst.with_name(os.urandom(6).hex()[:len(dst.name)])
+                    if part.name == dst.name.casefold():
+                        continue
                     try:
-                        there = _review_stat(dst)
-                    except OSError:
-                        raise ReviewMoveStopped(_UNCERTAIN_REVIEW_MOVE) from None
-                    if not _same_review_file(staged, there):
-                        raise
-                    published = True
-        except OSError:
-            if published is None:
-                raise
-            if not published:
-                raise ReviewMoveStopped(_UNCERTAIN_REVIEW_MOVE) from None
-            # A share may refuse to remove the now empty staging folder.
-            # That still leaves only the checked copy to finish moving.
+                        copied = _write_review_copy(src, part, before, keep_metadata, cleanup,
+                                                    sync=not copy_only)
+                        break
+                    except FileExistsError:
+                        continue
+                else:
+                    raise OSError(errno.EBUSY, "no free temporary name for the review copy")
+            # Copying file metadata can change the staged file's mtime.
+            staged = part.lstat()
+            if not os.path.samestat(copied, staged) or copied.st_size != staged.st_size:
+                raise OSError(errno.EIO, "the staged review copy changed")
+            write_through = os.name == "nt" and not copy_only
             try:
-                left = _review_stat(part)
+                published = _move_exclusive(part, dst, staged=True, write_through=write_through)
             except OSError:
-                raise ReviewMoveStopped(_UNCERTAIN_REVIEW_MOVE) from None
-            if left is not None and os.path.samestat(staged, left):
-                raise ReviewMoveStopped(_UNCERTAIN_REVIEW_MOVE) from None
+                try:
+                    there = _review_stat(dst)
+                except OSError:
+                    raise ReviewMoveStopped(_UNCERTAIN_REVIEW_MOVE) from None
+                if not _same_review_file(staged, there):
+                    raise
+                published = True
         if not published:
             if copy_only:
                 raise OSError(errno.ENOTSUP, "cannot publish the review copy exclusively")
             raise ReviewMoveStopped(_NO_SAFE_REVIEW_MOVE)
         copied = staged
     if not copy_only:
+        if os.name == "posix":
+            try:
+                _sync_review_folder(dst.parent)
+            except OSError:
+                raise ReviewMoveStopped(_UNCERTAIN_REVIEW_MOVE) from None
         _finish_review_move(src, dst, before, copied)
     else:
         if not _same_review_file(copied, _review_stat(dst)):
@@ -730,18 +739,39 @@ def _copy_review_file(src: Path, dst: Path, before, *, copy_only: bool) -> None:
             raise ReviewSourceChanged(dst)
 
 
+def _sync_review_folder(folder):
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _remove_review_folder(folder):
+    try:
+        folder.rmdir()
+    except OSError:
+        # A leftover copy is reported by _remove_review_part. The folder's
+        # refusal must not hide that message.
+        pass
+
+
 def _remove_review_part(part, created):
     try:
         there = part.lstat()
+        if os.path.samestat(created, there):
+            if os.name == "nt" and not there.st_mode & stat.S_IWRITE:
+                part.chmod(stat.S_IWRITE)
+            part.unlink()
     except FileNotFoundError:
-        return
-    if os.path.samestat(created, there):
-        if os.name == "nt" and not there.st_mode & stat.S_IWRITE:
-            part.chmod(stat.S_IWRITE)
-        part.unlink()
+        pass
+    except OSError:
+        raise ReviewMoveStopped(
+            "The drive could not remove a temporary copy in Manual Review. "
+            "Check that folder before trying again.") from None
 
 
-def _write_review_copy(src, dst, before, keep_metadata, cleanup):
+def _write_review_copy(src, dst, before, keep_metadata, cleanup, *, sync):
     with open_to_read(src, "rb") as source:
         opened = os.fstat(source.fileno())
         if (not os.path.samestat(before, opened) or before.st_size != opened.st_size
@@ -770,6 +800,8 @@ def _write_review_copy(src, dst, before, keep_metadata, cleanup):
             # here is still the staged file.
             if keep_metadata:
                 shutil.copystat(src, dst)
+            if sync:
+                os.fsync(fd)
             return copied
 
 

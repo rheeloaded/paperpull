@@ -253,10 +253,10 @@ def _across_drives(monkeypatch, tmp_path, copy_fails=False, unlink_fails=False):
     replace, unlink = shared_folder._rename_refusing, os.unlink
     read = shared_folder.open_to_read
 
-    def moved(self, target):
+    def moved(self, target, **kwargs):
         if self.parent == tmp_path and Path(target).parent == tmp_path / "review":
             raise OSError(errno.EXDEV, "different drives")
-        return replace(self, target)
+        return replace(self, target, **kwargs)
 
     def removed(self, *a, **kw):
         if unlink_fails and Path(self).parent == tmp_path and Path(self).suffix == ".pdf":
@@ -338,10 +338,10 @@ def test_a_replacement_statement_is_left_out_of_the_originals_record(tmp_path, m
     replacement = tmp_path / "replacement"
     replacement.write_bytes(b"a later statement")
 
-    def across(source, target):
+    def across(source, target, **kwargs):
         if source.parent == tmp_path and source.suffix == ".pdf":
             raise OSError(errno.EXDEV, "different drives")
-        return rename(source, target)
+        return rename(source, target, **kwargs)
 
     def copy(source, *args, **kwargs):
         if when == "before reading" and replacement.exists():
@@ -424,6 +424,46 @@ def test_a_share_that_cannot_publish_the_copy_safely_keeps_the_original(
     assert left.read_bytes().startswith(b"%PDF-") and _record(app)["pdf_path"] == str(left)
     assert not list(app.paths.manual_review.iterdir())
     assert "Move it out of that folder yourself" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("move", ["refused", "source changed", "copy kept"])
+def test_failed_pdf_validation_reports_where_the_file_is(tmp_path, monkeypatch, capsys, move):
+    app, _failures, _pressed = _app(tmp_path, monkeypatch)
+    doc = app_mod.Document(title="Tax Form", category="Tax Document")
+    invalid = b"%PDF-1.4\n"
+
+    def downloaded(page, dl_dir, date, out_path, **kwargs):
+        out_path.write_bytes(invalid)
+        return True
+
+    def failed(source, target, *args, **kwargs):
+        if move == "refused":
+            raise PermissionError("held open")
+        if move == "copy kept":
+            source.rename(target)
+        source.write_bytes(b"another file")
+        raise shared_folder.ReviewSourceChanged(target if move == "copy kept" else None)
+
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "download_bill", downloaded)
+    monkeypatch.setattr(app_mod.receipt_pdf, "move_to_review", failed)
+    app.download_one(app.page(), doc, "file.pdf")
+
+    left = tmp_path / "file.pdf"
+    kept = app.paths.manual_review / left.name
+    said = capsys.readouterr().out
+    if move == "refused":
+        assert left.read_bytes() == invalid and _record(app)["pdf_path"] == str(left)
+        assert "It is still in the original folder" in said
+    else:
+        assert left.read_bytes() == b"another file"
+        if move == "copy kept":
+            assert kept.read_bytes() == invalid and _record(app)["pdf_path"] == str(kept)
+            assert "Moved to Manual Review" in said
+            return
+        assert _record(app)["pdf_path"] == ""
+        assert "The source changed before a file reached Manual Review" in said
+    assert not kept.exists() and "moved to manual review" not in said.lower()
 
 
 @pytest.mark.parametrize("copy", [False, True], ids=["copied", "not copied"])
