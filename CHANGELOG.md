@@ -86,6 +86,13 @@ All notable changes to PaperPull are recorded here. Versioning follows
   read the file before you share it (#399).
 - Record steps follows provider tabs you open yourself, starts fresh after
   you stop, and protects fields labeled PIN code (#399).
+- comdirect stops for PostBox approval prompts, leaves documents with split
+  unread badges untouched, and includes read documents with split titles.
+- comdirect leaves PostBox documents with split “Nicht gelesen” badges unread.
+- comdirect reads past ordinary PostBox panels, stops for active sidebar
+  filters and prompts to approve or scan with a photoTAN app or reader, and
+  leaves documents with split or adjacent unread badges untouched (#259,
+  thanks @OberstK).
 - **PayPal no longer skips the later of two reports with the same dates
   (#384).** A report made before its period ended can hold less than one made
   after, and both carry the same dates. When two ready reports share their

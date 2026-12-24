@@ -55,7 +55,15 @@ class Locator:
         return Locator(self.page, self.selector, 1, self.text)
 
     def inner_text(self, timeout=None):
+        self.page.asked.append(("inner_text", self.selector))
         return self.text
+
+    def evaluate(self, script, markers, *, timeout):
+        assert self.selector == "body" and script == site._CHALLENGE_JS
+        self.page.asked.append(("challenge", self.selector))
+        text = self.text.lower()[:2000]
+        title = self.page._title.lower()
+        return next((i for i, marker in enumerate(markers) if marker in title or marker in text), -1)
 
     def all_inner_texts(self):
         return [self.text] if self.text else []
@@ -84,6 +92,7 @@ class Page:
         return False
 
     def title(self):
+        self.asked.append(("title",))
         return self._title
 
     def locator(self, selector):
@@ -380,6 +389,49 @@ def test_diagnose_never_writes_the_account_holders_name(tmp_path, capsys, monkey
     # of Diagnose holds to pressing nothing (test_postbox.py).
     assert not [a for a in page.asked if (a[0] in PRESSES and a[0] != "evaluate")
                 or a[0] == "goto"], page.asked
+
+
+def test_diagnose_checks_for_a_challenge_without_getting_the_body_or_title(tmp_path, monkeypatch):
+    app = _app(tmp_path, "--diagnose")
+    page = Page("https://kunde.comdirect.de/itx/a", rows=1,
+                text="Help panel with private words. Try again later.", title="Private title")
+    monkeypatch.setattr(app, "page", lambda: page)
+    monkeypatch.setattr(site, "dialog_block", lambda p: None)
+    app.cmd_diagnose()
+    assert not page.asked.did("inner_text")
+    assert not page.asked.did("title")
+    assert page.asked.did("challenge") == [("challenge", "body")]
+
+
+def test_a_back_button_in_a_help_panel_is_no_sign_of_another_page():
+    class Back:
+        def is_visible(self):
+            return True
+
+        def evaluate(self, script, selectors):
+            if script == "(el, sel) => !!el.closest(sel)":
+                return '[role="dialog"]' in selectors
+            assert script == site._BACK_WORDS_JS
+            return ""
+
+    class Controls:
+        def __init__(self, *items):
+            self.items = list(items)
+
+        def all(self):
+            return self.items
+
+    class PostBox:
+        def get_by_role(self, role, *, name):
+            return Controls(Back()) if role == "button" and name == site.PREV_LABEL else Controls()
+
+        def locator(self, selector):
+            return Controls()
+
+        def evaluate(self, script, selector):
+            return "Seite 1 von 1"
+
+    assert site._shows_more(PostBox(), 1) is False
 
 
 def test_the_survey_reads_the_open_page_and_does_nothing_on_it():
