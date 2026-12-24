@@ -71,8 +71,8 @@ of checking a small sample after someone builds the app.
 ## Add the provider
 
 1. On first use, review the terms and choose a private documents folder.
-   On Ubuntu, PaperPull starts with Documents/PaperPull Ubuntu, and you can
-   change it later in Settings. Expect the provider list. From Accounts, choose **Add a provider**
+   On Ubuntu, the welcome screen shows Documents/PaperPull Ubuntu instead,
+   and you can choose another folder later in Settings. Expect the provider list. From Accounts, choose **Add a provider**
    to see it again. Leave the sample first if you're trying the demo.
 2. Choose your provider. Check the country. If missing, return to
    [the request steps](contribute/README.md#help-someone-add-it) and
