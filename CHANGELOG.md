@@ -113,6 +113,18 @@ All notable changes to PaperPull are recorded here. Versioning follows
   remembers previously listed short-route documents, and can refresh and
   download them if the deep route fails. It ignores disabled Next controls
   when checking for more results (#290), thanks @OberstK.
+- PaperPull has a desktop package for Ubuntu 24.04 LTS amd64, with Google Chrome stable for provider sign-in.
+
+### Fixed
+
+- The Ubuntu installer is smaller after removing unused Tcl/Tk libraries and scripts.
+
+- On Ubuntu, the panel shows update and removal notices in its usual style
+  and quits once current work finishes. PaperPull opens sign-in tabs only in
+  the Chrome session it verified, even when the account's folder name contains
+  spaces, and shows which sign-in button to press and when the window has
+  closed. Accounts following the default Documents folder follow a new
+  Documents folder when you set one and return to the default when you clear it.
 - **PayPal no longer skips the later of two reports with the same dates
   (#384).** A report made before its period ended can hold less than one made
   after, and both carry the same dates. When two ready reports share their

@@ -514,14 +514,16 @@ breaking change to layout or config.
 1. Bump `VERSION` and write the `CHANGELOG.md` entry.
 2. Commit, push, then tag and push the tag:
    `git tag v0.20.0 -m "PaperPull 0.20.0" && git push origin v0.20.0`
-3. The tag starts the Windows and macOS build workflows. The Windows one
-   builds unsigned, and its files are never released.
+3. The tag starts the Windows, macOS and Ubuntu build workflows for a
+   regular release. The Windows workflow produces the unsigned input for
+   the signing PC.
 4. Sign the Windows files on the signing PC,
    `python tools/windows_sign.py sign 0.20.0`, which leaves them and their
    signing record in `.release/windows-signing/0.20.0/final`. See
    [Signing on the signing PC](docs/code-signing.md#signing-on-the-signing-pc).
 5. Run `bash tools/release.sh 0.20.0`. It takes the Windows files from the
-   signing record, only for the tag's commit, and the Mac files from the
-   tag's runs, checks each file against its checksums, and creates the
-   release. Never download and attach the Windows package run's files by
-   hand. Nothing built on a developer's machine goes on a release.
+   signing record for the tag's commit and the Mac and Ubuntu files from
+   the tag's runs. It checks the checksums, verifies the Ubuntu uploads in
+   the draft, then publishes. Suffixed prereleases carry Mac and Server
+   only. See the [Ubuntu build guide](docs/ubuntu-deb-build.md). Release
+   assets come from the build runs and the Windows signing record.

@@ -20,6 +20,7 @@ __CSS__
     </nav>
     <div class="top-right">
       __SERVER_BAR__
+      <button class="btn btn-s btn-sm" type="button" data-do="ubuntu-quit" hidden>Quit PaperPull</button>
       <a href="#/settings" data-nav="settings"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Settings</a>
     </div>
   </div>
@@ -296,7 +297,7 @@ __CSS__
       <p class="hint">Each account gets a folder inside it, named like its provider's folder. An account given a
         folder of its own below keeps that one.</p>
       <div class="row-actions"><button class="btn btn-s" type="button" data-do="dr-save">Save</button>
-        <button class="btn btn-ghost" type="button" id="drclear" data-do="dr-clear">Keep documents in the provider's folder</button>
+        <button class="btn btn-ghost" type="button" id="drclear" data-do="dr-clear">__DOCUMENTS_CLEAR__</button>
         <button class="btn btn-ghost" type="button" id="drapplyall" data-do="dr-apply-all" hidden>Apply to every account</button>
         <span class="hint" id="drmsg" role="status"></span></div>
       <div id="drown" class="stack" hidden>
@@ -412,6 +413,8 @@ __CSS__
   </div>
 </section>
 </main>
+<!-- After the panel's own main, so the page has one main to find. -->
+<main id="ubuntu-install-ended" class="card pad" tabindex="-1" hidden></main>
 
 <div id="runbar" class="runbar" hidden role="status" aria-live="polite">
   <span class="what" id="rb-what"></span><span class="state" id="rb-state"></span>
@@ -724,8 +727,19 @@ __CSS__
       of TNE Labs, a trade name of TNE Enterprises LLC. A copy, TERMS.md, comes with the program.</p>
     <p class="hint warn tm-accept" id="tm-say" role="status" hidden></p>
     <div class="dlg-foot"><button class="btn btn-s" type="button" id="tm-sample" data-do="tm-sample" hidden>Just look at the sample</button>
+      <button class="btn btn-s" type="button" data-do="ubuntu-quit" hidden>Quit PaperPull</button>
       <button class="btn btn-p" type="button" id="tm-go" data-do="tm-go">I understand</button></div>
   </form>
+</dialog>
+
+<dialog id="dlg-ubuntu-chrome" aria-labelledby="chrome-title">
+  <div class="dlg-head"><div><h2 id="chrome-title">Google Chrome is needed</h2>
+    <p id="chrome-help"></p></div></div>
+  <div class="dlg-foot">
+    <a class="btn btn-p" href="https://www.google.com/chrome/" target="_blank" rel="noopener">Open Google's Chrome download page</a>
+    <button class="btn btn-s" type="button" data-do="chrome-check">Check again</button>
+    <button class="btn btn-s" type="button" data-do="chrome-cancel">Cancel</button>
+  </div>
 </dialog>
 
 <script>

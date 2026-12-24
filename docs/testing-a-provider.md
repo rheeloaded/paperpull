@@ -46,10 +46,10 @@ of checking a small sample after someone builds the app.
 - **An account** with the provider, with at least one statement, bill or
   receipt in it. An account you opened yesterday has nothing to download and
   nothing to record.
-- **Windows 10 or 11, or a Mac** for the installer.
-  [Linux instructions](contribute/alternatives.md#linux) use a local copy.
+- **Windows 10 or 11, a Mac, or Ubuntu 24.04 LTS amd64** for the installer.
+  [Instructions for other Linux systems](contribute/alternatives.md#linux) use a local copy.
 - **Edge or Chrome** for the sign-in window. PaperPull uses a separate
-  profile, a folder for this sign-in.
+  profile, a folder for this sign-in. On Ubuntu, use Google Chrome stable.
 - **About twenty minutes** for installation and a first try. Posting on
   an issue also needs [a GitHub account](https://docs.github.com/en/get-started/start-your-journey/creating-an-account-on-github)
   (last verified 2026-12-21). You can try the steps without posting.
@@ -57,7 +57,9 @@ of checking a small sample after someone builds the app.
 ## Install PaperPull
 
 1. Open the [latest release](https://github.com/rheeloaded/paperpull/releases/latest).
-   Find the Windows `-setup.exe` or the Mac `.dmg`. On Mac, About This Mac
+   Find the Windows `-setup.exe`, the Mac `.dmg` or the Ubuntu
+   `paperpull_<version>_amd64.deb`. For Ubuntu, follow the
+   [Ubuntu installation and Chrome setup guide](install-ubuntu.md). On Mac, About This Mac
    shows Chip for `arm64` or Processor for `x86_64`. If unsure, ask on
    the issue before downloading.
 2. Run the Windows installer or open the Mac disk image and drag

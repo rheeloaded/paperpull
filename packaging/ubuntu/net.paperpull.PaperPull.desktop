@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=PaperPull
+Comment=Save statements and receipts
+Exec=/usr/bin/paperpull
+Icon=net.paperpull.PaperPull
+Terminal=false
+Categories=Office;Finance;

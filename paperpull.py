@@ -90,6 +90,9 @@ def apps_root(explicit: str | None = None) -> Path:
     path handed to it (its requirements file, for one) into nonsense."""
     if explicit:
         return Path(explicit).expanduser().resolve()
+    if (HERE / "ubuntu-deb").is_file():
+        from paperpull_core import ubuntu
+        return ubuntu.xdg("DATA") / "apps"
     env = os.environ.get("APPS_ROOT")
     if env:
         return Path(env).expanduser().resolve()

@@ -751,6 +751,34 @@ def test_one_folder_gives_every_account_a_folder_of_its_own_inside_it(apps, tmp_
         assert "documents_dir" not in config(folder, name)
 
 
+@pytest.mark.parametrize("clear", [False, True], ids=["from-default", "back-to-default"])
+def test_ubuntu_documents_folder_changes_keep_accounts_following_the_root(apps, tmp_path, monkeypatch, clear):
+    default = tmp_path / "Documents" / "PaperPull Ubuntu"
+    custom = tmp_path / "Drive" / "PaperPull"
+    monkeypatch.setattr(app_module, "_ubuntu", lambda: True)
+    monkeypatch.setattr(app_module, "_ubuntu_documents_default", lambda: str(default))
+    before, after = (custom, default) if clear else (default, custom)
+    if clear:
+        app_module._write_settings({"documents_root": str(custom)})
+    assert app_module._documents_root() == str(before)
+    app_module._save_account_documents({"app": "Chase Statements", "folder": "", "follow": True})
+    app_module._save_account_documents({"app": "Chase Statements", "account": "spouse", "folder": ""})
+    chase, target = apps["Chase Statements"], apps["Target Receipts"]
+    assert config(chase)["documents_dir"] == str(before / "Chase Statements")
+    assert "documents_dir" not in config(target)
+
+    folder = "" if clear else str(custom)
+    answer = app_module._save_documents_root(folder, apply_all=False)
+    assert answer["documents_root"] == app_module._documents_root() == str(after)
+    assert answer["written"] and answer["configs"] == answer["following"] == 2
+    assert answer["own"] == [{"who": "Chase Statements, spouse", "folder": ""}]
+    assert config(chase)["documents_dir"] == str(after / "Chase Statements")
+    assert config(target)["documents_dir"] == str(after / "Target Receipts")
+    assert config(chase, "config.spouse.json")["documents_dir"] == ""
+    assert app_module._read_settings().get("documents_root") == (None if clear else str(custom))
+    assert not app_module._save_documents_root(folder, apply_all=False)["written"]
+
+
 def test_a_folder_set_for_one_account_stays_when_the_root_changes(apps, tmp_path):
     chase, target = apps["Chase Statements"], apps["Target Receipts"]
     own = tmp_path / "Spouse Watched"

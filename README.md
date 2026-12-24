@@ -30,7 +30,7 @@ new documents can go straight into Paperless. Both are free.
 
 ![The PaperPull control panel's Accounts page on the sample archive, each provider with its status and one button. Every name and amount is invented.](docs/panel.png)
 
-**Watch it:** a [77-second demo](https://youtu.be/TfeOMngCgLM) on the real panel with made-up accounts. **Website:** [paperpull.net](https://paperpull.net), with the [getting-started guide](https://paperpull.net/guide.html), the [provider directory](https://paperpull.net/providers.html), the [Paperless-ngx tutorial](https://paperpull.net/paperless.html) and the [FAQ](https://paperpull.net/faq.html) (the most asked questions are also [below](#faq)). **Download:** the [latest release](https://github.com/rheeloaded/paperpull/releases/latest), Windows 10 or 11 and macOS on Apple Silicon or Intel, Linux from source. **Self-hosting** takes the Docker image `ghcr.io/rheeloaded/paperpull-server` and [three steps](#paperpull-server).
+**Watch it:** a [77-second demo](https://youtu.be/TfeOMngCgLM) on the real panel with made-up accounts. **Website:** [paperpull.net](https://paperpull.net), with the [getting-started guide](https://paperpull.net/guide.html), the [provider directory](https://paperpull.net/providers.html), the [Paperless-ngx tutorial](https://paperpull.net/paperless.html) and the [FAQ](https://paperpull.net/faq.html) (the most asked questions are also [below](#faq)). **Download:** the [latest release](https://github.com/rheeloaded/paperpull/releases/latest), Windows 10 or 11 and macOS on Apple Silicon or Intel, and Ubuntu 24.04 LTS amd64. See the [Ubuntu install guide](docs/install-ubuntu.md). **Self-hosting** takes the Docker image `ghcr.io/rheeloaded/paperpull-server` and [three steps](#paperpull-server).
 
 ## Help PaperPull support your bank, store, or service.
 
@@ -46,9 +46,10 @@ new documents can go straight into Paperless. Both are free.
 1. Download PaperPull from the
    [newest release](https://github.com/rheeloaded/paperpull/releases/latest),
    `PaperPull-<version>-setup.exe` for Windows, or the `.dmg` for your Mac
-   (`arm64` for Apple Silicon, `x86_64` for Intel). For a NAS or home
-   server it is [PaperPull Server](#paperpull-server), and on Linux it runs
-   from a checkout ([Quick start](#quick-start)).
+   (`arm64` for Apple Silicon, `x86_64` for Intel), or
+   `paperpull_<version>_amd64.deb` for [Ubuntu 24.04 LTS](docs/install-ubuntu.md).
+   For a NAS or home server, use [PaperPull Server](#paperpull-server).
+   You can also run [from source](#quick-start).
 2. Open it. The control panel opens on a welcome screen, where
    **Open the sample** shows what PaperPull makes from invented accounts
    before you sign in to anything.
@@ -425,6 +426,8 @@ security pages of its own, [PRIVACY-SERVER.md](PRIVACY-SERVER.md) and
 PaperPull.
 
 ## Quick start
+
+On Ubuntu 24.04 LTS amd64, start with the [Ubuntu install guide](docs/install-ubuntu.md).
 
 These steps are for the desktop app. The server's are
 [above](#paperpull-server).
@@ -934,7 +937,8 @@ It runs in four places. There is no phone app.
   Windows 11 provides.
 - macOS, with one disk image for Apple Silicon and one for Intel. See
   [Windows and macOS](#windows-and-macos).
-- Linux, from source. See [Quick start](#quick-start).
+- [Ubuntu 24.04 LTS amd64](docs/install-ubuntu.md) from the release package.
+  Linux also runs [from source](#quick-start).
 - A NAS or home server, as [PaperPull Server](#paperpull-server) in Docker,
   on a machine with an Intel or AMD processor.
 
@@ -948,6 +952,9 @@ Store-signed install with no warning and updates through the Store, and it
 supports the project. It unlocks nothing. See [Support](#support).
 
 ### Which browser does it need?
+
+The Ubuntu package uses installed Google Chrome stable for provider sign-in.
+The PaperPull panel opens in your usual browser. See the [Ubuntu install guide](docs/install-ubuntu.md).
 
 One from the Chromium family (Edge, Chrome, Brave, Vivaldi or Opera).
 Windows comes with Edge. On a Mac, install one of them, since Safari and

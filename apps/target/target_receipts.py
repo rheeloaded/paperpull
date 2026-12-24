@@ -47,7 +47,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from paperpull_core import browser as browser_launcher
-from paperpull_core import classification, receipt_pdf, scope
+from paperpull_core import classification, receipt_pdf, scope, ubuntu
 import target_site as site
 from paperpull_core.models import (IN_STORE, ONLINE, Item, Purchase, State)
 from paperpull_core.words import shape_label, shape_tree, words_for, write_shaped
@@ -995,6 +995,12 @@ class App:
                                     popup=popup, source_page=target_page)
         except Exception as e:
             log.warning("Primary PDF path failed: %s", type(e).__name__)
+            if ubuntu.installed():
+                said = "Open the receipt in your sign-in window and save it manually."
+                print(said)
+                self._record_state(purchase, State.FAILED, notes=said)
+                self.stats["failed"] += 1
+                return False
             # Fallback: local headless render of the receipt/details URL.
             try:
                 url = (popup.url if popup else None) or purchase.receipt_url or page.url
