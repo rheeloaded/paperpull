@@ -9,7 +9,8 @@ nothing. Thanks [@OberstK](https://github.com/OberstK).
 
 ## Help test it, no programming needed
 
-1. Install [PaperPull](https://github.com/rheeloaded/paperpull/releases/latest)
+1. This shell first ships in the release after 0.82.0. Install that release
+   or a later one from [PaperPull releases](https://github.com/rheeloaded/paperpull/releases)
    and open it.
 2. On Accounts, click **Add a provider**, tick **1&1** and open its row.
 3. Click **Open sign-in window**. It opens [the 1&1 Control-Center](https://control-center.1und1.de)

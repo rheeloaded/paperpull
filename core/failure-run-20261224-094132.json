@@ -1,0 +1,11 @@
+{
+  "kind": "paperpull-failure",
+  "schema": 2,
+  "provider": "",
+  "version": "0.82.0",
+  "at": "2026-12-24T09:41:32",
+  "command": "run",
+  "step": "unnamed step",
+  "reason": "",
+  "note": "Written automatically because a step failed. It holds counts and states and no text from the page, so there is nothing in it from your account. Read it through before attaching it."
+}

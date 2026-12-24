@@ -58,10 +58,24 @@ def test_paying_and_changing_the_account_are_never_safe(name):
     assert not site.is_safe_control("Documents " + name), name
 
 
+@pytest.mark.parametrize("action", [
+    "Vertrag kündigen", "Vertrag kuendigen", "Vertragskündigung",
+    "Vertrag widerrufen", "Widerspruch", "Auftrag stornieren", "Storno",
+    "Bestellung abbrechen", "Abbruch", "Vertrag beenden", "Vertragsende",
+    "Vertrag auflösen", "Vertrag schließen", "Tarif wechseln", "Tarif umstellen",
+    "Vertrag pausieren", "Vertrag ruhen lassen", "Vertrag verlängern",
+    "Vertrag ändern", "Vertragsaenderung", "Tarif_ändern", "Daten bearbeiten",
+    "Daten aktualisieren", "Einstellungen", "Dokument löschen", "Eintrag entfernen",
+    "Rechnung archivieren", "Option einrichten", "Option aktivieren", "Option deaktivieren",
+])
+def test_german_contract_and_account_actions_are_refused_even_with_pdf(action):
+    assert not site.is_safe_control(f"{action} (PDF)")
+
+
 @pytest.mark.parametrize("name", [
     "Statements", "View statement", "Download statement", "Download",
     "Download PDF", "PDF", "View", "Open", "Documents", "Tax forms",
-    "Show more", "See all", "View older",
+    "Show more", "See all", "View older", "Rechnung herunterladen",
 ])
 def test_reading_a_document_is_safe(name):
     assert site.is_safe_control(name), name

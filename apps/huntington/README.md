@@ -9,7 +9,8 @@ and downloads nothing. Thanks [@sullivan190-dev](https://github.com/sullivan190-
 
 ## Help test it, no programming needed
 
-1. Install [PaperPull](https://github.com/rheeloaded/paperpull/releases/latest)
+1. This shell first ships in the release after 0.82.0. Install that release
+   or a later one from [PaperPull releases](https://github.com/rheeloaded/paperpull/releases)
    and open it.
 2. On Accounts, click **Add a provider**, tick **Huntington Bank** and open
    its row.

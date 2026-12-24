@@ -103,6 +103,13 @@ FORBIDDEN_CONTROL_RE = re.compile(
     # Money moving and paying
     r"(transfer|\bwire\b|\bpays?\b|payment|\bauto[ -]?pay|\bpayoff\b|"
     r"\bsend\b|\bdeposit|withdraw|\brefund|\breschedule|"
+    # Canceling, ending or changing a contract, German.
+    r"k(ue|ü)ndig|widerruf|widersprech|widerspruch|stornier|\bstorno\b|"
+    r"\babbrech|\babbruch|beend|vertragsende|aufl(oe|ö)s|schlie(ss|ß)en\b|"
+    r"wechsel|\bumstell|\bpausier|\bruh(en|end)|verl(ae|ä)nger|"
+    # Changing settings or personal data, German.
+    r"(\b|vertrags|tarif)(ae|ä)nder|\bbearbeit|aktualisier|\beinstellung|"
+    r"\bl(oe|ö)sch|\bentfern|\barchivier|\beinricht|\baktivier|deaktivier|"
     # Requests and account changes
     r"\brefinanc|\bquote|\bforbearance\b|\bloss\s+mitigation\b|\bmodif|"
     r"\brequest|\bupload|\bsign\b|\be-?sign|\bpaperless|\bapprov|\baccept|\bagree|\bconsent|\backnowledg|\bconfirm|\border|\breorder|\bmail|\bprepa|\bprincipal\b|"
@@ -120,7 +127,7 @@ FORBIDDEN_CONTROL_RE = re.compile(
 # What a document control may look like, after the blocklist has been checked.
 SAFE_DOC_CONTROL_RE = re.compile(
     # Beside another word, "Open" and "View" need a document word too.
-    r"(download|\bpdf\b|^\s*view\s*$|^\s*open\s*$|"
+    r"(herunterladen|download|\bpdf\b|^\s*view\s*$|^\s*open\s*$|"
     r"\bstatements?\b|\bdocuments?\b|\btax\s+forms?\b|"
     r"(show|load|see|view)\s+(more|all|older))", re.I)
 
@@ -129,7 +136,8 @@ def is_safe_control(name: str) -> bool:
     name = (name or "").strip()
     if not name:
         return False
-    if (FORBIDDEN_CONTROL_RE.search(name) or SETTINGS_CONTROL_RE.search(name)
+    # An underscore can join words, as in "Tarif_ändern".
+    if (FORBIDDEN_CONTROL_RE.search(name.replace("_", " ")) or SETTINGS_CONTROL_RE.search(name)
             or AUTH_CONTROL_RE.search(name)):
         return False
     return bool(SAFE_DOC_CONTROL_RE.search(name))
