@@ -1200,6 +1200,7 @@ def test_rename_keeps_files_in_nested_account_flat_folders_under_older_parent(tm
     file in its per-account folder instead of pulling it up to the parent (#426)."""
     office = Office(tmp_path)
     parent = tmp_path / "CreditCards"
+    default_docs = tmp_path / "Default"
     card_a = parent / "Card A"
     card_b = parent / "Card B"
 
@@ -1208,13 +1209,14 @@ def test_rename_keeps_files_in_nested_account_flat_folders_under_older_parent(tm
     office.paths.ensure()
     office.paths.remember_documents()
 
-    # Current layout: per-account flat folders nested inside parent.
+    # Current layout: per-account flat folders nested inside the older parent,
+    # with a separate current documents_dir (matching load_config validation).
     storage.set_filename_patterns({
         "filename_pattern": "{year}/{date:yyyy-mm-dd}[ {kind}][ ({part})]",
     })
     office.paths = Paths(
         office.out,
-        documents_dir=str(parent),
+        documents_dir=str(default_docs),
         account_documents_dirs={ACCOUNTS[0]: str(card_a), ACCOUNTS[1]: str(card_b)},
         kind_folders=False,
     )
@@ -1276,6 +1278,7 @@ def test_move_does_not_double_nest_nested_account_flat_folders(tmp_path, monkeyp
     rather than nesting Card A/Card A/..."""
     office = Office(tmp_path)
     parent = tmp_path / "CreditCards"
+    default_docs = tmp_path / "Default"
     card_a = parent / "Card A"
     card_b = parent / "Card B"
 
@@ -1285,7 +1288,7 @@ def test_move_does_not_double_nest_nested_account_flat_folders(tmp_path, monkeyp
 
     office.paths = Paths(
         office.out,
-        documents_dir=str(parent),
+        documents_dir=str(default_docs),
         account_documents_dirs={ACCOUNTS[0]: str(card_a), ACCOUNTS[1]: str(card_b)},
         kind_folders=False,
     )
@@ -1318,5 +1321,6 @@ def test_move_does_not_double_nest_nested_account_flat_folders(tmp_path, monkeyp
     moving(monkeypatch)
     code, said = office.rename(apply_changes=True)
     assert code == 0, said
+    assert "Moved" not in said, said
     assert office.where() == expected
     office.follows()

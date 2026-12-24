@@ -1219,6 +1219,7 @@ def test_move_archive_up_to_parent_folder_moves_files_out_of_child_archive(
     app.config["max_path_length"] = max(240, len(str(child_archive)) + 120)
     app.paths = storage.Paths(app.out)
     app.saved("tax-2025", "2025-02-15", "Tax Document", "1099-DIV")
+    app.saved("stmt-2025", "2025-01-31", "Statement", "Monthly Statement")
     app.paths.remember_documents()
 
     # Now change documents_dir UP to the parent folder /docs.
@@ -1235,5 +1236,6 @@ def test_move_archive_up_to_parent_folder_moves_files_out_of_child_archive(
              for p in parent_docs.rglob("*.pdf")}
     assert moved == {
         app.docs_by_key["tax-2025"]: "Tax Documents/2025/2025-02-15 Tax Document.pdf",
+        app.docs_by_key["stmt-2025"]: "2025/2025-01-31 Statement.pdf",
     }
     app.assert_ledgers_match()
