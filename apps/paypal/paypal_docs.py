@@ -74,6 +74,10 @@ DONE_STATES = {State.COMPLETED.value, State.NO_RECEIPT_AVAILABLE.value}
 # its failure file says, for each.
 REFUSED_NOTE = ("It names other days than it was listed under", "Names other days",
                 "it names other days than it was listed under")
+CUTOFF_REFUSED_NOTE = ("It names a different report end time", "Names another end time",
+                       "it names a different report end time")
+CUTOFF_UNCHECKED_NOTE = ("Its end time could not be checked in its own text", "Not checked",
+                         "its end time could not be checked in its own text")
 UNCHECKED_NOTE = ("Its days could not be checked in its own text", "Not checked",
                   "its days could not be checked in its own text")
 TIED_NOTE = ("It names the days of a statement ending on the same day as plainly as its "
@@ -471,7 +475,7 @@ class App:
             return False
         return True
 
-    def _record_rawdoc(self, r, source_url: str) -> int:
+    def _record_rawdoc(self, r, source_url: str, report_hrefs=()) -> int:
         """Record one statement (a RawDoc) the list showed. Returns 1 if
         new. Its download link rides along in href."""
         title = re.sub(r"\s+", " ", (r.title or "")).strip()
@@ -500,14 +504,48 @@ class App:
                        date=date, confidence=confidence, source_url=source_url,
                        account=acct, href=r.href or "",
                        period=getattr(r, "period", "") or "")
+        ref = site.business_ref(doc.href) if report_hrefs else None
+        carried = self._carry_saved_report(doc, ref, report_hrefs) if ref and ref.end_time else None
         if self.discovery.get(doc.key) is None:
             rec = doc.to_dict()
-            rec["state"] = State.DISCOVERED.value
+            rec["state"] = carried or State.DISCOVERED.value
             self.discovery.update(doc.key, rec, save=False)
             return 1
         # refresh the download link, in case it changed
-        self.discovery.update(doc.key, {"source_url": source_url, "href": r.href or ""}, save=False)
+        fields = {"source_url": source_url, "href": r.href or ""}
+        if carried:
+            fields["state"] = carried
+        self.discovery.update(doc.key, fields, save=False)
         return 0
+
+    def _carry_saved_report(self, doc, ref, report_hrefs) -> Optional[str]:
+        """Carry forward a saved report once its PDF names the cutoff the old
+        record omitted. Keep its file and move its progress to the new key."""
+        if self.progress.get(doc.key) is not None:
+            return None
+        days = site.Period(start=ref.start, end=ref.end)
+        old_key = Document(title=days.title(), category=doc.category,
+                           date=doc.date, account=doc.account).key
+        saved = self.progress.get(old_key)
+        if not saved or saved.get("href") != days.href():
+            return None
+        if not (saved.get("downloaded_ok") or saved.get("state") in
+                (State.COMPLETED.value, State.PDF_VERIFIED.value)):
+            return None
+        path = saved.get("pdf_path")
+        if not isinstance(path, str) or not path:
+            return None
+        if ref.printed_end_times(receipt_pdf.pdf_text(Path(path))) != {ref.end_time}:
+            return None
+        self.progress.update(doc.key, dict(saved, title=doc.title, href=doc.href,
+                                           period=doc.period), save=False)
+        self.progress.data.pop(old_key)
+        self.progress.save(backup=True)
+        if days.href() not in report_hrefs:
+            self.discovery.data.pop(old_key, None)
+        elif self.discovery.get(old_key) is not None:
+            self.discovery.update(old_key, {"state": State.DISCOVERED.value}, save=False)
+        return saved.get("state") or State.COMPLETED.value
 
     def _read_statements(self, page):
         """The statements list, from one load of the statements page.
@@ -723,8 +761,10 @@ class App:
             else:
                 self.write_failure("read the statements list", "the list was not read whole")
             self._stop_if_cut_short()
+        report_hrefs = {r.href for r in docs} if business else ()
         for r in docs:
-            n_new += self._record_rawdoc(r, site.REPORTS_PAGE if business else site.BILLING_URL)
+            n_new += self._record_rawdoc(r, site.REPORTS_PAGE if business else site.BILLING_URL,
+                                        report_hrefs)
         self.discovery.save()
         log.info("Monthly statements: %d statements, %d new", len(docs), n_new)
         if business:
@@ -1047,24 +1087,38 @@ class App:
             told = identity.distinguish(out_path, request.expect, near)
             self.journal.op("verify", "check the statement again", outcome=told.outcome,
                             checked=len(told.checked), matched=len(told.matched))
+        refused_note, unchecked_note = REFUSED_NOTE, UNCHECKED_NOTE
+        if told is not None and told.outcome == identity.VERIFIED:
+            # The day checks cannot tell reports covering the same days apart.
+            competing = site.has_other_cutoff(view, ref)
+            if ref.end_time or competing:
+                clocks = ref.printed_end_times(receipt_pdf.pdf_text(out_path))
+                if clocks and ref.end_time not in clocks:
+                    told = identity.Verdict(identity.REFUSED, ("period",))
+                    refused_note = CUTOFF_REFUSED_NOTE
+                elif len(clocks) > 1 or (competing and not clocks):
+                    told = identity.Verdict(identity.UNCHECKED, ("period",))
+                    unchecked_note = CUTOFF_UNCHECKED_NOTE
         verdict = told.outcome if told is not None else identity.UNCHECKED
         if verdict == identity.REFUSED:
             if self._destroyed(out_path, told):
                 why = "the statement that came does not name the days it was listed under"
+                failed = "the statement does not name the days it was listed under"
+                if refused_note == CUTOFF_REFUSED_NOTE:
+                    why = failed = refused_note[2]
                 doc.pdf_path = doc.pdf_filename = ""
                 self._record(doc, State.NEEDS_MANUAL_REVIEW, notes=why)
                 self._write_row(doc, "Wrong document", "Needs Manual Review")
-                self.write_failure("save the document",
-                                   "the statement does not name the days it was listed under")
+                self.write_failure("save the document", failed)
                 self.stats["manual_review"] += 1
                 self.stats["wrong_document"] = self.stats.get("wrong_document", 0) + 1
                 print("  Nothing was saved for it. The file was destroyed rather")
                 print("  than filed under this statement's name.")
             else:
-                self._to_review(doc, out_path, REFUSED_NOTE, told)
+                self._to_review(doc, out_path, refused_note, told)
             return None
         if verdict != identity.VERIFIED:
-            self._to_review(doc, out_path, UNCHECKED_NOTE, told)
+            self._to_review(doc, out_path, unchecked_note, told)
             return None
         if self._ties_one_ending_the_same_day(out_path, request.expect, same_day):
             self._to_review(doc, out_path, TIED_NOTE, told)

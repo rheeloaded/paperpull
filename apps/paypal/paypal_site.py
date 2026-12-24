@@ -1037,23 +1037,27 @@ def _holds_digits(value) -> bool:
     return True
 
 
-def _days_of(value, depth: int = 0) -> List[str]:
+def _date_pair(value) -> tuple:
+    if isinstance(value, dict):
+        starts = [v for k, v in value.items() if str(k).lower() in _START_KEYS]
+        ends = [v for k, v in value.items() if str(k).lower() in _END_KEYS]
+        if len(starts) == 1 and len(ends) == 1:
+            return starts[0], ends[0]
+    elif isinstance(value, (list, tuple)) and len(value) == 2:
+        return tuple(value)
+    return ()
+
+
+def _days_of(value) -> List[str]:
     """The days a value of the list's answer names. A string is read for its
     dates. An object is read for one start and one end, by their keys, and
     a list of two for one day each. A number names none, since a count of
     milliseconds says a day only in a time zone the answer does not give."""
     if isinstance(value, str):
         return days_in(value)
-    pair = []
-    if depth == 0 and isinstance(value, dict):
-        starts = [v for k, v in value.items() if str(k).lower() in _START_KEYS]
-        ends = [v for k, v in value.items() if str(k).lower() in _END_KEYS]
-        if len(starts) == 1 and len(ends) == 1:
-            pair = [starts[0], ends[0]]
-    elif depth == 0 and isinstance(value, (list, tuple)) and len(value) == 2:
-        pair = list(value)
-    if pair:
-        first, last = _days_of(pair[0], 1), _days_of(pair[1], 1)
+    pair = _date_pair(value)
+    if pair and all(isinstance(day, str) for day in pair):
+        first, last = map(days_in, pair)
         if len(first) == 1 and len(last) == 1:
             return [first[0], last[0]]
     return []
@@ -1205,7 +1209,13 @@ class Period:
             return None
         return PayPalIdentity(date=self.end, start=self.start, kind="statement")
 
-    def named_in(self, text: str) -> int:
+    def printed_end_times(self, text: str) -> set[str]:
+        """The cutoffs printed with these dates in the statement's text."""
+        ranges, _ = split_ranges(text)
+        return {clock for start, end, clock in ranges
+                if (start, end) == (self.start, self.end) and clock}
+
+    def named_in(self, text: str, *, allow_extra_time: bool = True) -> int:
         """How plainly a row names this period. 2 for the exact range or
         the month, 1 for the last day alone or a range with an extra end
         time, and 0 for no match. Each day is found only as a date of its own,
@@ -1229,8 +1239,8 @@ class Period:
                 return 2
             # The list can omit the end time that the table shows. Prefer
             # the exact range when both kinds of row are drawn.
-            return int(not self.end_time and any((a, b) == (self.start, self.end)
-                                                 for a, b, _ in ranges))
+            return int(allow_extra_time and not self.end_time
+                       and any((a, b) == (self.start, self.end) for a, b, _ in ranges))
         got = self.month()
         named = [v for v in period_variants("%04d-%02d" % got) if any(c.isalpha() for c in v)] \
             if got else []
@@ -1323,8 +1333,15 @@ def period_of(row: dict) -> Optional[Period]:
     if _holds_digits(duration):
         days = _days_of(duration)
         if len(days) == 2 and days[0] <= days[1]:
-            ranges, _ = split_ranges(duration) if isinstance(duration, str) else ([], "")
-            return Period(start=days[0], end=days[1], end_time=ranges[0][2] if ranges else "")
+            if isinstance(duration, str):
+                ranges, _ = split_ranges(duration)
+                end_time = ranges[0][2] if ranges else ""
+            else:
+                last = _date_pair(duration)[1]
+                day = _DAY_RE.search(last)
+                clock = _RANGE_TIME_RE.match(last, day.end())
+                end_time = (clock["end_time"] or "") if clock else ""
+            return Period(start=days[0], end=days[1], end_time=end_time)
         if not days and isinstance(duration, str):
             got = month_in(duration)
             if got:
@@ -1946,6 +1963,19 @@ def _index_in(reports, ref: Period) -> int:
     return -1
 
 
+def has_other_cutoff(view: Reports, ref: Period) -> bool:
+    """Whether the checked list names competing reports for the same days."""
+    if not ref.start:
+        return False
+    for rows, _ in view.forward_pages or view.pages:
+        for row in rows:
+            _, other = read_row(row)
+            if (other and (other.start, other.end) == (ref.start, ref.end)
+                    and other.end_time != ref.end_time):
+                return True
+    return False
+
+
 # The words of each row of the drawn list in order, read the way a person
 # sees them.
 ROWS_JS = r"""(sel) => [...document.querySelectorAll(sel)].map(
@@ -2029,7 +2059,7 @@ def _table_drawn(page, wait_ms: int = 10000) -> bool:
         return False
 
 
-def choose_row(rows, ref: Period) -> Tuple[int, int, str]:
+def choose_row(rows, ref: Period, *, allow_extra_time: bool = True) -> Tuple[int, int, str]:
     """Which drawn row is the statement's, as (its place among the rows, how
     plainly it names the days, why none is), found by the days the rows'
     words name and never by a position. A row naming a kind of file other
@@ -2038,7 +2068,7 @@ def choose_row(rows, ref: Period) -> Tuple[int, int, str]:
     it only when no other names them as plainly, and otherwise none is. The
     place a statement has in the list's answer decided between them once,
     and a table drawn in another order sent July's press to August's row."""
-    named = [(i, ref.named_in(words)) for i, words in enumerate(rows)
+    named = [(i, ref.named_in(words, allow_extra_time=allow_extra_time)) for i, words in enumerate(rows)
              if not OTHER_KIND_RE.search(words)]
     named = [(i, level) for i, level in named if level]
     if len(named) > 1:
@@ -2084,7 +2114,10 @@ def statement_request(page, ref: Period, view: Reports,
     rows = _drawn_rows(page) if _table_drawn(page) else []
     if not rows:
         return None, NO_ROWS
-    chosen, level, why = choose_row(rows, ref)
+    # A date-only report can use a timed row when the list omitted the time.
+    # A separately listed timed report for those days makes that unsafe.
+    allow_extra_time = bool(ref.end_time) or not has_other_cutoff(view, ref)
+    chosen, level, why = choose_row(rows, ref, allow_extra_time=allow_extra_time)
     if chosen < 0:
         return None, why
     row = page.locator("table tbody tr").nth(chosen)
@@ -2107,7 +2140,7 @@ def statement_request(page, ref: Period, view: Reports,
         # drawn again since it was chosen can hold another statement in the
         # same place, one that ends on the same day included, and a control
         # can be given another label.
-        if choose_row(_drawn_rows(page), ref)[:2] != (chosen, level):
+        if choose_row(_drawn_rows(page), ref, allow_extra_time=allow_extra_time)[:2] != (chosen, level):
             raise RuntimeError("the rows no longer choose this statement's row")
         if not is_download_control(*read_twice(control)) or not is_plain_press(control):
             raise RuntimeError("the control no longer reads as its Download")
