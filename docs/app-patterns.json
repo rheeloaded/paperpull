@@ -116,7 +116,7 @@
         "completion": {"value": ["resume", "started", "whole"], "evidence": [{"path": "apps/adp/adp_docs.py", "contains": "listing.resume("}, {"path": "apps/adp/adp_docs.py", "contains": "listing.started("}, {"path": "apps/adp/adp_docs.py", "contains": "listing.read_whole("}]},
         "resume": {"value": "saved-list", "evidence": [{"path": "apps/adp/adp_docs.py", "contains": "listing.resume("}]},
         "list_not_read": {"value": "via-core", "evidence": [{"path": "apps/adp/adp_docs.py", "contains": "listing.resume("}, {"path": "core/paperpull_core/listing.py", "contains": "raise ListNotRead(_whole_run(app))"}]},
-        "empty": {"value": "conditional", "evidence": [{"path": "apps/adp/adp_site.py", "contains": "get(\"payStatements\") or []"}]},
+        "empty": {"value": "conditional", "evidence": [{"path": "apps/adp/adp_site.py", "contains": "return rows if isinstance(rows, list) else []"}]},
         "expiry": {"value": "check", "evidence": [{"path": "apps/adp/adp_docs.py", "contains": "site.looks_signed_out("}]}
       }
     },
