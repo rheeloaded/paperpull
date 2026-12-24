@@ -28,8 +28,8 @@ document list come from Schwab's statements gateway, the same JSON calls the
 page itself makes, and each PDF is fetched from the gateway's download
 endpoint with the session already in the browser. The statements page shares
 its shell with a trade ticket, which is why the app stays off the page's
-controls entirely. The one click it ever makes is on a "Continue session" or
-"I'm still here" button when Schwab's timeout prompt appears.
+controls entirely. If Schwab asks whether to continue your session, the run
+stops and asks you to sign in again.
 
 Brokerage accounts come from the brokerage and view-only lists in that answer,
 and an account in both is read once. Schwab Bank checking and savings accounts

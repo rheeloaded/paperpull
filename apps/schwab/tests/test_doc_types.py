@@ -210,6 +210,7 @@ def test_empty_or_ambiguous_control_not_safe():
     assert not site.is_safe_control("")
     assert not site.is_safe_control("More")
     assert not site.is_safe_control("Give us a call")
+    assert not site.is_safe_control("I'm still here")
 
 
 def test_trade_ticket_pickers_are_refused():

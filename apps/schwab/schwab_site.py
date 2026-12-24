@@ -115,7 +115,7 @@ FORBIDDEN_CONTROL_RE = re.compile(
 SAFE_DOC_CONTROL_RE = re.compile(
     r"(download|\bview\b|\bopen\b|save|print|pdf|statement|document|"
     r"1099|1098|5498|tax\s+form|trade\s+confirms?|confirmation|letter|"
-    r"report|search|date\s+range|still\s+here|continue\s+session)", re.I)
+    r"report|search|date\s+range)", re.I)
 
 
 MONEY_CONTROL_RE = re.compile(
@@ -271,18 +271,19 @@ def is_money_control(identity: str) -> bool:
     return bool(MONEY_CONTROL_RE.search(identity))
 
 
-def dismiss_timeout(page) -> None:
+def _stop_for_session_prompt(page) -> None:
     for pattern in (r"continue session", r"i'?m still here",
                     r"stay (signed|logged) in", r"keep me (signed|logged) in",
                     r"extend (my )?session", r"still (there|here)\?"):
         try:
-            c = page.get_by_role("button", name=re.compile(pattern, re.I))
-            if c.count() and c.first.is_visible():
-                c.first.click()
-                page.wait_for_timeout(1000)
-                return
+            button = page.get_by_role("button", name=re.compile(pattern, re.I))
+            visible = button.count() and button.first.is_visible()
         except Exception:
-            pass
+            continue
+        if visible:
+            print("Schwab is asking whether to continue your session.")
+            print("Please sign in again in the open browser window, then try again.")
+            raise SystemExit(1)
 
 
 def on_documents_page(page) -> bool:
@@ -304,7 +305,7 @@ def on_documents_page(page) -> bool:
 
 
 def goto_documents(page) -> bool:
-    dismiss_timeout(page)
+    _stop_for_session_prompt(page)
     if on_documents_page(page):
         return True
     for url in DOCUMENT_URL_CANDIDATES:
@@ -312,7 +313,7 @@ def goto_documents(page) -> bool:
             if not is_safe_url(url):
                 continue
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
-            dismiss_timeout(page)
+            _stop_for_session_prompt(page)
             if looks_signed_out(page):
                 return False
             for _ in range(20):
@@ -326,7 +327,7 @@ def goto_documents(page) -> bool:
 
 
 def ensure_statements(page) -> bool:
-    dismiss_timeout(page)
+    _stop_for_session_prompt(page)
     if on_documents_page(page):
         return True
     return goto_documents(page)

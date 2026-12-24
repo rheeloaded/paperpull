@@ -306,7 +306,6 @@ def test_the_documents_page_is_asked_at_its_retail_address_first(monkeypatch):
     went = []
     page = SimpleNamespace(url="", goto=lambda url, **_kw: went.append(url),
                            wait_for_timeout=lambda _ms: None)
-    monkeypatch.setattr(site, "dismiss_timeout", lambda _page: None)
     monkeypatch.setattr(site, "looks_signed_out", lambda _page: False)
     monkeypatch.setattr(site, "on_documents_page", lambda _page: bool(went))
 
@@ -318,7 +317,6 @@ def test_the_older_address_is_asked_only_when_the_retail_one_does_not_open(monke
     went = []
     page = SimpleNamespace(url="", goto=lambda url, **_kw: went.append(url),
                            wait_for_timeout=lambda _ms: None)
-    monkeypatch.setattr(site, "dismiss_timeout", lambda _page: None)
     monkeypatch.setattr(site, "looks_signed_out", lambda _page: False)
     monkeypatch.setattr(site, "on_documents_page",
                         lambda _page: bool(went) and "/app/" in went[-1])
@@ -326,3 +324,37 @@ def test_the_older_address_is_asked_only_when_the_retail_one_does_not_open(monke
     assert site.goto_documents(page) is True
     assert went == ["https://client.schwab.com/retail/accounts/statements/",
                     "https://client.schwab.com/app/accounts/statements/"]
+
+
+@pytest.mark.parametrize("open_page, after_navigation", [
+    (site.ensure_statements, False),
+    (site.goto_documents, False),
+    (site.goto_documents, True),
+], ids=["ensure statements", "before navigation", "after navigation"])
+def test_a_session_prompt_stops_without_pressing_it(
+        monkeypatch, capsys, open_page, after_navigation):
+    pressed = []
+    went = []
+    button = SimpleNamespace(click=lambda: pressed.append(True), is_visible=lambda: True)
+
+    def get_by_role(role, *, name):
+        assert role == "button"
+        visible = bool(name.search("Continue session")) and (not after_navigation or bool(went))
+        return SimpleNamespace(count=lambda: int(visible), first=button)
+
+    page = SimpleNamespace(url=site.URLS["home"], get_by_role=get_by_role,
+                           goto=lambda url, **_kw: went.append(url),
+                           wait_for_timeout=lambda _ms: None)
+    monkeypatch.setattr(site, "looks_signed_out", lambda _page: False)
+    monkeypatch.setattr(site, "on_documents_page", lambda _page: not after_navigation or bool(went))
+
+    exit_code = None
+    try:
+        open_page(page)
+    except SystemExit as stopped:
+        exit_code = stopped.code
+
+    assert pressed == []
+    assert exit_code == 1
+    assert "sign in again" in capsys.readouterr().out
+    assert went == ([site.URLS["documents"]] if after_navigation else [])
