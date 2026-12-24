@@ -102,6 +102,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
   a hyphen. The app checks grouped card numbers at their ends even across
   line breaks and discards a wrong-card PDF if Manual Review cannot take it
   (#400, thanks @chasedeluca).
+- CHECK24 Resume skips a missing short-route travel PDF even if a deep-route
+  PDF has matching details. Short-route documents keep their dates and refresh
+  their links when the activity address changes.
+- CHECK24 keeps travel documents available from the short route when the deep
+  route repeats them or gives an expired link. It asks you to sign in again
+  if the short route refuses access during a download.
+- CHECK24 reads documents from both travel routes and from energy contracts
+  on its other subdomains. It keeps separate travel PDFs with matching details,
+  remembers previously listed short-route documents, and can refresh and
+  download them if the deep route fails. It ignores disabled Next controls
+  when checking for more results (#290), thanks @OberstK.
 - **PayPal no longer skips the later of two reports with the same dates
   (#384).** A report made before its period ended can hold less than one made
   after, and both carry the same dates. When two ready reports share their
