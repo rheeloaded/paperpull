@@ -166,10 +166,11 @@ def held_document(text: str, folders) -> Optional[Path]:
 def held_row(row: dict, folders, path_key: str = "PDF Full Path") -> Optional[Path]:
     """held_document for a row of an index, which also holds a PDF still
     under the name it was written to beside its place, ending
-    ".pdf.delivering", when the row says it was saved. Robinhood records a
-    tax form so when moving it into place fails, for Rename to finish. It
-    also leaves a form that failed its check so, when moving that one to
-    Manual Review fails, and that row says it needs review.
+    ".pdf.delivering" or an older numbered ending, when the row says it
+    was saved. Robinhood records a tax form so when moving it into place
+    fails, for Rename to finish. A form that failed its check can also
+    stay staged when its move to Manual Review fails. Its row says it
+    needs review.
 
     It also holds a PDF Rename left under the temporary name it gives a file
     trading names with others (apply), ending ".pdf.renaming" and perhaps a
@@ -188,6 +189,8 @@ def _held_row(row: dict, real_folders: List[Path],
 # The temporary name apply gives a file trading names with others
 # (_rename_ring), once or, for a file put aside again, more than once.
 _ASIDE = re.compile(r"\.pdf(\.renaming\d*)+$")
+# An older tax retry put its collision number after .pdf.
+_STAGED_PDF = re.compile(r"\.pdf(?: \([0-9]+\))?\.delivering\Z")
 # What a document ends in. A Wealthfront tax form can come with a workbook or
 # a table beside its PDF, and those go where the PDF goes (_invoices_alone).
 VALID_DOC_EXTS = (".pdf", ".xls", ".xlsx", ".csv")
@@ -238,11 +241,11 @@ def _held(text: str, real_folders: List[Path], staged: bool = False,
     text = _text(text)
     if not text:
         return None
-    ends = VALID_DOC_EXTS + (".pdf.delivering",) if staged else VALID_DOC_EXTS
     try:
         path = Path(text).resolve()
         name = path.name.lower()
-        held = ((name.endswith(ends) or (aside and _ASIDE.search(name))) and path.is_file()
+        held = ((name.endswith(VALID_DOC_EXTS) or (staged and _STAGED_PDF.search(name))
+                 or (aside and _ASIDE.search(name))) and path.is_file()
                 and not Path(text).is_symlink()
                 and _in_held_folder(path, real_folders))
     except (OSError, RuntimeError, ValueError):

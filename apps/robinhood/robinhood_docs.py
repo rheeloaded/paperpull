@@ -1157,8 +1157,10 @@ class App:
         target = out_path
         if doc.category == doc_types.TAX:
             # An earlier move may have left the only copy under a staging name.
-            out_path = unique_path(target.parent, target.name + ".delivering",
-                                   self.config["max_path_length"])
+            # Give the staging ending its own room beside the final PDF.
+            suffix = ".delivering"
+            out_path = unique_path(target.parent, target.name + suffix,
+                                   self.config["max_path_length"] + len(suffix))
         saved = site.download_named(page, doc.title, out_path, year=year)
         if not saved:
             _clear(out_path if out_path != target else None)

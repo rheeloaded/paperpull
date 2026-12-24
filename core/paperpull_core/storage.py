@@ -2524,6 +2524,10 @@ def _free_name(directory: Path, filename: str, max_path_length: int,
     name's own stem, a part "(2 of 3)" there kept, with what tells it apart
     and a " (2)" after it whole, so such an ending still reads as itself."""
     stem, ext = os.path.splitext(filename)
+    if ext.lower() == ".delivering" and stem.lower().endswith(".pdf"):
+        # Rename needs the whole ending even when a retry needs a number.
+        stem, pdf = os.path.splitext(stem)
+        ext = pdf + ext
 
     # An empty stem used to return the DIRECTORY itself, because "dir / ''" is
     # just "dir". The caller then tried to write a PDF over its own folder. It

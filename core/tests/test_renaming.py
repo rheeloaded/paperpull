@@ -903,7 +903,8 @@ def test_only_a_pdf_in_a_folder_the_app_files_in_is_renamed(tmp_path, monkeypatc
     assert after == before
 
 
-def test_a_pdf_left_under_the_name_it_was_delivered_to_is_finished(tmp_path):
+@pytest.mark.parametrize("number", ["", " (2)"])
+def test_a_pdf_left_under_the_name_it_was_delivered_to_is_finished(tmp_path, number):
     """Robinhood records a tax form under the name it was written to beside
     its place, ".pdf.delivering", when moving it into place fails, for
     Rename to finish, and its row says it was saved. A form under that name
@@ -911,15 +912,15 @@ def test_a_pdf_left_under_the_name_it_was_delivered_to_is_finished(tmp_path):
     for the next run to fetch again. A path alone never holds one."""
     filed = tmp_path / "Tax Documents"
     filed.mkdir()
-    staged = row(filed, "2021-12-31 Testco Form.pdf.delivering", order="A1",
+    staged = row(filed, f"2021-12-31 Testco Form.pdf{number}.delivering", order="A1",
                  **{"Processing Status": "Completed"})
-    failed = row(filed, "2021-12-31 Testco Other Form.pdf.delivering", order="A2",
+    failed = row(filed, f"2021-12-31 Testco Other Form.pdf{number}.delivering", order="A2",
                  **{"Processing Status": "Needs Manual Review"})
     changes = renaming.plan([staged, failed], by_order, folders=[filed])
     assert [c.reason for c in changes] == ["", renaming.NOT_HELD]
     assert renaming.apply(changes).renamed == 1
     assert sorted(p.name for p in filed.iterdir()) == [
-        "2021-12-31 Testco Other Form.pdf.delivering", "2026-09-23 Testco A1 Receipt.pdf"]
+        failed[NAME], "2026-09-23 Testco A1 Receipt.pdf"]
     assert renaming.held_document(failed[PATH], [filed]) is None
 
 

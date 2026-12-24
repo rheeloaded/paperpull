@@ -199,14 +199,21 @@ def test_a_move_stops_when_the_drive_refuses_both_unlinks(files, monkeypatch):
     assert src.samefile(dst) and src.read_bytes() == b"the incoming file"
 
 
-@pytest.mark.parametrize("kind", ["native", "links", "across"])
+@pytest.mark.parametrize("kind", ["native", "links", "across", "across with write-through"])
 def test_a_review_move_that_lost_its_publish_answer_is_recognized(files, monkeypatch, kind):
     src, dst = files
     drive(monkeypatch, src, kind)
     operation = os.link if kind == "links" else shared_folder._rename_refusing
+    if kind == "across with write-through":
+        move = shared_folder._move_exclusive
 
-    def lost_answer(source, target):
-        operation(source, target)
+        def write_through(source, target, staged, *, write_through=False):
+            return move(source, target, staged, write_through=staged or write_through)
+
+        monkeypatch.setattr(shared_folder, "_move_exclusive", write_through)
+
+    def lost_answer(source, target, **kwargs):
+        operation(source, target, **kwargs)
         if target == dst:
             raise OSError(errno.EIO, "the drive lost its answer")
 

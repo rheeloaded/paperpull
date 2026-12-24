@@ -476,6 +476,40 @@ def test_a_form_left_under_the_name_it_was_delivered_to_is_finished_by_rename(tm
     assert app.progress.get(doc.key)["pdf_path"] == row["PDF Full Path"]
 
 
+def test_a_tax_form_can_be_staged_for_retry_in_a_deep_folder(tmp_path, monkeypatch):
+    extra = 224 - core_storage.path_length(tmp_path / "Tax Documents") - 1
+    app = _app(tmp_path / ("x" * extra), apply=True)
+    folder = app.paths.folder_for(doc_types.TAX)
+    assert core_storage.path_length(folder) == 224
+    doc = _listed("2004")
+    name = storage.build_pdf_filename(doc.date, doc.summary, "")
+    target = folder / core_storage.fitted_name(folder, name, app.config["max_path_length"])
+    earlier = target.with_name(target.name + ".delivering")
+    _text_pdf(earlier, FORM_2022)
+    original = earlier.read_bytes()
+    _fake_download(monkeypatch, FORM_2004)
+
+    replace = Path.replace
+
+    def held_open(path, destination):
+        if path.name.endswith(".delivering"):
+            raise PermissionError("held open")
+        return replace(path, destination)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", held_open)
+        app.download_one(_Page(), doc, name)
+
+    staged = Path(app.progress.get(doc.key)["pdf_path"])
+    assert app._already_done(doc)
+    assert staged != earlier and staged.is_file()
+    assert core_storage.path_length(staged) <= 251
+    app.cmd_rename()
+    assert app.progress.get(doc.key)["pdf_path"] == str(target)
+    assert target.is_file() and not staged.exists()
+    assert earlier.read_bytes() == original
+
+
 def test_a_form_that_failed_its_check_is_left_for_the_next_run(tmp_path, monkeypatch, capsys):
     """A form that fails its check goes to Manual Review, and when that move
     fails too it stays under the name it was written to beside its place,

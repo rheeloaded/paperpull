@@ -15,6 +15,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   drive cannot move a file safely (#412).
 - Manual Review keeps tax forms across failed retries, respects reserved ZIP
   names, and reports when a file stayed in its original folder (#412).
+- Robinhood tax forms can download into deep folders, and Rename can finish
+  filing a form saved on retry (#412).
 
 ## [0.82.0] - 2026-12-23
 
