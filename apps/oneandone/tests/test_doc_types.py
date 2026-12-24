@@ -59,6 +59,8 @@ def test_paying_and_changing_the_account_are_never_safe(name):
 
 
 @pytest.mark.parametrize("action", [
+    "Rechnung herunterladen und bezahlen", "Jetzt bezahlen", "Zahlung freigeben",
+    "Betrag überweisen", "Lastschrift einrichten",
     "Vertrag kündigen", "Vertrag kuendigen", "Vertragskündigung",
     "Vertrag widerrufen", "Widerspruch", "Auftrag stornieren", "Storno",
     "Bestellung abbrechen", "Abbruch", "Vertrag beenden", "Vertragsende",
