@@ -165,10 +165,12 @@ def _settings_path() -> Path:
     installer puts the program itself, and the file sat beside it for two
     releases, surviving only because nothing happened to delete it. A file
     from there is moved across the first time this runs."""
-    if folder := os.environ.get("PAPERPULL_CONTRIB_DIR"):
-        return Path(folder).expanduser() / "settings.json"
+    # The installed Ubuntu package keeps to its own folders. A contributor
+    # panel runs from a checkout.
     if _ubuntu():
         return ubuntu.xdg("CONFIG") / "settings.json"
+    if folder := os.environ.get("PAPERPULL_CONTRIB_DIR"):
+        return Path(folder).expanduser() / "settings.json"
     if sys.platform == "win32":
         base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
         new = base / "PaperPull" / "settings.json"
@@ -3953,7 +3955,7 @@ def api_providers():
             p["installed"] = len(p["stores_set_up"]) == len(p["stores"])
     suggested = (server_mode.data_root() if server_mode.enabled()
                  else apps_root() if _ubuntu() else Path.home() / "Documents" / "PaperPull")
-    if os.environ.get("PAPERPULL_CONTRIB_DIR"):
+    if os.environ.get("PAPERPULL_CONTRIB_DIR") and not _ubuntu():
         suggested = root
     return {"providers": out, "templates": _templates_root() is not None,
             "suggested_root": str(suggested), "server": server_mode.enabled()}

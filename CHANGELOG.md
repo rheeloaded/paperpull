@@ -19,6 +19,7 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Added
 
+- PaperPull has a desktop package for Ubuntu 24.04 LTS amd64, with Google Chrome stable for provider sign-in.
 - **Rocket Mortgage, a first shell for a tester (#387, thanks @ValoraProperties).**
   Add it from the panel, sign in with Open sign-in window, then press Record
   steps (More, then Get help) and make one trip to a document. The shell
@@ -113,12 +114,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   remembers previously listed short-route documents, and can refresh and
   download them if the deep route fails. It ignores disabled Next controls
   when checking for more results (#290), thanks @OberstK.
-- PaperPull has a desktop package for Ubuntu 24.04 LTS amd64, with Google Chrome stable for provider sign-in.
-
-### Fixed
 
 - The Ubuntu installer is smaller after removing unused Tcl/Tk libraries and scripts.
-
 - On Ubuntu, the panel shows update and removal notices in its usual style
   and quits once current work finishes. PaperPull opens sign-in tabs only in
   the Chrome session it verified, even when the account's folder name contains
