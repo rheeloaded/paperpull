@@ -62,9 +62,16 @@ function rows() {
   const box = document.getElementById('rows'); box.innerHTML = '';
   document.querySelectorAll('.morebtn').forEach(b => b.remove());
   (CFG.rows[current] || []).forEach(r => {
-    const div = document.createElement('div'); const a = document.createElement('a');
-    a.setAttribute('role', 'link'); a.href = r[2] || ('/edocs/documents/download/' + r[0] + '.pdf');
-    a.textContent = r[1]; div.appendChild(a); box.appendChild(div); });
+    const div = document.createElement('div');
+    if (r[0] === 'submit') {
+      const b = document.createElement('button'); b.type = 'submit'; b.setAttribute('form', 'pform');
+      b.textContent = r[1]; div.appendChild(b);
+    } else {
+      const a = document.createElement('a');
+      a.setAttribute('role', 'link'); a.href = r[2] || ('/edocs/documents/download/' + r[0] + '.pdf');
+      a.textContent = r[1]; div.appendChild(a);
+    }
+    box.appendChild(div); });
   const more = (CFG.more || {})[current];
   if (more && !window.moreDone[current]) {
     const b = document.createElement(more.kind === 'link' ? 'a' : 'button');
@@ -172,6 +179,11 @@ function build() {
       location.assign('/edocs/documents/statement/other'); return; }
     if (CFG.variant === 'opens' && name === '2029') {
       window.open('/edocs/archive-redirect/2029'); return; }
+    if (CFG.variant === 'external_popup' && name === '2029') {
+      window.open('https://evil.example/archive'); return; }
+    if (CFG.variant === 'late_navigation' && name === '2029') {
+      current = name; shown();
+      setTimeout(() => location.assign('https://evil.example/archive'), 950); return; }
     const path = name === CFG.order[0] ? 'default' : name;
     if ((CFG.variant === 'wrongyear' || CFG.variant === 'wrongyear2') && name === CFG.order[0]) { current = name; shown();
       await fetch('/edocs/documents/statement/list/account/a1/period/' + (CFG.variant === 'wrongyear' ? '2030' : '2020') + '?F=J', {method: 'POST', body: '{}'}); return; }
@@ -244,11 +256,14 @@ class Fake:
             return route.fulfill(content_type="text/html",
                                  body=PAGE.replace("__CFG__", json.dumps(self.cfg)))
         if path.startswith("/edocs/documents/download/"):
-            ident = path.rsplit("/", 1)[-1][:-4]
-            self.downloads.append(ident)
-            return route.fulfill(content_type="application/pdf", body=text_pdf([
-                "Wells Fargo Account Statement", "Account number ****1111", "Statement " + ident]))
+            return route.fulfill(content_type="application/pdf", body=self.pdf(path))
         return route.fulfill(content_type="text/html", body="<p>Wells Fargo</p>")
+
+    def pdf(self, path):
+        ident = path.rsplit("/", 1)[-1][:-4]
+        self.downloads.append(ident)
+        return text_pdf([
+            "Wells Fargo Account Statement", "Account number ****1111", "Statement " + ident])
 
 
 @pytest.fixture(scope="module")
@@ -266,16 +281,25 @@ def browser():
 
 
 @pytest.fixture
-def open_site(browser):
+def open_site(browser, monkeypatch):
     contexts = []
+    by_page = {}
+
+    def fetch(pg, url, zip_ok=False):
+        path = urlsplit(url).path
+        if not path.startswith("/edocs/documents/download/"):
+            return None
+        return by_page[pg].pdf(path)
 
     def opener(fake: Fake):
         ctx = browser.new_context()
         contexts.append(ctx)
         ctx.route("**/*", fake.handle)
         pg = ctx.new_page()
+        by_page[pg] = fake
         pg.goto(EDOCS)
         return pg
+    monkeypatch.setattr(site, "_fetch_pdf", fetch)
     yield opener
     for ctx in contexts:
         ctx.close()
@@ -284,7 +308,7 @@ def open_site(browser):
 @pytest.fixture(autouse=True)
 def quick(monkeypatch, request):
     if "paginat" not in request.node.name:         # those drive the real pagination
-        monkeypatch.setattr(site, "expand_all", lambda pg, strict=False: None)
+        monkeypatch.setattr(site, "expand_all", lambda pg, watched=False: None)
     monkeypatch.setattr(site, "scroll_full_page", lambda pg, *a, **k: None)
     monkeypatch.setattr(site, "dismiss_overlay", lambda pg: None)
     monkeypatch.setattr(site, "_SHOW_MS", 4000)
@@ -1061,9 +1085,9 @@ def test_paginated_link_to_another_site_is_never_pressed_in_the_opening_view():
 
 @pytest.mark.parametrize("problem, presses", [("lookup", 0), ("guard", 0), ("limit", 30)])
 def test_pagination_without_a_proven_end_is_partial(problem, presses):
-    from unittest.mock import Mock
+    from unittest.mock import MagicMock, Mock
 
-    page = Mock()
+    page = MagicMock()
     button, link = Mock(), Mock()
     page.get_by_role.side_effect = lambda role, **kwargs: button if role == "button" else link
     link.count.return_value = 0
@@ -1089,3 +1113,344 @@ def test_an_address_signed_anew_is_no_change_of_rows(open_site):
     assert not site._rows_changed(pg, before)
     pg.evaluate("document.querySelector('#rows a').href = '/edocs/documents/download/other.pdf'")
     assert site._rows_changed(pg, before)
+
+
+def test_paginated_opening_link_cannot_start_a_navigation(open_site):
+    fake = Fake(more={RECENT: {"kind": "link", "href": "/edocs/archive-opening"}})
+    pg = open_site(fake)
+    with pytest.raises(site.PeriodUnsafe):
+        site.collect_download_docs(pg)
+    assert pg.url == EDOCS and fake.offhost == []
+
+
+def test_a_period_press_cannot_navigate_while_the_new_rows_are_pending(open_site):
+    fake = Fake("late_navigation")
+    pg = open_site(fake)
+    with pytest.raises(site.PeriodUnsafe) as stopped:
+        site.collect_download_docs(pg)
+    assert "2031-09-30" in {doc.date_text for doc in stopped.value.partial}
+    assert pg.url == EDOCS and fake.offhost == []
+
+
+def test_a_period_popup_cannot_send_its_first_request(open_site):
+    fake = Fake("external_popup")
+    pg = open_site(fake)
+    with pytest.raises(site.PeriodUnsafe):
+        site.collect_download_docs(pg)
+    assert fake.offhost == [] and pg.context.pages == [pg]
+
+
+def test_a_statement_button_in_a_historical_form_is_not_pressed(open_site, tmp_path, monkeypatch):
+    pg = open_site(Fake(rows={**ROWS, "2030": [("submit", STMT, "")]}))
+    wait = pg.wait_for_timeout
+    monkeypatch.setattr(pg, "wait_for_timeout", lambda ms: wait(min(ms, 150)))
+    pg.evaluate("""document.addEventListener('submit', e => {
+        e.preventDefault(); window.submissions = (window.submissions || 0) + 1;
+    });""")
+    assert not site.download_bill(pg, tmp_path, "2030-07-31", tmp_path / "out.pdf",
+                                  "Account Statement - July 31, 2030", period="2030")
+    assert _shown(pg) == "For time period 2030"
+    assert pg.evaluate("window.submissions || 0") == 0
+
+
+def test_two_failed_switches_cannot_lend_stale_rows_to_the_next_download(
+        open_site, tmp_path, monkeypatch):
+    fake = Fake("caption", rows={**ROWS, RECENT: [("orig", STMT)]})
+    pg = open_site(fake)
+    monkeypatch.setattr(site, "_SHOW_MS", 2000)
+    for _ in range(2):
+        assert not site.download_bill(pg, tmp_path, "2030-07-31", tmp_path / "out.pdf",
+                                      "Account Statement - July 31, 2030", period="2030")
+    assert fake.downloads == []
+
+
+@pytest.mark.parametrize("opening_problem", ["error", "unread"])
+def test_discover_keeps_the_other_periods_but_marks_a_bad_opening_view_partial(
+        open_site, tmp_path, monkeypatch, opening_problem):
+    messages = {RECENT: "We could not load your statements."} if opening_problem == "error" else {}
+    pg = open_site(Fake(messages=messages))
+    app = _app(tmp_path, pg)
+    monkeypatch.setattr(app, "page", lambda: pg)
+    read_control = site._read_control
+
+    def read(el, *args, **kwargs):
+        if opening_problem == "unread" and _shown(pg) == "For time period " + RECENT:
+            raise TimeoutError
+        return read_control(el, *args, **kwargs)
+
+    monkeypatch.setattr(site, "_read_control", read)
+    app.cmd_discover(quiet=True, finish=False)
+    from paperpull_core import listing
+    assert listing.last(app) == listing.STOPPED
+    assert _record(app, "2029-06-30").listed_in == "2029"
+
+
+# These checks also run without a browser.
+
+def test_a_paginated_submit_with_an_unreadable_dom_is_never_pressed():
+    from unittest.mock import MagicMock
+
+    page = MagicMock()
+    button = page.get_by_role.return_value
+    page.get_by_role.side_effect = lambda role, **kw: button if role == "button" else MagicMock(
+        **{"count.return_value": 0})
+    button.count.return_value = 1
+    button.first.inner_text.return_value = "Show more statements"
+    button.first.evaluate.side_effect = TimeoutError
+    button.first.click.side_effect = lambda: setattr(button.count, "return_value", 0)
+    assert site.expand_all(page) is False
+    button.first.click.assert_not_called()
+
+
+def test_paginated_opening_navigation_stops_instead_of_trying_the_next_control(monkeypatch):
+    from contextlib import contextmanager
+    from unittest.mock import MagicMock
+
+    page = MagicMock(url=EDOCS)
+    link = page.get_by_role.return_value
+    page.get_by_role.side_effect = lambda role, **kw: link if role == "link" else MagicMock(
+        **{"count.return_value": 0})
+    link.count.return_value = 1
+    link.first.inner_text.return_value = "Show more statements"
+    link.first.evaluate.return_value = {"submits": False, "links": ["/edocs/archive"]}
+    link.first.click.side_effect = lambda: setattr(link.count, "return_value", 0)
+
+    @contextmanager
+    def watch(page):
+        yield
+        raise site._unsafe("a statement time period press tried to leave the page")
+
+    monkeypatch.setattr(site, "_StaysOnHost", watch)
+    with pytest.raises(site.PeriodUnsafe):
+        site.expand_all(page)
+
+
+@pytest.fixture
+def period_switch(monkeypatch):
+    from contextlib import nullcontext
+    from unittest.mock import MagicMock
+
+    page, box = MagicMock(), MagicMock()
+    caption = [RECENT]
+    monkeypatch.setattr(site, "_find_picker", lambda pg: box)
+    monkeypatch.setattr(site, "_period_shown", lambda box: caption[0])
+    monkeypatch.setattr(site, "_period_options", lambda *a: (MagicMock(), [RECENT, "2030"]))
+    monkeypatch.setattr(site, "_period_option", lambda el: "2030")
+    monkeypatch.setattr(site, "_press_is_safe", lambda *a, **kw: None)
+    monkeypatch.setattr(site, "_picker_showing", lambda pg, wanted: box)
+    monkeypatch.setattr(site, "_rows_text", lambda pg: ("old rows",))
+    monkeypatch.setattr(site, "_SHOW_MS", 500)
+    monkeypatch.setattr(site, "_StaysOnHost", lambda pg: nullcontext())
+    monkeypatch.setattr(pressing, "click", lambda *a, **kw: caption.__setitem__(0, "2030"))
+    return page
+
+
+def test_the_request_watch_is_still_on_during_the_list_wait(period_switch, monkeypatch):
+    from contextlib import contextmanager
+
+    watched = False
+    waits = []
+
+    @contextmanager
+    def watch(page):
+        nonlocal watched
+        watched = True
+        try:
+            yield
+        finally:
+            watched = False
+
+    def wait(ms):
+        waits.append(ms)
+        if len(waits) == 2:
+            assert watched, "the tab could leave while the new list is pending"
+
+    monkeypatch.setattr(site, "_StaysOnHost", watch)
+    period_switch.wait_for_timeout.side_effect = wait
+    with pytest.raises(site.PeriodNotRead):
+        site._choose_period(period_switch, "2030")
+
+
+def test_a_failed_switch_does_not_make_its_caption_proof_of_the_view(period_switch):
+    for _ in range(2):
+        with pytest.raises(site.PeriodNotRead):
+            site._choose_period(period_switch, "2030")
+
+
+def test_the_popup_request_is_held_before_the_page_event():
+    from unittest.mock import MagicMock
+
+    page = MagicMock()
+    browser = page.context.browser.new_browser_cdp_session.return_value
+    own = page.context.new_cdp_session.return_value
+    own.send.return_value = {"targetInfo": {"targetId": "work"}}
+    tabs = [{"targetId": "work", "type": "page"}, {"targetId": "other", "type": "page"}]
+    browser.send.side_effect = lambda method, *args: {"targetInfos": tabs} if method == "Target.getTargets" else {}
+    with pytest.raises(site.PeriodUnsafe):
+        with site._StaysOnHost(page):
+            handler = next(call.args[1] for call in browser.on.call_args_list
+                           if call.args[0] == "Fetch.requestPaused")
+            tabs.append({"targetId": "popup", "type": "page", "openerId": "work"})
+            for target in ("other", "popup"):
+                handler({"requestId": target, "frameId": target, "resourceType": "Document",
+                         "request": {"url": "https://evil.example/archive"}})
+    browser.send.assert_any_call("Fetch.continueRequest", {"requestId": "other"})
+    browser.send.assert_any_call("Fetch.failRequest", {"requestId": "popup", "errorReason": "Aborted"})
+    browser.send.assert_any_call("Target.closeTarget", {"targetId": "popup"})
+
+
+def test_a_failed_cdp_setup_leaves_the_opening_rows_available(monkeypatch):
+    from unittest.mock import MagicMock
+
+    page = MagicMock()
+    page.context.new_cdp_session.side_effect = RuntimeError
+    monkeypatch.setattr(site, "_find_picker", lambda pg: MagicMock())
+    monkeypatch.setattr(site, "_period_shown", lambda box: RECENT)
+    monkeypatch.setattr(site, "_press_is_safe", lambda *a: None)
+    monkeypatch.setattr(site, "_labels", lambda *a, **kw: [])
+    docs = site._Found()
+    row = site.RawDoc(title="Statement", period=RECENT)
+    docs.append(row)
+    site._read_extras(page, docs, None, [], "", RECENT)
+    assert docs == [row] and site.unproven_periods(docs) == (0, 0, 1)
+
+
+@pytest.mark.parametrize("problem, counts", [("error", (0, 1, 0)), ("unread", (0, 0, 1))])
+def test_the_opening_period_contributes_its_errors_and_unread_controls(monkeypatch, problem, counts):
+    from unittest.mock import MagicMock
+
+    look = site._Survey()
+    look.held = []
+    look.unread = int(problem == "unread")
+    monkeypatch.setattr(site, "expand_all", lambda pg: True)
+    monkeypatch.setattr(site, "scroll_full_page", lambda pg: None)
+    monkeypatch.setattr(site, "account_picker", lambda pg: (None, []))
+    monkeypatch.setattr(site, "_opening_period", lambda pg, docs: RECENT)
+    monkeypatch.setattr(site, "_survey", lambda pg: look)
+    monkeypatch.setattr(site, "_says_so", lambda pg: {
+        "error": problem == "error", "alert": False, "words": 0, "kept": []})
+    monkeypatch.setattr(site, "_read_extras", lambda *args: None)
+    assert site.unproven_periods(site.collect_download_docs(MagicMock())) == counts
+
+
+def test_two_addressless_rows_are_not_deduplicated_as_one_proven_row():
+    def survey(rows):
+        look = site._Survey()
+        look.held = []
+        for i in range(rows):
+            look.append(site._Seen(i, STMT, "", "2030-07-31", "statement", i + 1, ()))
+        return look
+
+    docs = site._Found()
+    site._add_documents(docs, survey(1), "", RECENT)
+    site._add_documents(docs, survey(2), "", "2030")
+    assert [(doc.period, doc.rows) for doc in docs] == [(RECENT, 1)]
+    assert site.unproven_periods(docs) == (0, 0, 1)
+
+
+def test_the_document_capture_does_not_press_a_form_control(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+
+    page, control = MagicMock(), MagicMock()
+    control.evaluate.return_value = {"submits": True, "links": []}
+    monkeypatch.setattr(site, "_snapshot", lambda *args: None)
+    monkeypatch.setattr(site, "_clear_copies", lambda *args: None)
+    monkeypatch.setattr(site, "_control_texts", lambda pg: set())
+    monkeypatch.setattr(site, "_place_of", lambda pg, el: None)
+    press = MagicMock(how=pressing.GONE)
+    monkeypatch.setattr(pressing, "press_once", MagicMock(return_value=press))
+    assert not site._catch_pdf(page, control, STMT, tmp_path / "out.pdf")
+    pressing.press_once.assert_not_called()
+
+
+def test_a_second_document_control_cannot_submit_a_form(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+
+    page, first, second = MagicMock(), MagicMock(), MagicMock()
+    first.evaluate.return_value = {"submits": False, "links": []}
+    second.evaluate.return_value = {"submits": True, "links": []}
+    monkeypatch.setattr(site, "_snapshot", lambda *args: None)
+    monkeypatch.setattr(site, "_clear_copies", lambda *args: None)
+    monkeypatch.setattr(site, "_take_new_pdf", lambda *args, **kw: False)
+    monkeypatch.setattr(site, "_take_same_tab", lambda *args: False)
+    monkeypatch.setattr(site, "_take_new_tab", lambda *args: False)
+    monkeypatch.setattr(site, "_ask_again", lambda *args, **kw: False)
+    monkeypatch.setattr(site, "_control_texts", lambda pg: set())
+    monkeypatch.setattr(site, "_place_of", lambda pg, el: None)
+    monkeypatch.setattr(site, "_second_step", lambda *args: (second, "Download"))
+    monkeypatch.setattr(pressing, "press_once", lambda *a, **kw: MagicMock(page_error=None))
+    assert not site._catch_pdf(page, first, STMT, tmp_path / "out.pdf")
+    second.click.assert_not_called()
+
+
+def test_a_document_control_cannot_send_a_navigation_to_another_host(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+
+    page, control = MagicMock(url=EDOCS), MagicMock()
+    control.get_attribute.return_value = ""
+    cdp = page.context.new_cdp_session.return_value
+    cdp.send.return_value = {"targetInfo": {"targetId": "work"}}
+    browser = page.context.browser.new_browser_cdp_session.return_value
+    browser.send.return_value = {"targetInfos": [{"targetId": "work", "type": "page"}]}
+    monkeypatch.setattr(site, "goto_documents", lambda pg: True)
+    monkeypatch.setattr(site, "_account_shown", lambda *a: (True, None, []))
+    monkeypatch.setattr(site, "_show_view", lambda *a: None)
+    monkeypatch.setattr(site, "_control_for", lambda *a: (control, STMT))
+
+    def pressed(*args):
+        listeners = dict(call.args for call in cdp.on.call_args_list)
+        assert "Fetch.requestPaused" in listeners
+        handle = listeners["Fetch.requestPaused"]
+        hops = (("first", SIGNED_IN + "/view"), ("redirect", "https://evil.example/archive"))
+        for request_id, url in hops:
+            handle({"requestId": request_id, "resourceType": "Document",
+                    "request": {"url": url, "method": "GET"}})
+        return False
+
+    monkeypatch.setattr(site, "_catch_pdf", pressed)
+    with pytest.raises(site.PeriodUnsafe):
+        site.download_bill(page, tmp_path, "2030-07-31", tmp_path / "out.pdf", STMT)
+    cdp.send.assert_any_call("Fetch.continueRequest", {"requestId": "first"})
+    cdp.send.assert_any_call("Fetch.failRequest", {"requestId": "redirect", "errorReason": "Aborted"})
+
+
+def test_changed_rows_do_not_end_the_watch_while_the_period_request_is_pending(
+        period_switch, monkeypatch):
+    from types import SimpleNamespace
+
+    request = SimpleNamespace(url=SIGNED_IN + "/edocs/documents/statement/list/account/a1/period/2030")
+    click = pressing.click
+
+    def start_request(*args, **kwargs):
+        click(*args, **kwargs)
+        listeners = dict(call.args for call in period_switch.on.call_args_list)
+        listeners["request"](request)
+        monkeypatch.setattr(site, "_rows_changed", lambda *a: True)
+
+    monkeypatch.setattr(pressing, "click", start_request)
+    with pytest.raises(site.PeriodNotRead):
+        site._choose_period(period_switch, "2030")
+
+
+def test_a_proven_account_change_leaves_the_previous_accounts_failed_period_behind(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, Mock
+
+    page, box, options = MagicMock(), MagicMock(), MagicMock()
+    page._wellsfargo_period_unread = True
+    old, new = "Checking ...1111", "Savings ...2222"
+    monkeypatch.setattr(site, "account_picker", lambda pg: (box, [old, new]))
+    monkeypatch.setattr(site, "_shown_account", Mock(side_effect=[old, new]))
+    monkeypatch.setattr(site, "_open_picker", lambda *a: options)
+    monkeypatch.setattr(site, "_label_of", lambda el: new)
+    options.count.return_value = 1
+
+    def choose(*args, **kwargs):
+        listeners = dict(call.args for call in page.on.call_args_list)
+        request = SimpleNamespace(method="POST", url=SIGNED_IN + "/edocs/documents/statement/list")
+        listeners["response"](SimpleNamespace(request=request, status=200))
+        listeners["requestfinished"](request)
+
+    monkeypatch.setattr(pressing, "click", choose)
+    assert site.choose_account(page, new)
+    assert not site._period_unread(page)

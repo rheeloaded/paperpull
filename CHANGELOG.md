@@ -11,8 +11,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
-- Wells Fargo keeps the documents it finds and reports a partial list when a
-  statement period or the rest of a page cannot be read.
+- Wells Fargo reports incomplete statement lists, skips controls that could
+  submit a form or leave the bank, and waits for the selected period before
+  downloading its statements.
 
 ## [0.82.0] - 2026-12-23
 

@@ -1365,11 +1365,11 @@ def test_a_statement_link_naming_its_kind_under_a_masked_account_is_still_filed(
 @pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
 @pytest.mark.parametrize("problem", ["timeout", "withheld"])
 def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, capsys, mode, problem):
-    from unittest.mock import Mock
+    from unittest.mock import MagicMock
     from paperpull_core import listing
     from paperpull_core.testkit import check_partial_listing
 
-    page = Mock()
+    page = MagicMock()
     control = page.get_by_role.return_value
     control.count.return_value = 1
     control.first.is_visible.return_value = True
