@@ -30,6 +30,7 @@ from paperpull_core.characters import whole_json
 from paperpull_core import listing
 from paperpull_core import renaming
 from paperpull_core import saved_copy
+from paperpull_core import shared_folder
 from paperpull_core import tabs
 from paperpull_core.tabs import on_site
 from paperpull_core.journal import Journal
@@ -39,8 +40,10 @@ from paperpull_core.run_reporting import (NEW_LIST_NOTE, NOTHING_OPENED, NOTHING
                                           report_run_result)
 
 import argparse
+import csv
 import json
 import logging
+import os
 import random
 import secrets
 import re
@@ -55,6 +58,7 @@ from paperpull_core import browser as browser_launcher
 import ing_site as site
 import storage
 from paperpull_core.models import State
+from paperpull_core.storage import DOCUMENT_KEY_COLUMN, document_digest
 from paperpull_core.keys import told_apart as _told_apart
 from paperpull_core.keys import twins as _twins
 from paperpull_core.words import Fixed, shape_label, shape_tree, words_for, write_shaped
@@ -178,9 +182,13 @@ def _in_account_folder(out_path, folder, account_folder: str) -> bool:
         return False
     try:
         parts = Path(out_path).relative_to(Path(folder)).parts
-    except ValueError:
+        # A local alias must not silently route one account to another.
+        expected = Path(folder).resolve() / account_folder
+        actual = Path(out_path).resolve()
+        return (len(parts) >= 2 and site.folder_key(parts[0]) == site.folder_key(account_folder)
+                and expected in actual.parents)
+    except (OSError, RuntimeError, ValueError):
         return False
-    return len(parts) >= 2 and parts[0].casefold() == account_folder.casefold()
 
 
 def row_category(d: dict, title: str) -> str:
@@ -213,8 +221,14 @@ class App:
         cfg_path = Path(args.config) if getattr(args, "config", None) \
             else (PROJECT_DIR / "config.json")
         self.config = load_config(cfg_path)
+        # A local folder name only, not a tab name or part of a document key.
+        self.home_account_folder = self.config.get("home_account_folder", "")
+        if (not isinstance(self.home_account_folder, str)
+                or (self.home_account_folder
+                    and site.tab_folder(self.home_account_folder) != self.home_account_folder)):
+            raise SystemExit("home_account_folder must be one safe folder name, or an empty string")
         ensure_owner(self.config, cfg_path)
-        site.set_private_words([self.config.get("owner", "")])
+        site.set_private_words([self.config.get("owner", ""), self.home_account_folder])
         set_filename_owner(self.config.get("owner", "") if self.config.get("owner_in_filename") else "")
         self.paths = Paths(Path(self.config["output_dir"]))
         self.paths.ensure()
@@ -226,6 +240,10 @@ class App:
         self.discovery.load()
         self.index_csv = CsvFile(self.paths.document_index_csv,
                                  DOCUMENT_INDEX_COLUMNS, self.paths.backups, once=True)
+        self._reserved_home_names = self._reserved_home_folders()
+        if self.home_account_folder and self._folder_claims.get(
+                site.folder_key(self.home_account_folder), set()) - {""}:
+            raise SystemExit("home_account_folder matches another account's folder")
         self.rules = doc_types.load_rules()
         # Which Postbox tab is the home account, as a digest, never its name
         # (#169). A Postbox whose plain address opens another tab than the
@@ -526,16 +544,21 @@ class App:
                        date_text=date, item_id=d.get("item_id", "") if sure else "",
                        client_id=d.get("client_id", ""), occurrence=occurrence,
                        href=d.get("href", ""), tab=tidy(d.get("tab")),
-                       account_folder=d.get("account_folder") or "")
+                       account_folder=((d.get("account_folder") or "")
+                                       if d.get("tab") else self.home_account_folder))
         existing = self.discovery.get(doc.key)
         if existing is None:
             rec = doc.to_dict()
             rec["state"] = State.DISCOVERED.value
             self.discovery.update(doc.key, rec, save=False)
             return 1
+        updates = {}
         if doc.item_id and existing.get("item_id") != doc.item_id:
-            self.discovery.update(doc.key, {"item_id": doc.item_id,
-                                            "client_id": doc.client_id}, save=False)
+            updates.update(item_id=doc.item_id, client_id=doc.client_id)
+        if not doc.tab and (existing.get("account_folder") or "") != doc.account_folder:
+            updates["account_folder"] = doc.account_folder
+        if updates:
+            self.discovery.update(doc.key, updates, save=False)
         return 0
 
 
@@ -560,7 +583,8 @@ class App:
         # supplement, say), so the nth such pair is keyed with its number.
         try:
             raw = site.collect_documents(page, keep=scope.period_filter(self.args, self.config),
-                                         config=self.config)
+                                         config=self.config,
+                                         reserved_home_folders=self._reserved_home_names)
         except site.SessionExpired as e:
             log.info("the list answered as signed out: %s", type(e).__name__)
             self.session_ended()
@@ -589,8 +613,15 @@ class App:
                 self.write_failure("read the documents list", "the list stopped partway",
                                    tabs=facts)
             raise SystemExit(1)
-        if site.tabs_not_read() and site.manual_views_read():
-            self.list_changed(site.ListStopped("the account tabs could not be read whole"))
+        unread_tabs = site.tabs_not_read()
+        if unread_tabs and site.manual_views_read():
+            print("\n!! The ING list could not be read whole because the account tabs")
+            print("   could not be verified.")
+            self.write_failure("read the account tabs", "the account tabs could not be read",
+                               tabs=site.tab_stop_facts(unread_tabs[0]))
+            listing.read_partial(self, finish=True)
+        for label in site.account_folders_read():
+            self._folder_claims.setdefault(label, set()).add(label)
         log.info("ING: %d document(s) in the Postbox", len(raw))
         # A document with no date the app can read has no key, so it is
         # left out of the list and said here rather than vanish.
@@ -688,9 +719,137 @@ class App:
                 print(f"  Skipped as out of scope: {self.stats['skipped_out_of_scope']}")
         return n_new
 
+    def _filing_root(self, path):
+        """Find the lexical filing root, including previously used flat roots."""
+        for root in self.paths.flat_documents_roots():
+            if root in path.parents and self.paths.filed_here(path):
+                return root
+        return max((Path(root) for root in self.paths.filing_folders()
+                    if Path(root) in path.parents), key=lambda root: len(root.parts),
+                   default=None)
+
+    def _reserved_home_folders(self):
+        """Collect account ownership from both histories and the index.
+        Empty owner means home; None means the owner cannot be established.
+        A folder of uncertain ownership must not acquire another account."""
+        self._folder_claims = {}
+        self._path_claims = {}
+        self._digest_claims = {}
+        self._checked_folders = set()
+        self._named_home_folders = set()
+
+        def claim_path(raw, owners):
+            raw = shared_folder.path_text(raw)
+            if not raw:
+                return
+            path = Path(raw)
+            self._path_claims.setdefault(path, set()).update(owners)
+            root = self._filing_root(path)
+            if root is not None and root != self.paths.manual_review:
+                parts = path.relative_to(root).parts
+                if len(parts) >= 2:
+                    self._folder_claims.setdefault(site.folder_key(parts[0]), set()).update(owners)
+
+        for store in (self.progress, self.discovery):
+            for key, rec in store.data.items():
+                if not isinstance(rec, dict):
+                    continue
+                tab = rec.get("tab")
+                if not isinstance(tab, str) or not tab:
+                    tab = key[1:].partition(":")[0] if key.startswith("@") else ""
+                owner = site.folder_key(site.tab_folder(tab)) if tab else ""
+                if owner:
+                    self._folder_claims.setdefault(owner, set()).add(owner)
+                elif isinstance(rec.get("account_folder"), str) and rec["account_folder"]:
+                    self._named_home_folders.add(site.folder_key(rec["account_folder"]))
+                self._digest_claims.setdefault(document_digest(key), set()).add(owner)
+                claim_path(rec.get("pdf_path"), {owner})
+        try:
+            rows = self.index_csv._rows_for_names()
+        except (OSError, ValueError, csv.Error):
+            # As in the core's recorded-name lookup, a held index must not
+            # stop an unrelated command. Keep the claims from the histories.
+            # Adopting a named home folder still refuses unknown files.
+            rows = []
+        for row in rows:
+            raw = row.get("PDF Full Path")
+            if raw:
+                claim_path(raw, self._row_owners(row))
+        # A known former home folder stays reserved even with the option
+        # cleared. An ownerless index row alone is not evidence that an
+        # ordinary account used this new option.
+        return {label for label, owners in self._folder_claims.items()
+                if "" in owners or (self.home_account_folder and None in owners)}
+
+    def _row_owners(self, row):
+        owners = set(self._path_claims.get(Path(row["PDF Full Path"]), ()))
+        owners.update(self._digest_claims.get(row.get(DOCUMENT_KEY_COLUMN), ()))
+        return owners or {None}
+
+    def _destination_ok(self, root, path, required, owner):
+        """Use the same account boundary for downloading, renaming and moving.
+        Adopting a named home folder must not silently take over unknown
+        files. Ordinary account folders can still hold hand-saved PDFs.
+        The flat kind root is not an account folder."""
+        root, path = Path(root), Path(path)
+        try:
+            parts = path.relative_to(root).parts
+            if len(parts) < 2:
+                return not required and path.resolve().parent == root.resolve()
+            label = parts[0]
+            if not _in_account_folder(path, root, required or label):
+                return False
+            if owner is None:
+                return False
+            claims = self._folder_claims.setdefault(site.folder_key(label), set())
+            # Move also supplies a required first folder for an ordinary
+            # naming pattern (such as {year}). It is not a named home folder
+            # just because it is required. Keep the extra check for the
+            # configured option and for home names recorded by earlier runs.
+            adopting_home = (owner == "" and bool(required)
+                             and (bool(self.home_account_folder)
+                                  or site.folder_key(required) in self._named_home_folders))
+            # Known conflicting owners are always refused. Without the
+            # option, an index-only row of unknown ownership must not block
+            # ordinary filing; the core still chooses a free filename.
+            allowed = {owner} if self.home_account_folder or adopting_home else {owner, None}
+            if claims - allowed:
+                return False
+            first = root / label
+            # Only a named home folder needs the extra check for files left
+            # without a ledger. Walk without following links and fail closed.
+            if adopting_home and first not in self._checked_folders:
+                def denied(error):
+                    raise error
+                try:
+                    first.stat()
+                except FileNotFoundError:
+                    # A new account folder will be created by the caller.
+                    pass
+                else:
+                    # Order cannot change this answer: any unknown or
+                    # differently owned file is enough to refuse the folder.
+                    if any(self._path_claims.get(Path(directory) / name, {None}) - {owner}
+                           for directory, _subdirs, files in os.walk(first, onerror=denied)
+                           for name in files if Path(name).suffix.lower() in (".pdf", ".zip")):
+                        return False
+                self._checked_folders.add(first)
+            claims.add(owner)
+            if owner == "":
+                # A fresh Postbox read during Resume/download may reveal a
+                # new child tab. It must see this reservation too.
+                self._reserved_home_names.add(site.folder_key(label))
+            return True
+        except (OSError, RuntimeError, ValueError):
+            return False
+
     def _select(self, limit: Optional[int] = None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]
         docs = [d for d in docs if self._in_scope(d)]
+        # Resume can use records listed before this option was set.
+        for doc in docs:
+            if not doc.tab:
+                doc.account_folder = self.home_account_folder
         # 0.71.0 read a section of the Postbox as an account tab (#169), and
         # what it listed there is no account's document. Never sought again,
         # since no list shows it, and nothing of it is fetched or moved.
@@ -764,7 +923,8 @@ class App:
                             item_id=doc.item_id, category=doc.category,
                             number_rows=self._numbered,
                             twins=_twins(doc.to_dict(), self.discovery.data, fields=ALIKE),
-                            config=self.config, tab=doc.tab)
+                            config=self.config, tab=doc.tab,
+                            reserved_home_folders=self._reserved_home_names)
                         if row is None:
                             raise RuntimeError("the Postbox no longer lists this document")
                     except (site.ListStopped, site.SessionExpired):
@@ -875,16 +1035,22 @@ class App:
                                distinguisher=(doc.document_id or "")[-6:])
         if out_path.name != filename:
             self.stats["duplicate_filenames"] += 1
-        if doc.tab and not _in_account_folder(out_path, folder, doc.account_folder):
-            # Another account's document is filed in its tab's folder or not
-            # at all. The naming core leaves a name in the folder of its kind
+        required = site.tab_folder(doc.tab) if doc.tab else doc.account_folder
+        if not doc.tab and self.stats.get("mode") == "resume" and out_path.is_relative_to(folder):
+            parts = out_path.relative_to(folder).parts
+            if len(parts) > 1 and site.folder_key(parts[0]) in site.account_folders_read():
+                raise site.ListStopped("the home account's file name pattern uses another account's folder")
+        if ((doc.tab and not required) or not self._destination_ok(
+                folder, out_path, required, site.folder_key(required) if doc.tab else "")):
+            # A document with an account folder is filed there or not at all.
+            # The naming core leaves a name in the folder of its kind
             # when the folder would leave no room under max_path_length, and
             # there it would sit among the home account's documents (#169).
             self._record(doc, State.FAILED,
                          notes="Its account's folder could not be used, so nothing was saved")
             self.stats["failed"] += 1
-            print("  !! This account's folder could not be used here, the path may be too long")
-            print("     (max_path_length). Nothing was saved, and the next run tries it again.")
+            print("  !! This account's folder could not be used here (ownership, access or path length).")
+            print("     Nothing was saved, and the next run tries it again.")
             return
 
         # Each PDF is fetched from inside the Postbox page, by the link its
@@ -905,7 +1071,8 @@ class App:
                                            account=doc.account,
                                            category=doc.category,
                                            number_rows=self._numbered, twins=alike,
-                                           config=self.config, tab=doc.tab)
+                                           config=self.config, tab=doc.tab,
+                                           reserved_home_folders=self._reserved_home_names)
         except site.SessionExpired:
             # The tab, or the list opened again after the document was
             # refused, shows ING's sign-in page. Stop the whole run.
@@ -945,6 +1112,8 @@ class App:
             out_path = opened.pdf
             log.info("Opened the ZIP for %s", doc.title)
 
+        self._path_claims.setdefault(out_path, set()).add(
+            site.folder_key(site.tab_folder(doc.tab)) if doc.tab else "")
         doc.pdf_path, doc.pdf_filename = str(out_path), out_path.name
         self._record(doc, State.PDF_SAVED)
 
@@ -1097,7 +1266,68 @@ class App:
         nothing is asked of the provider here (#43, #49). A preview
         unless --apply is given."""
         self.stats["mode"] = "rename"
-        renaming.run_for(self, apply_changes=bool(getattr(self.args, "apply", False)))
+        apply_changes = bool(getattr(self.args, "apply", False))
+        # Use the current setting only in the transient naming view. The
+        # records describe saved files and must not change on a failed plan.
+        required_folders = {}
+
+        def rename_record(row, record):
+            if record is None:
+                return None
+            if not record:
+                # An index-only copy cannot safely be assigned to an account.
+                # Preserve the old behaviour for a flat file without this option.
+                path = Path(row["PDF Full Path"])
+                if self.home_account_folder or self._reserved_home_names:
+                    return None
+                if not any(path.parent == Path(f) for f in self.paths.filing_folders()):
+                    return None
+                return record
+            if not record.get("tab"):
+                record = dict(record, account_folder=self.home_account_folder)
+            folder = record.get("account_folder")
+            required_folders[id(row)] = folder if isinstance(folder, str) else ""
+            return record
+
+        def rename_home(home, row):
+            path = Path(row["PDF Full Path"])
+            # A flat documents root can contain an account folder named
+            # like a kind folder. Prefer the actual flat filing root.
+            for root in self.paths.flat_documents_roots():
+                if root in path.parents and self.paths.filed_here(path):
+                    return root
+            return home
+
+        def rename_folder_ok(home, name, where, row):
+            if Path(home) == self.paths.manual_review:
+                return True
+            owners = self._row_owners(row)
+            owner = next(iter(owners)) if len(owners) == 1 else None
+            account_folder = required_folders.get(id(row), "")
+            source = Path(row["PDF Full Path"])
+            root = self._filing_root(source)
+            if root is None:
+                return False
+            parts = source.relative_to(root).parts
+            # A saved path must not have become an alias into another
+            # account since the index recorded it.
+            if len(parts) >= 2:
+                if not _in_account_folder(source, root, parts[0]):
+                    return False
+            elif source.resolve().parent != root.resolve():
+                return False
+            if os.environ.get(renaming.MOVE_DOCUMENTS_ENV, "").strip() in ("1", "new"):
+                # Move preserves the saved folder, not the current setting.
+                account_folder = parts[0] if len(parts) >= 2 else ""
+            if owner and site.folder_key(account_folder) != owner:
+                return False
+            return self._destination_ok(home, where / "document.pdf",
+                                        account_folder, owner)
+
+        result = renaming.run_for(self, apply_changes=apply_changes,
+                                  naming_record=rename_record, rename_home=rename_home,
+                                  destination_ok=rename_folder_ok)
+        self.stats["failed"] += result.failed
 
     def cmd_verify(self):
         self.stats["mode"] = "verify"

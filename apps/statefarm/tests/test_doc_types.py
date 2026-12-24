@@ -9,6 +9,8 @@ import inspect
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import storage  # noqa: F401  binds the AppSpec
@@ -468,9 +470,10 @@ def test_the_year_walk_says_what_each_year_answered():
     facts = {}
     assert site._years_from(_Refused(), url, this_year, facts) == []
     assert facts["years"] == [
-        {"year": this_year - 1, "status": 403, "type": "html", "listed": 0, "kept": 0},
-        {"year": this_year - 2, "status": 403, "type": "html", "listed": 0, "kept": 0}]
-    assert facts["stopped"] == "two years running with nothing in them"
+        {"year": this_year - n, "status": 403, "type": "html", "listed": 0, "kept": 0}
+        for n in range(1, site.YEARS_BACK + 1)]
+    assert facts["stopped"] == "asked every year back to the limit"
+    assert facts["list_unread"]
 
     class _Blocked(_YearPage):
         def evaluate(self, js, target=None):
@@ -478,9 +481,9 @@ def test_the_year_walk_says_what_each_year_answered():
             raise Exception("TypeError: Failed to fetch " + (target or ""))
     facts = {}
     site._years_from(_Blocked(), url, this_year, facts)
-    assert [y.get("failed") for y in facts["years"]] == \
-        ["the browser could not fetch it"] * site.YEARS_BACK
+    assert [y.get("failed") for y in facts["years"]] == ["the browser could not fetch it"] * site.YEARS_BACK
     assert facts["stopped"] == "asked every year back to the limit"
+    assert facts["list_unread"]
     assert "customerMetadata" not in json.dumps(facts)
 
     one_dated = {"data": {"attributes": [
@@ -903,3 +906,69 @@ def test_discover_says_what_the_year_held_and_how_many_came_with_an_address():
     odd = dict(facts, year_value="Jane_Q_Invented", with_no_file_address="Jane")
     written = " ".join(statefarm_docs.discovery_lines(odd))
     assert "Jane" not in written and "was another word." in written, written
+
+
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
+@pytest.mark.parametrize("timeout", [True, False])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode, timeout):
+    from datetime import date
+
+    import statefarm_docs
+    from paperpull_core import listing, testkit
+
+    this_year = date.today().year
+
+    class Page(_YearPage):
+        def evaluate(self, js, target=None):
+            got = super().evaluate(js, target)
+            if self.asked[-1] == this_year - 1:
+                if timeout:
+                    raise TimeoutError
+                return {"status": 503}
+            return got
+
+    older = {"data": {"attributes": [{"type": "Bill", "creationDate": "2024-06-30"}]}}
+    page = Page({this_year - 2: older})
+    app = testkit.receipt_app(statefarm_docs, tmp_path, default_start_date="")
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    answer = {"data": {"attributes": [{"type": "Bill", "creationDate": "2025-06-30"}]}}
+    url = f"https://edocuments.statefarm.com/DocumentCenterProxyV1/customerMetadata?year={this_year}"
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "_capture_docs", lambda page: ([answer], [url], []))
+
+    testkit.check_partial_listing(app, mode)
+    assert page.asked == [this_year - n for n in (1, 2, 3, 4)]
+    assert {r["date"] for r in app.discovery.data.values()} == {"2025-06-30", "2024-06-30"}
+    assert listing.last(app) == listing.STOPPED
+
+
+def test_an_earlier_year_fetch_has_a_deadline_through_the_body_read():
+    # The browser's timeout signal stays active after fetch resolves, while
+    # the response body is read. A timeout on page navigation cannot do this.
+    assert "signal: AbortSignal.timeout(15000)" in site._FETCH_JSON
+    assert "if (!(e instanceof SyntaxError)) throw e" in site._FETCH_JSON
+    assert "await r.json()" in site._FETCH_JSON
+
+
+@pytest.mark.parametrize("reply", [{"status": 400}, {"status": 404}, {"status": 204},
+                                   {"status": 200, "body": []}, {"status": 200, "body": {"data": 1}}])
+def test_older_years_with_no_documents_finish_whole(tmp_path, monkeypatch, reply):
+    from datetime import date
+    from unittest.mock import Mock
+    import statefarm_docs
+    from paperpull_core import listing, testkit
+
+    page = Mock(**{"evaluate.return_value": reply})
+    app = testkit.receipt_app(statefarm_docs, tmp_path, default_start_date="")
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    url = _LIST + "?year=" + str(date.today().year)
+    answer = {"data": {"attributes": [{"type": "Bill", "creationDate": "2025-06-30"}]}}
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "_capture_docs", lambda page: ([answer], [url], []))
+
+    app.cmd_discover(quiet=True)
+    assert len(app.discovery.data) == 1
+    assert page.evaluate.call_count == 2
+    assert listing.last(app) == listing.COMPLETE

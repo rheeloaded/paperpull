@@ -10,6 +10,8 @@ import inspect
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import storage  # noqa: F401  binds the AppSpec
@@ -354,3 +356,93 @@ def test_a_pilot_of_one_still_proves_the_hard_part():
     records = [_doc("2026-09-01", dt.STATEMENT), _doc("2025-12-31", dt.TAX, "W-2")]
     chosen = _app_with(records)._pilot_selection(1)
     assert [d.category for d in chosen][-1] == dt.TAX
+
+
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
+    import adp_docs
+    from paperpull_core import listing, testkit
+
+    class Page:
+        def evaluate(self, js, url):
+            if "/tax-statements" in url:
+                return {"status": 503}
+            return {"status": 200, "body": {"payStatements": [PAY_RECORD]}}
+
+    app = testkit.receipt_app(adp_docs, tmp_path, default_start_date="")
+    app.page = Page
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "worker_id", lambda page: "G000000000000000")
+
+    testkit.check_partial_listing(app, mode)
+    assert len(app.discovery.data) == 1
+    assert listing.last(app) == listing.STOPPED
+
+
+@pytest.mark.parametrize("reply", [{"status": 204}, {"status": 404}, {"status": 200, "body": []},
+                                   {"status": 200, "body": {"payStatements": 1, "workerTaxStatements": 1}}])
+def test_empty_statement_services_finish_whole(tmp_path, monkeypatch, reply):
+    from unittest.mock import Mock
+    import adp_docs
+    from paperpull_core import listing, testkit
+
+    app = testkit.receipt_app(adp_docs, tmp_path, default_start_date="")
+    app.page = lambda: Mock(**{"evaluate.return_value": reply})
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "worker_id", lambda page: "G000000000000000")
+
+    app.cmd_discover(quiet=True)
+    assert not app.discovery.data
+    assert listing.last(app) == listing.COMPLETE
+
+
+def test_a_missing_worker_id_warns_and_finishes_empty(tmp_path, monkeypatch, caplog):
+    import adp_docs
+    from paperpull_core import listing, testkit
+
+    app = testkit.receipt_app(adp_docs, tmp_path, default_start_date="")
+    app.page = object
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "worker_id", lambda page: "")
+
+    assert app.cmd_discover(quiet=True) == 0
+    assert not app.discovery.data
+    assert listing.last(app) == listing.COMPLETE
+    assert "could not learn the worker id from the page's own calls" in caplog.text
+
+
+@pytest.mark.parametrize("mode", ["pilot", "all"])
+def test_a_download_error_after_a_partial_list_keeps_its_exception_and_stop(tmp_path, monkeypatch, mode):
+    from unittest.mock import Mock
+    import adp_docs
+    from paperpull_core import listing, testkit
+
+    page = Mock()
+    page.evaluate.side_effect = [
+        {"status": 200, "body": {}}, {"status": 200, "body": {"workerTaxStatements": [TAX_RECORD]}},
+        {"status": 200, "body": {"payStatements": [PAY_RECORD]}}, TimeoutError(),
+    ]
+    app = testkit.receipt_app(adp_docs, tmp_path, default_start_date="")
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    app.args.yes = True
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "worker_id", lambda page: "G000000000000000")
+    app.cmd_discover(quiet=True)
+    previous = set(app.discovery.data)
+    assert len(previous) == 1 and listing.last(app) == listing.COMPLETE
+    error = OSError("download failed")
+    app.process = Mock(side_effect=error)
+    with pytest.raises(OSError) as raised:
+        if mode == "pilot":
+            app.cmd_pilot()
+        else:
+            app.cmd_run("all")
+    assert raised.value is error
+    saved = storage.JsonStore(app.paths.discovery_json).load()
+    assert previous < saved.keys()
+    assert {doc.key for doc in app.process.call_args.args[0]} == saved.keys()
+    assert listing.last(app) == listing.STOPPED

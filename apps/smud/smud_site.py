@@ -448,20 +448,26 @@ _ROW_OF_JS = r"""el => {
 }"""
 
 
-def collect_download_docs(page) -> List[RawDoc]:
+def collect_download_docs(page, *, unread=None) -> List[RawDoc]:
     """Every bill on the billing history, then on the archive page, each
     dated by its row. The billing page is left open at the end."""
     docs: List[RawDoc] = []
     seen: set = set()
     _read_bill_rows(page, docs, seen)
     try:
-        page.goto(ARCHIVE_URL, wait_until="domcontentloaded", timeout=60000)
+        response = page.goto(ARCHIVE_URL, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(4000)
         dismiss_overlay(page)
-        if is_safe_url(page.url or "") and not looks_signed_out(page):
+        failed = response is not None and (response.status in (401, 403) or response.status >= 500)
+        if (not failed and is_safe_url(page.url or "") and not looks_signed_out(page)
+                and not detect_security_challenge(page)):
             _read_bill_rows(page, docs, seen)
+        elif unread is not None:
+            unread.append("the archive page did not open")
     except Exception as e:
         log.info("archive page (%s)", type(e).__name__)
+        if unread is not None:
+            unread.append("the archive page could not be read")
     try:
         page.goto(BILLING_URL, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(3000)

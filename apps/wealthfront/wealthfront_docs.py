@@ -432,6 +432,7 @@ class App:
         site.scroll_full_page(page)
         n_new = 0
         passed_over = False
+        pager_stopped = False
 
         # --- Tax documents: one table per "Tax Year: YYYY" tab -------------
         if doc_types.wanted(doc_types.TAX, self.config):
@@ -493,6 +494,8 @@ class App:
                         rows = [r for r in site.collect_documents(page)
                                 if r.kind == "dated"]
                     if not rows:
+                        if shown:
+                            pager_stopped = True
                         break
                     shown += len(rows)
                     before = n_new
@@ -501,9 +504,14 @@ class App:
                     self.discovery.save()
                     log.info("%s page: %d rows (%d new)", label, len(rows),
                              n_new - before)
-                    if not site.go_older(page):
+                    older = site.go_older(page)
+                    if older is None:
+                        pager_stopped = True
+                    if not older:
                         break
                     self._delay(0.4)
+                else:
+                    pager_stopped = True
                 if not shown:
                     # Every account has statements, and Quarterly Statements
                     # is offered only to one that has them, so a kind chosen
@@ -512,29 +520,34 @@ class App:
                     log.info("Document type %r showed no statement once chosen", label)
                     passed_over = True
 
+        self._list_cut_short = passed_over
         if passed_over:
             # A tax year or a kind of statement passed over, or a kind that
             # showed nothing once chosen, is a part of the list missing, so
             # the list is not noted whole, and the run goes on with what it
             # read and stops at its end rather than finish.
-            self._list_cut_short = True
             print("\n  Wealthfront's document list was not read whole, since a tax year or a")
             print("  kind of statement could not be chosen in its dropdown, or showed no")
             print("  statement once chosen. What was read is kept, and this run stops at its")
             print("  end rather than finish. The next run reads the list again.")
             self.write_failure("read the document list", "some of the list could not be chosen")
         self.discovery.save()
+        if pager_stopped:
+            print("\n!! The Wealthfront statement list could not be paged through.")
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing). A list read
         # in part is not, and the listing stays one that stopped.
-        if not self._list_cut_short:
+        partial = passed_over or pager_stopped
+        if partial:
+            listing.read_partial(self, finish=False)
+        else:
             listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
 
         if not quiet:
             docs = [Document.from_dict(v) for v in self.discovery.data.values()]
             print("\nDiscovery %s. Documents known: %d"
-                  % ("read part of the document list" if self._list_cut_short else "complete",
+                  % ("read part of the document list" if partial else "complete",
                      len(docs)))
             by_cat = {}
             for d in docs:
@@ -557,9 +570,8 @@ class App:
 
     def _stop_if_cut_short(self) -> None:
         """A run that did not read the whole document list did not finish,
-        and must not read as a clean one. Once it has used what came, it
-        leaves on SystemExit the way a run leaves on a sign-out, which the
-        panel reports as a run that stopped."""
+        and must not read as a clean one. Explain a missing kind or year
+        before reporting the list stop."""
         if self._list_cut_short:
             print("\nNot all of Wealthfront's document list was read, so this run stops here")
             print("rather than finish. Everything it saved is kept.")
@@ -570,7 +582,7 @@ class App:
                 _no_statement_yet("No statement showed", "a statement")
             else:
                 print("Run it again later to read the rest.")
-            raise SystemExit(0)
+        listing.finish_partial(self)
 
     def _no_statement_listed(self) -> bool:
         """Whether this account wants statements and no run has listed or

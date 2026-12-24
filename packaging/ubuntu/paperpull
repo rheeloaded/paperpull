@@ -1,0 +1,15 @@
+#!/bin/sh
+unset PYTHONPATH PYTHONHOME PYTHONPYCACHEPREFIX APPS_ROOT
+unset PAPERPULL_SERVER PAPERPULL_DATA_DIR PAPERPULL_CONFIG PAPERPULL_PROFILES PAPERPULL_UBUNTU_CDP
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUTF8=1
+export PLAYWRIGHT_BROWSERS_PATH=0
+export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+umask 077
+if [ -x /usr/lib/paperpull/python/bin/python3 ] && [ -r /usr/lib/paperpull/gui/ubuntu_host.py ]; then
+    cd /usr/lib/paperpull || exit 1
+    if /usr/lib/paperpull/python/bin/python3 -c 'import paperpull_core' </dev/null >/dev/null 2>&1; then
+        exec /usr/lib/paperpull/python/bin/python3 gui/ubuntu_host.py </dev/null >/dev/null 2>&1
+    fi
+fi
+/usr/bin/zenity --error --title=PaperPull --text='PaperPull could not start. Reinstall the Ubuntu package and try again.'
+exit 1

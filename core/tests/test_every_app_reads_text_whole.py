@@ -55,6 +55,7 @@ OWN = {
     ("storage.py", "_read_records"): "the JsonStore's own file, made whole as it is read",
     ("storage.py", "_recover_from_backup"): "the JsonStore's own backup, made whole as it is read",
     ("testkit.py", "*"): "the local test browser's own answers",
+    ("ubuntu.py", "cdp_session"): "the verified local Chrome browser's own /json/version",
 }
 
 

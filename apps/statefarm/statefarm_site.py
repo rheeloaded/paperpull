@@ -1965,10 +1965,13 @@ def _capture_docs(page) -> Tuple[list, list, list]:
 _FETCH_JSON = r"""async (arg) => {
     const [u, h] = Array.isArray(arg) ? arg : [arg, {}];
     const headers = Object.assign({accept: 'application/json'}, h || {});
-    const r = await fetch(u, {credentials: 'include', headers});
+    const r = await fetch(u, {credentials: 'include', headers, signal: AbortSignal.timeout(15000)});
     const out = {status: r.status, type: r.headers.get('content-type') || ''};
     if (!r.ok) return out;
-    try { out.body = await r.json(); } catch (e) { out.unreadable = true; }
+    try { out.body = await r.json(); } catch (e) {
+        if (!(e instanceof SyntaxError)) throw e;
+        out.unreadable = true;
+    }
     return out;
 }"""
 
@@ -2095,8 +2098,11 @@ def _years_from(page, url: str, first_year: int, facts: Optional[dict] = None,
         try:
             got_raw = page.evaluate(_FETCH_JSON, [target, headers] if headers else target)
         except Exception as e:
-            log.info("the list could not be read for the year: %s", type(e).__name__)
             entry["failed"] = _fetch_failure(e)
+            log.info("the list could not be read for the year: %s", type(e).__name__)
+            if facts is not None:
+                facts["list_unread"] = True
+            empty = 0
             continue
         got_raw = got_raw if isinstance(got_raw, dict) else {}
         body = got_raw.get("body") if isinstance(got_raw.get("body"), dict) else None
@@ -2104,9 +2110,17 @@ def _years_from(page, url: str, first_year: int, facts: Optional[dict] = None,
         entry["type"] = _kind_of(str(got_raw.get("type") or ""))
         if got_raw.get("unreadable"):
             entry["answer"] = "not readable as json"
-        got = _docs_from_api(body) if body else []
+        status = entry["status"]
         entry["listed"] = _listed(body)
+        got = _docs_from_api(body) if 200 <= status < 300 and entry["listed"] else []
         entry["kept"] = len(got)
+        # Older years outside the available history can answer 400 or 404.
+        outside_history = year < this_year and status in (400, 404)
+        if status and not 200 <= status < 300 and not outside_history:
+            if facts is not None:
+                facts["list_unread"] = True
+            empty = 0
+            continue
         out.extend(got)
         # The tester's menu only offers back to 2023 and State Farm only
         # keeps two years, so asking for seven is seven calls for nothing.

@@ -45,11 +45,11 @@ class Bank:
         self.fail_fetch=None; self.read_effect=None
     def move(self,source,tab):
         self.active=(source,tab); self.origin+=1; self.url=site._AREAS[source]+f"?{self.origin}"
-    def accounts(self,page,source,config=None):
+    def accounts(self,page,source,*,require_readable=False):
         self.move(source,""); return ["","Child"]
     def open(self,page,source,again=False):
         self.move(source,""); return True
-    def enter(self,page,source,tab):
+    def enter(self,page,source,tab,*,require_readable=False):
         self.move(source,tab); return ["Own","Child"]
     def identity(self,page,tab,source):
         if self.active!=(source,tab): raise site.ListStopped("wrong synthetic account")
@@ -133,6 +133,36 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.run_app("--all","--yes"),0)
         self.assertFalse(self.bank.fetches)
         self.assertEqual(len(list(self.out.rglob("*.pdf"))),6)
+    def test_filtered_downloads_keep_the_named_home_and_child_apart(self):
+        cfg = json.loads(self.cfg.read_text())
+        cfg["home_account_folder"] = "Home"
+        self.cfg.write_text(json.dumps(cfg))
+
+        self.assertEqual(self.run_app("--all", "--yes"), 0)
+
+        files = {}
+        for path in self.out.rglob("*.pdf"):
+            account = path.relative_to(self.out).parts[1]
+            files.setdefault(account, set()).add(PdfReader(path).metadata.subject)
+        self.assertEqual(files, {
+            "Home": {"document p1", "document p2", "document a1", "document a2"},
+            "Child": {"document c1", "document c2"},
+        })
+        self.assertEqual(len(self.bank.filters), 10)
+
+    def test_filtered_group_stops_if_the_holder_leaves_ing(self):
+        activate = site.activate_guarded_download_area
+
+        def leave_ing(*args):
+            activate(*args)
+            self.bank.url = "https://elsewhere.example/inbox"
+
+        with (patch.object(site, "activate_guarded_download_area", leave_ing),
+              patch.object(docs.App, "download_one") as download_one):
+            with self.assertRaises(ListNotRead):
+                self.run_app("--all", "--yes")
+        download_one.assert_not_called()
+        self.assertFalse(self.bank.fetches)
     def test_max_docs_and_resume(self):
         self.assertEqual(self.run_app("--all","--yes","--max-docs","2"),0)
         first=set(self.bank.fetches); self.assertEqual(len(first),2)

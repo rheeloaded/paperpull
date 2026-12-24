@@ -84,7 +84,8 @@ from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here. It
 # lives in core because seventeen apps each had their own copy and
 # they drifted into three different versions.
-from paperpull_core.redact import redact, set_private_words  # noqa: F401
+from paperpull_core.redact import mask_owner, redact, set_private_words  # noqa: F401
+from paperpull_core.words import Fixed, _fixed_fields
 from paperpull_core.urls import is_safe_url as _host_allows
 from paperpull_core.api_census import shape_of as _shape
 from paperpull_core.dates import last_day as _last_day
@@ -118,7 +119,7 @@ ARCHIVED = "ARCHIVED STATEMENTS"
 # Anything else is left alone.
 REQUESTED_READY = "F"
 # RawDoc.kind of a requested statement.
-REQUESTED = "requested"
+REQUESTED = Fixed("requested")
 # The page's own app identity, sent by the page on every call. Not a
 # credential and not personal, the same for every customer.
 APP_HEADERS = {
@@ -505,7 +506,7 @@ class RawDoc:
     href: str = ""
     text: str = ""
     row_index: int = -1
-    kind: str = "statement"
+    kind: str = Fixed("statement")
     # A requested statement's month exactly as Citi listed it, "202010",
     # which the download sends back, and the day it stops being listed.
     archived_month: str = ""
@@ -524,6 +525,9 @@ class Listing:
     read: List[str] = field(default_factory=list)
     empty: List[str] = field(default_factory=list)
     requested: dict = field(default_factory=dict)
+    # An unfamiliar successful regular list leaves its card unread. Only
+    # a failed request or an unread requested list also stops the command.
+    failed: bool = False
 
 
 def regular_list_read(answer: dict) -> bool:
@@ -570,6 +574,8 @@ def collect_listing(page) -> Listing:
             counts["cards sharing a name"] += 1
             continue
         if not regular_list_read(r):
+            if not 200 <= r.get("status", 0) < 300:
+                out.failed = True
             out.unread.append(acct["label"])
             continue
         if j.get("archivedStatementsEligibleFlag") is False:
@@ -577,6 +583,7 @@ def collect_listing(page) -> Listing:
             continue
         entries = requested_for(page, acct)
         if entries is None:
+            out.failed = True
             out.unread.append(acct["label"])
             continue
         out.read.append(acct["label"])
@@ -637,7 +644,7 @@ def download_bill(page, dl_dir, iso_date: str, out_path, account_id: str = "",
                 account_id = acct["id"]
                 break
     if not account_id:
-        log.info("no account id for %s %s", account, iso_date)
+        log.info("no account id for %s %s", mask_owner(account), iso_date)
         return False
     r = _post(page, API_PDF, dict({"accountId": account_id}, **body))
     # The PDF comes back as the answer's own bytes, application/pdf, for a
@@ -649,7 +656,8 @@ def download_bill(page, dl_dir, iso_date: str, out_path, account_id: str = "",
             log.info("no PDF for a requested statement: status %s, %s",
                      r.get("status"), r.get("ct"))
         else:
-            log.info("no PDF for %s %s: status %s, %s", account, iso_date, r.get("status"), r.get("ct"))
+            log.info("no PDF for %s %s: status %s, %s",
+                     mask_owner(account), iso_date, r.get("status"), r.get("ct"))
         return False
     try:
         pdf = intake.decode(r["b64"], validate=True)
@@ -690,12 +698,12 @@ def _page_summary(page) -> dict:
                 except Exception:
                     text = ""
                 if text:
-                    controls.append({"role": role, "text": redact(text)[:60],
-                                     "safe": is_safe_control(text)})
+                    controls.append(_fixed_fields(role=Fixed(role), text=redact(text)[:60],
+                                                  safe=is_safe_control(text)))
         except Exception:
             pass
     out["controls"] = controls
-    return out
+    return _fixed_fields(**out)
 
 
 def survey(page, dwell_ms: int = 2000, max_follow: int = 0) -> dict:
@@ -710,19 +718,18 @@ def survey(page, dwell_ms: int = 2000, max_follow: int = 0) -> dict:
             r = _post(page, API_LIST, {"accountId": c["id"]})
             j = r.get("json") or {}
             requested = requested_for(page, c)
-            report["api"][label] = {
-                "years": [(y.get("displayYearTitle"), len(y.get("statementsByMonth") or []))
-                          for y in j.get("statementsByYear") or []],
-                "archived_eligible": j.get("archivedStatementsEligibleFlag"),
-                "shape": _shape(j),
+            report["api"][label] = _fixed_fields(
+                years=[(y.get("displayYearTitle"), len(y.get("statementsByMonth") or []))
+                       for y in j.get("statementsByYear") or []],
+                archived_eligible=j.get("archivedStatementsEligibleFlag"),
+                shape=_shape(j),
                 # Counts only, never a month or an expiry (#103).
-                "requested_read": requested is not None,
-                "requested_listed": len(requested or []),
-                "requested_ready": sum(1 for e in requested or []
-                                       if e["status"] == REQUESTED_READY)}
+                requested_read=requested is not None,
+                requested_listed=len(requested or []),
+                requested_ready=sum(1 for e in requested or [] if e["status"] == REQUESTED_READY))
     except Exception as e:
         report["error"] = str(e)[:200]
-    return report
+    return _fixed_fields(**report)
 
 
 def collect_documents(page) -> List[RawDoc]:

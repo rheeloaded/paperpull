@@ -5,7 +5,7 @@ goal is an ever-growing set covering the banks, cards, brokerages, utilities,
 telecoms, payroll systems, and retailers real people actually use.
 
 - **Have an account with a provider that's not here?** You're the ideal person
-  to add it, see **[Adding a provider](docs/adding-a-provider.md)**.
+  to [record a trip or build an app](docs/contribute/README.md).
 - **Want a provider but can't build it?** Open a
   [provider request](https://github.com/rheeloaded/paperpull/issues/new/choose)
   so someone with that account can pick it up.
@@ -39,7 +39,7 @@ telecoms, payroll systems, and retailers real people actually use.
 | [`chase`](apps/chase) | Chase (credit cards) | United States | Card statements | Card |
 | [`chasebusiness`](apps/chasebusiness) | Chase Business (business document center) | United States | Business checking and business card statements, up to the seven years Chase keeps online, from the document center's account menu and year picker, then a checking row's two-step Save as PDF or a card row's own Saves document link, each control pressed through the guard. Live-run on one profile: 10 Business Checking statements saved, every PDF opened, and the business card's first statement saved once the card had cycled. That profile's debit account showed no statements in the center, so it is untested | Bank / card |
 | [`check24`](apps/check24) | CHECK24 (Kundenbereich) | Germany | Contracts, insurance policies, invoices and confirmations. UNTESTED, built from @OberstK's recording of one contract and not yet run on an account. The page of activities and each contract's own page are opened by their address in a tab of the app's own, and each PDF is asked for at the address its contract gives, nothing pressed. A contract of another kind of page is passed over and counted, and the run ends as one that did not read the whole list. Have an account? Run Diagnose, then a Pilot, and attach only the Diagnose files and any failure file to issue #290, never a PDF or the run's output | Contracts and insurance |
-| [`cibc`](apps/cibc) | CIBC (Canadian Imperial Bank of Commerce, CIBC Online Banking) | Canada | Bank account, credit card and line of credit statements. UNTESTED, built without an account. A first shell that opens the site for you to sign in and nothing more, and downloads nothing yet. Have an account? Sign in, Record one trip to a document and attach the recording to issue #204. A credit card or line of credit whose statements open somewhere else takes a second recording of its own | Bank |
+| [`cibc`](apps/cibc) | CIBC (Canadian Imperial Bank of Commerce, CIBC Online Banking) | Canada | Bank account, credit card and line of credit statements. UNTESTED, built without an account. A first shell that opens the site for you to sign in and nothing more, and downloads nothing yet. Have an account? Sign in, record a trip to a document, then check the recording for private details and attach it to issue #204. A credit card or line of credit whose statements open somewhere else takes a second recording of its own | Bank |
 | [`citi`](apps/citi) | Citi (credit cards) | United States | Monthly card statements, the roughly two years the site lists online; statements API, nothing clicked | Card |
 | [`cloudflare`](apps/cloudflare) | Cloudflare | United States, may work elsewhere | Dashboard invoice PDFs for the selected account, including distinct invoices issued on the same date, each PDF's invoice number and date checked before it is filed, read through the Dashboard's own billing history with nothing clicked. Invoices of Cloudflare's older billing system, or of one it does not know, are counted and said, not saved. Contributed by @solkennedy. Run on the contributor's own account, where a full run saved the supported history and a second run skipped it (#238) | Cloud services |
 | [`coinbase`](apps/coinbase) | Coinbase | United States, may work elsewhere | Monthly account statements back to the account's first month, Coinbase One Card statements (run live on 2026-10-15, all 13 saved), and tax documents, the 1099-DA and other tax forms and the pregenerated gain and loss PDF reports. Contributed by @JasperDale19. A statement row's own PDF button is pressed and the download taken only from Coinbase's statements bucket, and tax PDFs come from the list calls the Taxes page makes, nothing pressed. A full run on a retail account saved 66 statements and 2 tax documents | Crypto exchange |
@@ -73,7 +73,7 @@ telecoms, payroll systems, and retailers real people actually use.
 | [`irs`](apps/irs) | IRS (Individual Online Account) | United States | Account, return, wage and income, and record of account transcripts, read from the list the transcript page asks for and each fetched by its own address, nothing clicked. Built from a read-only survey and run in full on the builder's own account, 26 transcripts listed and all 26 saved as valid PDFs. A notice stops Run All until one has been seen, and Resume then saves the transcripts. Sign-in is ID.me, the account holder's own | Government / tax |
 | [`marcus`](apps/marcus) | Marcus by Goldman Sachs | United States | Account statements, read from the Account Statements tab of the Documents page across its year picker. Contributed by @dertbv. Run on the contributor's own account (#254), one Online Savings account, nine statements saved and a repeat run skipped them. Tax Forms are not read yet | Bank |
 | [`marinwater`](apps/marinwater) | Marin Water (CA) | United States | Water bills, read from Bill History on Marin Water's Paymentus portal for a sign-in with one account. Contributed by @solkennedy. Run on the contributor's own account (#233), nothing clicked, each bill's PDF fetched from its own View Bill link, and bills that share a date told apart by their PDFs. Requested in #231 | Utility |
-| [`mbna`](apps/mbna) | MBNA (Canada, credit cards) | Canada | Credit card statements. UNTESTED, built without an account. A first shell that opens the site for you to sign in and nothing more, and downloads nothing yet. Have an account? Sign in, Record one trip to a document and attach the recording to issue #205 | Card |
+| [`mbna`](apps/mbna) | MBNA (Canada, credit cards) | Canada | Credit card statements. UNTESTED, built without an account. A first shell that opens the site for you to sign in and nothing more, and downloads nothing yet. Have an account? Sign in, record a trip to a document, then check the recording for private details and attach it to issue #205 | Card |
 | [`meijer`](apps/meijer) | Meijer | United States | Order receipts, and in-store digital receipts where mPerks lists them. Confirmed by @cmcculloh, whose Pilot on their own account saved five in-store receipts from Meijer's current orders page (#236). Requested by @jpfieber, whose reports on issue #42 shaped it. Not yet seen on a real account are online orders, the naming repairs released with it in 0.70.0, and a receipt saved from the old orders page kept under its new record rather than saved again | Retail |
 | [`mercury`](apps/mercury) | Mercury | United States, may work elsewhere | Monthly deposit statement PDFs for the selected organization. Contributed by @solkennedy. Run on the contributor's own account (#241), checking and savings statements saved and a repeat run skipped them | Banking platform |
 | [`myecp`](apps/myecp) | MILITARY STAR card (MyECP, Exchange Credit Program) | United States | Monthly card statements, the three and a half years MyECP keeps online. Built on the maintainer's own account, 25 statements | Card |
@@ -87,19 +87,19 @@ telecoms, payroll systems, and retailers real people actually use.
 | [`paypal`](apps/paypal) | PayPal | United States, may work elsewhere | Monthly statements, the three years the site keeps online. Tax forms not yet covered. Built on the maintainer's own account, 25 statements. A business account's statements from Activity, All Reports, written from a tester's recording and not yet run on a business account. Have one? Run Pilot and Diagnose and attach the files to the PayPal issue | Payments |
 | [`norisbank`](apps/norisbank) | norisbank | Germany | Account statements and the other PDFs of Nachrichten that you have already opened, each taken by its own row's Herunterladen menu entry once its title, date and account match one row of the list. A row shown as unread waits until you open it at norisbank, and a Postfach showing a further page or a show-more control stops the list. UNTESTED beyond the contributor's own account, contributed by @MelleD, whose Pilot saved one PDF (#294) | Bank |
 | [`nwnatural`](apps/nwnatural) | NW Natural (natural gas, Oregon and Washington) | United States | Monthly bills from its Paymentus payment portal, the whole history it keeps, read and fetched from inside the tab the account holder signed in with, nothing clicked. One account at a time. Built and run on a contributor's own account, 84 bills | Utility |
-| [`officedepot`](apps/officedepot) | Office Depot | United States | Receipts. UNTESTED, built without an account. A first shell that opens the site for you to sign in and nothing more, and downloads nothing yet. Have an account? Sign in, Record one trip to a document and attach the recording to issue #370 | Retail |
+| [`officedepot`](apps/officedepot) | Office Depot | United States | Receipts. UNTESTED, built without an account. A first shell that opens the site for you to sign in and nothing more, and downloads nothing yet. Have an account? Sign in, record a trip to a document, then check the recording for private details and attach it to issue #370 | Retail |
 | [`paylocity`](apps/paylocity) | Paylocity | United States | Pay statements | Payroll |
 | [`pge`](apps/pge) | PG&E (Pacific Gas and Electric) | United States | Billing statements. Contributed by @appchamp. Repaired in 0.37.1 and confirmed on a real account by @watling777 (#33) | Utility |
 | [`poppins`](apps/poppins) | Poppins Payroll (household employers) | United States | Pay stubs, W-2, W-3, Schedule H and setup forms, every year the account holds, each a GET of its own address with nothing clicked, and a PDF of the federal and state tax Payment History tables, the only record Poppins keeps of the quarterly withdrawals. Built and run on a contributor's own employer account | Payroll |
 | [`portlandgeneral`](apps/portlandgeneral) | Portland General Electric (PGE, Oregon) | United States | Monthly bills, the Detailed Bill PDF, read from Billing & Payment History's own API answers and asked for from inside the signed-in page, nothing clicked. One account at a time. Built and run on a contributor's own account, 36 bills | Utility |
-| [`progressive`](apps/progressive) | Progressive | United States | Claims, policy documents, ID cards and letters. UNTESTED, built without an account. A first shell that opens the site for you to sign in and nothing more, and downloads nothing yet. Have an account? Sign in, Record one trip to a document and attach the recording to issue #369 | Insurance |
+| [`progressive`](apps/progressive) | Progressive | United States | Claims, policy documents, ID cards and letters. UNTESTED, built without an account. A first shell that opens the site for you to sign in and nothing more, and downloads nothing yet. Have an account? Sign in, record a trip to a document, then check the recording for private details and attach it to issue #369 | Insurance |
 | [`raisin`](apps/raisin) | Raisin (Weltsparen, savings marketplace) | Germany | Deposit documents for every term deposit and overnight savings account, statements, confirmations, contracts and tax certificates. UNTESTED, built without an account. Its routes were first seen in Habeas sources (CC0). Each PDF is checked for Raisin and its own date before it is filed. Have an account? Run Login, Diagnose and a Pilot and attach the files to a new issue | Savings |
 | [`redcard`](apps/redcard) | Target RedCard / Circle Card (TD Bank) | United States | Billing statements | Card |
 | [`renaultbank`](apps/renaultbank) | Renault Bank direkt | Germany | Statements, tax documents, confirmations and other documents from the Postfach and its archive, for every bank customer the sign-in can see, and the PDF attachments of incoming and sent messages, read through the Postfach's own API from inside the page with nothing clicked. Contributed by @MelleD. Run on the contributor's own account, an archive document and a message attachment included (#172) | Bank |
 | [`republicservices`](apps/republicservices) | Republic Services (trash and recycling) | United States | Monthly invoices the open invoices page shows, each PDF taken from the tab its own invoice number link opens, only at Republic Services' document storage at an address that names that invoice, and checked against every listed invoice before it is filed. UNTESTED, built from @crazyhorse90210's recording without an account. Have an account? Open your invoices, run a Pilot and attach any failure file to issue #286 | Utility |
 | [`robinhood`](apps/robinhood) | Robinhood | United States | Account statements for the individual, retirement and crypto accounts, tax docs. A statement Robinhood serves only as HTML (seen for three recent months) is left for manual review | Brokerage |
-| [`rocketmortgage`](apps/rocketmortgage) | Rocket Mortgage | United States | UNTESTED, a first shell for sign-in and Record steps. Sign in, record one trip to a document and attach the recording to issue #387 | Bank / credit union |
-| [`samsclub`](apps/samsclub) | Sam's Club | United States | Receipts. UNTESTED, built without an account. A first shell that opens the site for you to sign in and nothing more, and downloads nothing yet. Have an account? Sign in, Record one trip to a document and attach the recording to issue #371 | Retail |
+| [`rocketmortgage`](apps/rocketmortgage) | Rocket Mortgage | United States | UNTESTED, a first shell for sign-in and Record steps. Sign in, record one trip to a document, then check the recording for private details and attach it to issue #387 | Bank / credit union |
+| [`samsclub`](apps/samsclub) | Sam's Club | United States | Receipts. UNTESTED, built without an account. A first shell that opens the site for you to sign in and nothing more, and downloads nothing yet. Have an account? Sign in, record a trip to a document, then check the recording for private details and attach it to issue #371 | Retail |
 | [`santander`](apps/santander) | Santander 1Plus Visa Card (Openbank Postbox) | Germany | Card statements and the other PDFs in the Postbox's Alle Dokumente, each taken by its own row's download button once its date, title and card match the list. A Postbox showing a further page or a show-more button stops the list. A download may mark an unread document read at the bank. UNTESTED beyond the contributor's own account, contributed by @MelleD (#177) | Card |
 | [`santanderus`](apps/santanderus) | Santander Bank | United States | Mortgage statements and tax forms, and checking and savings statements, from the two pages that list them, opened by address in the signed-in tab. Each is taken by its own statement ID or its own PDF icon, pressed once. Run in full on one account | Bank |
 | [`sba`](apps/sba) | SBA (MySBA Loan Portal) | United States | Loan statements, 1098. UNTESTED, built without an account. Have an SBA loan? Run Diagnose and attach the file to issue #28 | Government loan servicing |
@@ -142,33 +142,27 @@ telecoms, payroll systems, and retailers real people actually use.
 
 ## Requested / in progress
 
-Anyone can add a row (via a [provider request](https://github.com/rheeloaded/paperpull/issues/new/choose)
-or a PR). Claim one by commenting on its issue so two people don't build the
-same thing. When it merges, it moves up to **Supported**.
-
-New to this? Look for the **`good first provider`** label, those are easy sites
-(a plain statements table + a real download link). See
-[Which provider is a good first build?](docs/adding-a-provider.md#which-provider-is-a-good-first-build)
+Check [open issues](https://github.com/rheeloaded/paperpull/issues) as well
+as this table. [Request a provider or claim one](docs/contribute/README.md)
+before starting. A label or a familiar download button can't predict how
+easy a site will be to support.
 
 | Provider | Category | Requested by | Status |
 |----------|----------|--------------|--------|
 | _(none yet, add yours)_ | | | |
 
-Status legend: **requested** → **claimed** (someone's building it) →
-**in review** (PR open) → merged (moves to Supported). **Built, needs a
-tester** is an app written without an account, which anyone who holds one
-can finish by making a support report, **Make the report** under **More**
-and then **Get help** on its page, and attaching the result.
+The issue tracks the request, who is building it and review. A first
+shell can help a tester record the steps, but downloads nothing yet.
+See [Testing a provider](docs/testing-a-provider.md) for what to share.
+Remove or hide anything private before attaching the recording to the
+provider's issue. Review any support report before sharing.
 
 ## How the list grows
 
-1. **Request**, someone opens a provider request (or adds a row here).
-2. **Claim**, a contributor with that account comments to claim it.
-3. **Build**, follow [Adding a provider](docs/adding-a-provider.md): clone the
-   closest app, rewrite its `*_site.py`, keep it read-only, test the pilot.
-4. **PR**, open a pull request (the template has a safety + privacy checklist).
-5. **Merge**, it graduates to the Supported table above.
+1. Ask for the provider or offer to build it on the issue.
+2. Follow [Adding a provider](docs/adding-a-provider.md) to start with a
+   disabled app, verify its read-only route and check a small sample.
+3. Open a draft for review. Say which parts have been tested on a real
+   account. Keep untested parts labeled until someone confirms them.
 
-Providers change their sites over time; a supported app that breaks is a
-**patch** fix to that app's `*_site.py`, not a rebuild, see
-[CONTRIBUTING.md](CONTRIBUTING.md).
+For a site change see [CONTRIBUTING.md](CONTRIBUTING.md#fixing-a-provider-that-broke).

@@ -12,6 +12,7 @@ and id is invented.
 """
 import json
 import sys
+from copy import copy
 from io import BytesIO
 from pathlib import Path
 
@@ -132,8 +133,12 @@ class Page:
         # holds when counted after it.
         self.status, self.counts = status, counts
         self.listeners, self.asked = [], []
+        self.main_frame, self.frames = self, [self]
         self.session = Session()
         self.context = type("Context", (), {})()
+        # The usual one-page inbox stays the same unless a test serves a fresh answer.
+        if len(self.answers) == 1 and self.answers[0].url == LIST_URL and LIST_URL not in (served or {}):
+            served = {**(served or {}), LIST_URL: copy(self.answers[0])}
         self.context.request = Request(served or {})
         self.context.new_cdp_session = lambda page: self.session
 
@@ -595,7 +600,7 @@ def test_a_whole_pdf_is_asked_for_once_and_saved(tmp_path):
     assert _download(page, tmp_path) is True
     assert (tmp_path / "x.pdf").read_bytes() == PDF
     assert [(u, kw["max_redirects"]) for u, kw in page.context.request.gets] == [
-        (site.API_BASE + "/attachments/" + A[1], 0)]
+        (LIST_URL, 0), (site.API_BASE + "/attachments/" + A[1], 0)]
     assert reply.disposed
     assert not [a for a in page.asked if a[0] in PRESSES]
 
@@ -1073,7 +1078,7 @@ def test_a_stale_newest_row_does_not_take_the_pilots_only_place(tmp_path, monkey
     page = Page(answers=[served_list(*stale)], served=served)
     _docs_app(tmp_path, monkeypatch, page, "--pilot", "--max-docs", "1", "--yes")
     asked = [url for url, kw in page.context.request.gets]
-    assert asked == [site.API_BASE + "/attachments/" + A[1]]
+    assert asked == [LIST_URL, site.API_BASE + "/attachments/" + A[1]]
     assert len(list((tmp_path / "out").rglob("*.pdf"))) == 1
 
 
@@ -1303,7 +1308,8 @@ def test_a_pdf_that_came_while_the_tab_left_is_never_saved(tmp_path):
 
     def get(url, **kw):
         got = real(url, **kw)
-        page.url = "https://example.test/elsewhere"
+        if url != LIST_URL:
+            page.url = "https://example.test/elsewhere"
         return got
     page.context.request.get = get
     stops(page, "postbox_moved", lambda p: _download(p, tmp_path))
@@ -2111,6 +2117,388 @@ def _paged(entries=(), **more):
             "totalElements": len(entries)}
     body.update(more)
     return body
+
+
+def _issue_303_page(number, entries, *, pages=3, total=21, size=10):
+    return {"content": entries, "pageSize": size, "pageNumber": number,
+            "totalPages": pages, "totalElements": total}
+
+
+def _issue_303_entries(start, count):
+    return [dict(entry(1, attachments=[]), id=f"{n:08x}-aaaa-4bbb-8ccc-{n:012x}")
+            for n in range(start, start + count)]
+
+
+@pytest.mark.parametrize("query", [
+    "pageSize=%31%30&PageNumber={number}&order=desc",
+    "sort=createdAt%2Cdesc&page={number}",
+])
+def test_issue_303_reads_all_pages_and_carries_other_query_fields_unchanged(query, monkeypatch):
+    urls = [LIST_URL.split("?")[0] + "?" + query.format(number=n) for n in range(3)]
+    first = _issue_303_entries(100, 9) + [entry(1, attachments=[attachment(1)])]
+    second = _issue_303_entries(200, 8) + [entry(2, attachments=[attachment(2)]),
+                                          entry(3, read=None, attachments=[attachment(3)])]
+    bodies = [_issue_303_page(n, entries) for n, entries in
+              enumerate([first, second, [entry(4, attachments=[attachment(4)])]])]
+    page = Page(answers=[Resp(urls[0], bodies[0])])
+    get = page.context.request.get
+    replies = []
+
+    def read_page(url, **kwargs):
+        response = Resp(url, bodies[urls.index(url)])
+        replies.append(response)
+        page.context.request.served[url] = response
+        return get(url, **kwargs)
+
+    monkeypatch.setattr(page.context.request, "get", read_page)
+    assert [row["id"] for row in site.list_documents(page)] == [A[1], A[2], A[4]]
+    assert site.left_aside()["unread"] == 1
+    assert [(url, kw["max_redirects"]) for url, kw in page.context.request.gets] == [
+        (url, 0) for url in urls[1:] + urls]
+    assert all(answer.disposed for answer in replies)
+
+
+@pytest.mark.parametrize("problem, guard", [
+    ("missing", "list_not_json"), ("redirect", "list_not_json"), ("refused", "list_refused"),
+    ("timeout", "list_unreadable"), ("repeated", "list_not_known_whole"),
+    ("changed_total", "list_not_known_whole"),
+    ("truncated", "list_total_wrong"), ("duplicate", "entry_id_shared"),
+    ("headers", "list_not_known_whole"),
+])
+def test_issue_303_stops_before_any_documents_when_a_page_cannot_be_had(
+        problem, guard, tmp_path, monkeypatch):
+    first_url = LIST_URL.replace("size=50", "size=10&page=0")
+    next_url = first_url[:-1] + "1"
+    first = _issue_303_page(0, _issue_303_entries(100, 9) +
+                            [entry(1, attachments=[attachment(1)])])
+    replies = {
+        "missing": None,
+        "redirect": _with_headers(Resp(next_url, status=302), location="https://example.test/"),
+        "refused": Resp(next_url, status=403),
+        "timeout": RuntimeError("Private reply"),
+        "repeated": Resp(next_url, first),
+        "changed_total": Resp(next_url, _issue_303_page(1, _issue_303_entries(200, 10), total=22)),
+        "truncated": Resp(next_url, _issue_303_page(1, _issue_303_entries(200, 9))),
+        "duplicate": Resp(next_url, _issue_303_page(1, first["content"])),
+        "headers": _with_headers(Resp(next_url, _issue_303_page(1, _issue_303_entries(200, 10))),
+                                 x_total_pages="1"),
+    }
+    reply = replies[problem]
+    page = Page(answers=[Resp(first_url, first)], served={next_url: reply})
+
+    with pytest.raises(SystemExit):
+        _docs_app(tmp_path, monkeypatch, page, "--all", "--yes")
+    report, written = the_failure_file(tmp_path)
+    assert report["extra"][guard] is True
+    assert "Private reply" not in written and A[1] not in written
+    assert [url for url, _ in page.context.request.gets] == [next_url]
+    assert site.shown_read() is None
+    assert not list((tmp_path / "out").rglob("*.pdf"))
+    if isinstance(reply, Resp):
+        assert reply.disposed
+
+
+@pytest.mark.parametrize("pages, total", [(1, 10), (3, 21)])
+def test_issue_303_reports_the_query_shape_when_no_page_field_is_identified(
+        pages, total, tmp_path, monkeypatch):
+    url = LIST_URL.replace("size=50", "size=10&exampleMode=inbox&sort=createdAt%5Bdesc%5D")
+    first = _issue_303_page(0, _issue_303_entries(100, 10), pages=pages, total=total)
+    page = Page(answers=[Resp(url, first)])
+
+    with pytest.raises(SystemExit):
+        _docs_app(tmp_path, monkeypatch, page, "--all", "--yes")
+    report, written = the_failure_file(tmp_path)
+    assert report["extra"]["list_query_unknown"] is True
+    assert report["extra"]["list_pages"] == pages
+    assert report["extra"]["query_fields"] == [
+        {"entry": site.NAMED_QUERY_PARAMS.index("size") + 1, "kind": "number", "size": True},
+        {"entry": 0, "kind": "word"},
+        {"entry": 44, "kind": "other"},
+    ]
+    assert "exampleMode" not in written and "createdAt" not in written
+    assert not page.context.request.gets
+
+
+@pytest.mark.parametrize("query", ["page=0&filter=anything", "page=0&continuationToken=opaque",
+                                   "page=0&pageNumber=0"])
+def test_issue_303_does_not_page_a_filtered_or_ambiguous_list(query):
+    url = LIST_URL.split("?")[0] + "?" + query
+    page = Page(answers=[Resp(url, _issue_303_page(0, _issue_303_entries(100, 10)))])
+    with pytest.raises(site.ListStopped):
+        site.list_documents(page)
+    assert not page.context.request.gets
+
+
+def test_run_all_stops_when_the_postfach_shifts_between_pages(tmp_path, monkeypatch):
+    first_url = LIST_URL.replace("size=50", "page=0")
+    next_url = first_url[:-1] + "1"
+    a, b, c, d, e = [entry(n, attachments=[attachment(n)]) for n in range(1, 6)]
+    first = _issue_303_page(0, [a, b], pages=2, total=4, size=2)
+    # A leaves and E arrives before the next request, so C is skipped.
+    shifted_first = _issue_303_page(0, [b, c], pages=2, total=4, size=2)
+    shifted_next = _issue_303_page(1, [d, e], pages=2, total=4, size=2)
+    served = {first_url: Resp(first_url, shifted_first), next_url: Resp(next_url, shifted_next)}
+    served.update({site.API_BASE + "/attachments/" + A[n]: Resp("x", PDF, kind="application/pdf")
+                   for n in range(1, 6)})
+    page = Page(answers=[Resp(first_url, first)], served=served)
+
+    with pytest.raises(SystemExit):
+        _docs_app(tmp_path, monkeypatch, page, "--all", "--yes")
+    report, written = the_failure_file(tmp_path)
+    assert report["extra"]["list_changed"] is True
+    assert all(ident not in written for ident in (*E.values(), *A.values()))
+    assert [url for url, _ in page.context.request.gets] == [next_url, first_url]
+    assert site.shown_read() is None
+    assert not list((tmp_path / "out").rglob("*.pdf"))
+
+
+@pytest.mark.parametrize("source", [0, 1])
+def test_run_all_stops_when_a_verified_page_becomes_unread(source, tmp_path, monkeypatch):
+    base = LIST_URL.replace("size=50", "page=0")
+    urls = [base[:-1] + str(n) for n in range(3)]
+    entries = _issue_303_entries(100, 3)
+    entries[source] = entry(1, attachments=[attachment(1)])
+    bodies = [_issue_303_page(n, [item], total=3, size=1)
+              for n, item in enumerate(entries)]
+    pdf_url = site.API_BASE + "/attachments/" + A[1]
+    served = {url: Resp(url, body) for url, body in zip(urls, bodies)}
+    served[pdf_url] = Resp(pdf_url, PDF, kind="application/pdf")
+    page = Page(answers=[Resp(urls[0], bodies[0])], served=served)
+    get = page.context.request.get
+
+    def mark_unread(url, **kwargs):
+        response = get(url, **kwargs)
+        # Another session marks the message unread as verification reaches the last page.
+        if len(page.context.request.gets) == 5:
+            changed = dict(bodies[source], content=[dict(entries[source], readAt=None)])
+            served[urls[source]] = Resp(urls[source], changed)
+        return response
+
+    monkeypatch.setattr(page.context.request, "get", mark_unread)
+    with pytest.raises(SystemExit):
+        _docs_app(tmp_path, monkeypatch, page, "--all", "--yes")
+    report, written = the_failure_file(tmp_path)
+    assert report["extra"]["list_changed"] is True
+    assert A[1] not in written and E[1] not in written
+    assert [url for url, _ in page.context.request.gets] == urls[1:] + urls + [urls[source]]
+    assert site.shown_read() is None
+    assert not list((tmp_path / "out").rglob("*.pdf"))
+
+
+def test_a_paged_attachment_is_downloaded_after_its_source_page_is_checked(tmp_path):
+    first_url = LIST_URL.replace("size=50", "page=0")
+    next_url = first_url[:-1] + "1"
+    first = _issue_303_page(0, _issue_303_entries(100, 1), pages=2, total=2, size=1)
+    next_ = _issue_303_page(1, [entry(1, attachments=[attachment(1)])], pages=2, total=2, size=1)
+    pdf_url = site.API_BASE + "/attachments/" + A[1]
+    page = Page(answers=[Resp(first_url, first)], served={
+        first_url: Resp(first_url, first), next_url: Resp(next_url, next_),
+        pdf_url: Resp(pdf_url, PDF, kind="application/pdf"),
+    })
+
+    row, = site.list_documents(page)
+    out = tmp_path / "attachment.pdf"
+    assert site.download_document(page, row["title"], row["date"], out, document_id=row["id"])
+    assert [url for url, _ in page.context.request.gets] == [
+        next_url, first_url, next_url, next_url, pdf_url,
+    ]
+    assert out.read_bytes() == PDF
+
+
+def test_a_single_page_can_return_the_same_messages_in_a_different_order(tmp_path):
+    first = entry(1, attachments=[attachment(1)])
+    second = entry(2, read=None, attachments=[attachment(2)])
+    pdf_url = site.API_BASE + "/attachments/" + A[1]
+    page = Page(answers=[served_list(first, second)], served={
+        LIST_URL: served_list(second, first),
+        pdf_url: Resp(pdf_url, PDF, kind="application/pdf"),
+    })
+
+    row, = site.list_documents(page)
+    assert _download(page, tmp_path, row["id"]) is True
+    assert [url for url, _ in page.context.request.gets] == [LIST_URL, pdf_url]
+    assert (tmp_path / "x.pdf").read_bytes() == PDF
+
+
+@pytest.mark.parametrize("kind", ["identical", "changed", "slow", "reordered", "unfinished"])
+def test_a_tab_refresh_during_the_single_page_check(tmp_path, monkeypatch, kind):
+    first = entry(1, attachments=[attachment(1)])
+    second = entry(2, read=None, attachments=[attachment(2)])
+    pdf_url = site.API_BASE + "/attachments/" + A[1]
+    page = Page(answers=[served_list(first, second)], served={
+        pdf_url: Resp(pdf_url, PDF, kind="application/pdf"),
+    })
+    site.list_documents(page)
+    get = page.context.request.get
+    messages = [first, second]
+    if kind == "changed":
+        messages[0] = dict(first, readAt=None)
+    if kind == "reordered":
+        messages.reverse()
+    answer = served_list(*messages)
+    answer.request = Started(answer.url)
+    body = answer.body
+    waited, reads = [], []
+
+    def read_body():
+        reads.append(sum(waited))
+        return body()
+
+    def refresh(url, **kwargs):
+        if url == LIST_URL:
+            _fire(page, "request", answer.request)
+            _fire(page, "response", answer)
+            if kind not in ("slow", "unfinished"):
+                _fire(page, "requestfinished", answer.request)
+        return get(url, **kwargs)
+
+    def wait(ms):
+        waited.append(ms)
+        assert sum(waited) <= site.PENDING_WAIT_MS
+        if kind == "slow":
+            _fire(page, "requestfinished", answer.request)
+
+    monkeypatch.setattr(answer, "body", read_body)
+    monkeypatch.setattr(page.context.request, "get", refresh)
+    monkeypatch.setattr(page, "wait_for_timeout", wait)
+    out = tmp_path / "x.pdf"
+    if kind in ("changed", "unfinished"):
+        stops(page, "several_lists", lambda p: _download(p, tmp_path))
+        assert [url for url, _ in page.context.request.gets] == [LIST_URL]
+        assert not out.exists()
+    else:
+        assert _download(page, tmp_path) is True
+        assert [url for url, _ in page.context.request.gets] == [LIST_URL, pdf_url]
+        assert out.read_bytes() == PDF
+    if kind == "unfinished":
+        assert sum(waited) == site.PENDING_WAIT_MS and not reads
+    if kind == "slow":
+        assert reads == [site.PENDING_STEP_MS]
+
+
+def test_a_single_page_is_checked_again_before_each_pdf(tmp_path):
+    first = entry(1, attachments=[attachment(1)])
+    second = entry(2, attachments=[attachment(2)])
+    first_url, second_url = [site.API_BASE + "/attachments/" + A[n] for n in (1, 2)]
+    page = Page(answers=[served_list(first, second)], served={
+        LIST_URL: served_list(first, second),
+        first_url: Resp(first_url, PDF, kind="application/pdf"),
+        second_url: Resp(second_url, PDF, kind="application/pdf"),
+    })
+
+    first_row, second_row = site.list_documents(page)
+    assert _download(page, tmp_path, first_row["id"])
+    page.context.request.served[LIST_URL] = served_list(first, dict(second, readAt=None))
+    other = tmp_path / "second"
+    other.mkdir()
+    stops(page, "list_changed", lambda p: _download(p, other, second_row["id"]))
+    assert [url for url, _ in page.context.request.gets] == [LIST_URL, first_url, LIST_URL]
+    assert (tmp_path / "x.pdf").read_bytes() == PDF
+    assert not (other / "x.pdf").exists()
+    assert site.shown_read() is None
+
+
+@pytest.mark.parametrize("query", ["scope=sent", "exampleMode=%69nbox", "sort=createdAt%5Bdesc%5D"])
+def test_a_numbered_list_with_an_unexplained_parameter_is_never_replayed(query):
+    first_url = LIST_URL.replace("size=50", "page=0&" + query)
+    next_url = first_url.replace("page=0", "page=1")
+    first = _issue_303_page(0, _issue_303_entries(100, 10), pages=2, total=11)
+    later = _issue_303_page(1, [entry(1, attachments=[attachment(1)])], pages=2, total=11)
+    page = Page(answers=[Resp(first_url, first)], served={next_url: Resp(next_url, later)})
+
+    stops(page, "list_query_unknown")
+    assert not page.context.request.gets
+
+
+def test_a_read_mark_that_changes_type_on_a_later_page_stops_the_list(monkeypatch):
+    first_url = LIST_URL.replace("size=50", "page=0")
+    next_url = first_url[:-1] + "1"
+    first = _issue_303_page(0, _issue_303_entries(100, 10), pages=2, total=11)
+    read = entry(1, read="2026-03-03", isRead=True, attachments=[attachment(1)])
+    later = _issue_303_page(1, [read], pages=2, total=11)
+    changed = _issue_303_page(1, [dict(read, isRead=1)], pages=2, total=11)
+    page = Page(answers=[Resp(first_url, first)],
+                served={first_url: Resp(first_url, first), next_url: Resp(next_url, later)})
+    get = page.context.request.get
+
+    def read_page(url, **kwargs):
+        response = get(url, **kwargs)
+        if url == next_url:
+            page.context.request.served[url] = Resp(next_url, changed)
+        return response
+
+    monkeypatch.setattr(page.context.request, "get", read_page)
+    stops(page, "list_changed")
+    assert site.shown_read() is None
+
+
+@pytest.mark.parametrize("opens_on", [1, 3], ids=["collection", "verification"])
+def test_a_dialog_that_opens_during_the_last_get_stops_the_list(opens_on, monkeypatch):
+    first_url = LIST_URL.replace("size=50", "page=0")
+    next_url = first_url[:-1] + "1"
+    first = _issue_303_page(0, _issue_303_entries(100, 10), pages=2, total=11)
+    later = _issue_303_page(1, [entry(1, attachments=[attachment(1)])], pages=2, total=11)
+    page = Page(answers=[Resp(first_url, first)],
+                served={first_url: Resp(first_url, first), next_url: Resp(next_url, later)})
+    get = page.context.request.get
+
+    def opens_dialog(url, **kwargs):
+        response = get(url, **kwargs)
+        if len(page.context.request.gets) == opens_on:
+            page.dialog = True
+        return response
+
+    monkeypatch.setattr(page.context.request, "get", opens_dialog)
+    stops(page, "dialog_shown")
+    assert [url for url, _ in page.context.request.gets] == [next_url, first_url, next_url][:opens_on]
+    assert site.shown_read() is None
+    assert page.asked == [("reload", "domcontentloaded")]
+
+
+def test_a_dialog_in_a_frame_that_opens_during_the_last_get_stops_the_list():
+    from types import SimpleNamespace
+
+    first_url = LIST_URL.replace("size=50", "page=0")
+    next_url = first_url[:-1] + "1"
+    first = _issue_303_page(0, _issue_303_entries(100, 10), pages=2, total=11)
+    later = _issue_303_page(1, [entry(1, attachments=[attachment(1)])], pages=2, total=11)
+    page = Page(answers=[Resp(first_url, first)],
+                served={first_url: Resp(first_url, first), next_url: Resp(next_url, later)})
+    frame = SimpleNamespace(evaluate=lambda js: len(page.context.request.gets) == 3,
+                            frame_element=lambda: SimpleNamespace(is_visible=lambda: True),
+                            parent_frame=page.main_frame)
+    page.frames.append(frame)
+
+    stops(page, "dialog_shown")
+    assert [url for url, _ in page.context.request.gets] == [next_url, first_url, next_url]
+    assert site.shown_read() is None
+    assert page.asked == [("reload", "domcontentloaded")]
+
+
+def test_numbered_list_requests_share_a_deadline(monkeypatch, caplog):
+    first_url = LIST_URL.replace("size=50", "page=0")
+    urls = [first_url[:-1] + str(n) for n in range(3)]
+    bodies = [_issue_303_page(n, _issue_303_entries(100 + 10 * n, count))
+              for n, count in enumerate((10, 10, 1))]
+    page = Page(answers=[Resp(first_url, bodies[0])],
+                served={url: Resp(url, body) for url, body in zip(urls, bodies)})
+    get = page.context.request.get
+    now = 0.0
+
+    def slow_get(url, **kwargs):
+        nonlocal now
+        now += 0.75
+        return get(url, **kwargs)
+
+    monkeypatch.setattr(page.context.request, "get", slow_get)
+    monkeypatch.setattr(site, "monotonic", lambda: now, raising=False)
+    monkeypatch.setattr(site, "PAGING_SECONDS", 1, raising=False)
+    with caplog.at_level("INFO", logger=site.log.name):
+        stops(page, "list_paging_timeout")
+    assert page.context.request.gets == [(urls[1], {"max_redirects": 0, "timeout": 1000}),
+                                         (urls[2], {"max_redirects": 0, "timeout": 250})]
+    assert "Reading the AOK Postfach pages" in caplog.text
+    assert site.shown_read() is None
 
 
 @pytest.mark.parametrize("query", ["maxResults=10", "per-page=10", "rows=10", "take=10", "count=10",

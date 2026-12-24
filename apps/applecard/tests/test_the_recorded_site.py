@@ -657,10 +657,13 @@ def test_a_list_refused_during_discovery_writes_which_check_refused_it(browser, 
     in the log that the section was not found, and the tax forms are not
     in a Pilot to be missed. It writes the failure file, which says which
     list and which check, as flags."""
+    from paperpull_core.run_reporting import ListNotRead
+
     page, served = _open(browser, mode="misroute")
     page.goto("https://card.apple.com/")
     app = _app(page, tmp_path)
-    app.cmd_discover(quiet=True)
+    with pytest.raises(ListNotRead):
+        app.cmd_discover(quiet=True)
     files = list(tmp_path.glob("failure-*.json"))
     assert len(files) == 1, files
     report = json.loads(files[0].read_text(encoding="utf-8"))
@@ -1157,3 +1160,72 @@ def test_under_the_panel_discovery_still_stops_where_the_session_ran_out(
 
     assert stopped.value.code == 0, out
     assert "press Resume" in out, out
+
+
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
+@pytest.mark.parametrize("failed_press", [True, False])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode, failed_press):
+    from unittest.mock import Mock
+    from paperpull_core import listing
+    from paperpull_core.testkit import check_partial_listing
+
+    page = SimpleNamespace(url=site.BILLING_URL)
+    app = _app(page, tmp_path)
+    app.paths.last_listing = tmp_path / "last-listing.json"
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    reports = []
+    app.write_failure = lambda *args, **kwargs: reports.append(kwargs["postmortem"])
+
+    control = Mock()
+    control.click.side_effect = TimeoutError
+    monkeypatch.setattr(site, "_step_control", lambda *args: (control, "Tax Documents"))
+
+    def open_section(page, kind, trace):
+        if kind == site.TAX and failed_press:
+            for _ in range(2):
+                assert site._press_step(page, site.SECTION_PATH[kind][-1], trace, kind) is None
+            return False
+        if kind == site.TAX:
+            trace.append({"note": "the list on screen was not taken", "documents_drawn": True})
+        return kind == site.CARD
+
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "goto_section", open_section)
+    monkeypatch.setattr(site, "looks_signed_out", lambda page: False)
+    monkeypatch.setattr(site, "collect_download_docs", lambda page, kind: [
+        site.RawDoc(title="Apple Card Statement", date_text="2025-06-30", kind=site.CARD)])
+
+    check_partial_listing(app, mode)
+    assert reports[0]["refused"][0]["kind"] == site.TAX
+    assert len(app.discovery.data) == 1
+    assert listing.last(app) == listing.STOPPED
+
+
+@pytest.mark.parametrize("count", [None, 2, 0])
+def test_a_section_that_opens_empty_finishes_whole_unless_it_offered_documents(tmp_path, monkeypatch, count):
+    from paperpull_core import listing
+    page = SimpleNamespace(url=site.BILLING_URL)
+    app = _app(page, tmp_path)
+    app.paths.last_listing = tmp_path / "last-listing.json"
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    app.write_failure = lambda *args, **kwargs: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "looks_signed_out", lambda page: False)
+    monkeypatch.setattr(site, "_list_checks", lambda *args: {
+        "documents_drawn": False, "earlier_list_gone": True, "address_agrees": True,
+        "no_savings_back_link": True, "within_its_count": True})
+
+    def open_section(page, kind, trace):
+        if kind != site.TAX:
+            return False
+        if count == 0:
+            site._arrived(page, kind, seconds=0, count=2, trace=trace)
+            trace.append({"note": "the list's link counted none", "kind": kind})
+            return False
+        return site._arrived(page, kind, seconds=0, count=count, trace=trace)
+
+    monkeypatch.setattr(site, "goto_section", open_section)
+    app.cmd_discover(quiet=True, finish=False)
+    assert listing.last(app) == (listing.STOPPED if count else listing.COMPLETE)

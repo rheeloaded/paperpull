@@ -1,39 +1,38 @@
-<!-- Thanks for contributing! Fill in the checklist so this can be merged safely. -->
+## What changed
 
-## What this PR does
+<!-- Link the request or build issue. Say what works, what needs help and who can test. -->
 
-<!-- e.g. "Adds a downloader for Fidelity brokerage statements (13th provider)." -->
+- [ ] New provider, first shell or work in progress
+- [ ] Fix for a provider
+- [ ] Documentation or other change
 
-## Type
+## Results and limitations
 
-- [ ] New provider app
-- [ ] Fix for a provider whose site changed
-- [ ] Docs / other
+<!-- Use "not run" or "not applicable" where needed. No logs, recordings,
+     screenshots, documents, private addresses or account details. -->
 
-## Safety checklist (required)
+- Tested SHA (the exact commit) and operating system
+- Automated results by suite, including failures and skips
+- Live account check (not run, partial, passed or failed), document kinds and scope
+- Limitations, untested paths and help still needed
 
-- [ ] **Read-only.** No code path pays, transfers, redeems, enrolls, disputes,
-      submits a form, or confirms a dialog. New controls are gated by
-      `FORBIDDEN_CONTROL_RE` **and** `SAFE_DOC_CONTROL_RE`, tuned for this
-      provider.
-- [ ] **No credential handling.** The user signs in themselves; the app attaches
-      to that session and only reads. No password/2FA code anywhere.
-- [ ] **No private data committed.** `git status` shows only source, no real
-      `config.json`, no `*-browser-profile/`, no PDFs, CSVs, logs, or state. No
-      real names, account numbers, balances, or personal paths in code,
-      comments, tests, or fixtures.
-- [ ] `tests/` pass (`python -m pytest tests`), including the
-      money/account-control safety tests.
+## Review before sending
 
-## For a new provider
+- [ ] Read-only. No payments, transfers, redemptions, enrollment, disputes,
+      forms, confirmations, read-status or settings changes. Every new press
+      checks context, labels, blocklist and allowlist. Destinations are checked.
+- [ ] Only the person signs in and handles security prompts. No credentials in code.
+- [ ] Reviewed the files and commit history. No real config, profile, personal
+      paths, documents, logs, state, private values or real fixtures.
+- [ ] Ran the required suites and reviewed the changes. Listed any gaps above.
 
-- [ ] Cloned the closest existing app; entry files renamed to `<slug>_*.py`.
-- [ ] Uses a **unique CDP port**, the next one after the highest in `apps/*/config.example.json`.
-- [ ] Added a `config.example.json` (no real paths/owner).
-- [ ] Added the provider to [PROVIDERS.md](../blob/main/PROVIDERS.md).
-- [ ] Verified end-to-end against my real account: `--discover` lists documents,
-      `--pilot` downloads valid PDFs, and a re-run **skips** them (delete-safe).
+## For a provider
 
-## Notes for reviewers
+- [ ] Unique browser port and profile, safe example settings, both tables,
+      country, panel card and tests agree with what is built.
+- [ ] For a shell, no list, presses or downloads. Marked unbuilt and untested.
+- [ ] For a working route, checked the list, opened a small sample for the
+      selected account, checked dates and missing items, verified the files
+      and repeated the pilot to confirm it skips them.
 
-<!-- Anything unusual about this provider: bot detection, SPA session, download mechanism, history/pagination, session quirks. -->
+<!-- Leave unchecked items unchecked. Keep unfinished work in draft for review. -->

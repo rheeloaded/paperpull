@@ -394,7 +394,7 @@ def scroll_full_page(page, rounds: int = 8, delay_ms: int = 600) -> None:
         pass
 
 
-def expand_all(page) -> None:
+def expand_all(page) -> bool:
     """Click 'See more' / 'Show more' / 'View older statements' repeatedly
     to surface anything the page loads on demand. The label is
     checked against the guard before every click."""
@@ -402,6 +402,7 @@ def expand_all(page) -> None:
                      r"^\s*(older|previous)\s+(bills?|statements?)\s*$", re.I)
     for _ in range(30):
         clicked = False
+        failed = False
         for role in ("button", "link"):
             try:
                 loc = page.get_by_role(role, name=pat)
@@ -413,9 +414,11 @@ def expand_all(page) -> None:
                         clicked = True
                         break
             except Exception:
+                failed = True
                 continue
         if not clicked:
-            break
+            return not failed
+    return True
 
 
 @dataclass
@@ -867,7 +870,7 @@ def _held_as(survey: _Survey, iso: str, kind: str) -> list:
     return [c for c in survey.held if c.iso == iso and c.held == kind]
 
 
-def collect_download_docs(page) -> List[RawDoc]:
+def collect_download_docs(page, *, unread=None) -> List[RawDoc]:
     """Read every statement and tax document the page offers, one for each
     date and kind, so a statement and a 1098 of one day are both found.
 
@@ -877,7 +880,8 @@ def collect_download_docs(page) -> List[RawDoc]:
     is counted and left for the next run, and lends no other control its
     date or its kind. So is a control whose two readings disagree on its
     date or its kind, which is left for a person."""
-    expand_all(page)
+    if expand_all(page) is False and unread is not None:
+        unread.append("the list could not be expanded")
     scroll_full_page(page)
     survey = _survey(page)
     by_document: dict = {}

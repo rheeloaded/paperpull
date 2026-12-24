@@ -4,6 +4,7 @@
 'use strict';
 // PaperPull Server, where the panel is in a browser on another computer.
 const SERVER = __SERVER__;
+const UBUNTU = '__UBUNTU__' === 'true';
 // Whether the terms of use are still to be accepted, and which version
 // (gui/app.py). Read as text, so a page served with the placeholders left
 // as they are does not ask.
@@ -63,6 +64,7 @@ let PROVIDERS_BEFORE = [];   // the list a setup was chosen from, to name what i
 let VIEW = '';
 // The wait for a sign-in to finish, waitForSignIn below.
 let SIGNIN_WAIT = null;
+let NOTICE_ON_THIS_PAGE = false;
 const ROUTE = {view: '', app: '', account: ''};
 
 // PaperPull Server signs a session out after hours without use, and the
@@ -306,7 +308,7 @@ function route() {
   // Moving on is having seen how the run ended, and the Run page says the
   // rest, so neither the tab's title nor the link to that page stays.
   tabEnd = '';
-  if (VIEW === 'run' && !$('noticelink').hidden) notice('', '');
+  if ((changed && NOTICE_ON_THIS_PAGE) || (VIEW === 'run' && !$('noticelink').hidden)) notice('', '');
   renderRunbar();
   if (changed) {
     const h = document.querySelector('#view-' + VIEW + ' h1');
@@ -331,7 +333,8 @@ function renderAll() {
 }
 
 // link, the words of a link to the Run page, for a run that ended elsewhere.
-function notice(text, tone, link) {
+function notice(text, tone, link, onThisPage = false) {
+  NOTICE_ON_THIS_PAGE = onThisPage;
   $('noticetext').textContent = text;
   $('noticelink').textContent = link || '';
   $('noticelink').hidden = !link;
@@ -503,8 +506,8 @@ function renderHome() {
       '</section>';
   } else if (n && !groups.needs.length && !groups.ok.length) {
     html += '<section class="card summary" aria-label="Summary">' +
-      '<div class="text"><p class="big">Next, sign in to your first provider</p><p class="muted">Open one below and press ' +
-      'Open sign-in window. You sign in yourself, and PaperPull then saves what that provider keeps online.</p></div></section>';
+      '<div class="text"><p class="big">Next, sign in to your first provider</p><p class="muted">Press Sign in beside a provider below. ' +
+      'You sign in yourself, and PaperPull then saves what that provider keeps online.</p></div></section>';
   } else if (n && !groups.needs.length) {
     html += '<section class="card summary" aria-label="Summary">' +
       '<div class="text"><p class="big">Everything is up to date</p><p class="muted">Nothing is past its usual date. ' +
@@ -952,10 +955,56 @@ function postRun(body, url) {
 // stay to keep the person where they are, sink, an element its output also
 // goes to, onDone, told the exit code, queue, for a run of a round, and
 // then, for a sign-in, the run its page offers next.
+async function checkUbuntuChrome(resume, button) {
+  const dialog = $('dlg-ubuntu-chrome');
+  try {
+    const chrome = await getJSON('/api/ubuntu/chrome');
+    if (chrome.installed) {
+      if (dialog.open) dialog.close();
+      if (resume) resume();
+      else notice('Google Chrome is ready. Press ' + dialog.dataset.signinButton + ' to continue.', 'ok');
+      return;
+    }
+    $('chrome-help').textContent = chrome.help;
+    if (resume) dialog.dataset.signinButton = button;
+    if (!dialog.open) dialog.showModal();
+  } catch (e) { notice(e.message, 'warn'); }
+}
+async function ubuntuQuit() {
+  try {
+    await postJSON('/api/ubuntu/quit', {});
+    const terms = $('dlg-terms');
+    if (terms.open) {
+      terms.querySelectorAll('button').forEach(button => { button.disabled = true; });
+      $('tm-say').textContent = 'PaperPull has quit. You can close this tab.';
+      $('tm-say').hidden = false;
+    } else notice('PaperPull has quit. You can close this tab.', 'ok');
+  } catch (e) { notice(e.message, 'warn'); }
+}
+function watchUbuntuInstall() {
+  const stream = new EventSource('/api/ubuntu/install');
+  stream.onmessage = e => {
+    stream.close();
+    // Keep the run's stream and page elements alive until the run finishes.
+    TERMS_OK = true;
+    document.body.classList.add('ubuntu-install-ended');
+    for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+    const page = $('ubuntu-install-ended');
+    page.textContent = e.data;
+    page.hidden = false;
+    document.title = 'PaperPull';
+    page.focus();
+  };
+  stream.onerror = () => stream.close();
+}
 function startRun(r, action, opts) {
   opts = opts || {};
   if (RUN.state === 'running') {
     notice('Wait for the run on ' + RUN.provider + ' to finish first.', 'warn');
+    return false;
+  }
+  if (UBUNTU && action === 'login' && !opts.chromeChecked) {
+    checkUbuntuChrome(() => startRun(r, action, {...opts, chromeChecked: true}), opts.signinButton);
     return false;
   }
   const app = r.app, account = r.account;
@@ -1009,7 +1058,7 @@ function startRun(r, action, opts) {
   closeMenus();
   // A later run of a round starts on its own, perhaps under a notice the
   // person is reading on another page.
-  if (!(opts.queue && opts.stay)) notice('', '');
+  if (NOTICE_ON_THIS_PAGE || !(opts.queue && opts.stay)) notice('', '');
   tabEnd = '';
   paintTitle();
   if (!opts.stay && location.hash !== '#/run') location.hash = '#/run'; else renderAll();
@@ -1279,6 +1328,7 @@ function rerunStep(run, key, num, after) {
 // its dialog again, and a run that found nobody signed in runs again.
 function signinThen(run) {
   const o = run.outcome || {};
+  if (run.action === 'login') return afterSignIn(run);
   if (o.resume) return {action: 'resume', scope: {}, again: false};
   if (o.relist) return {action: 'all', scope: {}, again: false};
   return {action: run.action, scope: run.scope, again: run.again};
@@ -1324,6 +1374,9 @@ function waitForSignIn() {
                 started: RUN.startedAt, say: RUN.outcome.say};
   SIGNIN_WAIT = wait;
   RUN.outcome.say = 'Sign in to ' + RUN.provider + ' in the window that opened and leave it open.';
+  es.addEventListener('waiting', e => {
+    if (SIGNIN_WAIT === wait && e.data) { wait.instruction = e.data; renderAll(); }
+  });
   es.addEventListener('ended', e => {
     if (SIGNIN_WAIT === wait) signInWaitEnded(wait, e.data);
   });
@@ -1350,9 +1403,15 @@ function signInWaitEnded(wait, how) {
     }
   } else if (how === 'timed_out') {
     notice('PaperPull stopped waiting for your sign-in to ' + wait.provider + '. Once you have signed in, press ' +
-      words + '.', 'warn');
+      words + '.', 'warn', '', true);
   } else if (how === 'no_window') {
-    notice('The sign-in window for ' + wait.provider + ' was closed, so PaperPull stopped waiting.', 'warn');
+    if (wait.started === RUN.startedAt && RUN.outcome) {
+      Object.assign(RUN.outcome, {title: 'Sign-in window closed', say: '', tone: 'warn',
+        opened: false, rerun: false, signin: true});
+    }
+    notice('The sign-in window for ' + wait.provider + ' was closed, so PaperPull stopped waiting.', 'warn', '', true);
+  } else if (how === 'cannot_check') {
+    notice('PaperPull could not check the documents page. ' + wait.instruction + ' Then press ' + words + '.', 'warn', '', true);
   }
   renderAll();
 }
@@ -1525,7 +1584,9 @@ function runOutcome() {
     discover: ['Checked ' + who, RUN.found != null ? many(RUN.found, n) + ' listed. Nothing was downloaded.' : 'Nothing was downloaded. The technical details list what was found.'],
     verify: ['Saved files checked', 'The technical details list each file.'],
     diagnose: ['Support report saved', 'It is in ' + whose(who) + ' Diagnostics folder. Attach the file whose name starts with survey- to a problem report.'],
-    record: ['Recording saved', 'It is in ' + whose(who) + ' Diagnostics folder, ready to attach to a problem report.'],
+    record: ['Recording saved', "It's in " + whose(who) + ' Diagnostics folder. Before you share it, open it and look for ' +
+      'your name, account numbers, addresses or amounts. PaperPull hides what it can, but it can miss some. ' +
+      "Then attach it to the provider's issue on GitHub."],
     rename: ['Preview ready', 'Nothing has been changed. The technical details list every file that would change.'],
     rename_apply: ['Files renamed', 'The technical details list each file.'],
     review_names: rvRenamed(RUN.lines) ? ['Receipts renamed', 'The technical details list each file.']
@@ -1637,8 +1698,12 @@ function renderRun() {
       '<a class="btn btn-s" href="#/">All accounts</a></div></div>';
     if (SIGNIN_WAIT && SIGNIN_WAIT.app === RUN.app && SIGNIN_WAIT.account === RUN.account) {
       const next = RERUN[SIGNIN_WAIT.then.action][0];
-      html += '<div class="keepopen" id="r-waiting" role="status"><span class="spinner sm" aria-hidden="true"></span><p><b>Waiting for you to sign in.</b> ' +
-        esc(next) + ' starts by itself once you have, so there is no need to come back here.</p>' +
+      const instruction = SIGNIN_WAIT.instruction;
+      const waiting = instruction
+        ? esc(instruction) + ' ' + esc(next) + ' starts automatically once the page is ready.'
+        : '<b>Waiting for you to sign in.</b> ' + esc(next) + ' starts by itself once you have, so there is no need to come back here.';
+      html += '<div class="keepopen" id="r-waiting" role="status"><span class="spinner sm" aria-hidden="true"></span><p>' +
+        waiting + '</p>' +
         '<button type="button" class="btn btn-s" data-do="stop-sign-in-wait">Stop waiting</button></div>';
     }
     if ((RUN.saved || []).length) {
@@ -1685,7 +1750,9 @@ function renderRun() {
     }
     if (r && ['diagnose', 'record'].includes(RUN.action) && (o.clean || o.report)) {
       // The server's folder is on the server, so the file comes to the browser.
-      html += '<div class="keepopen"><p>The file holds counts and page states, never text from your account.</p>' +
+      const recording = RUN.action === 'record';
+      html += '<div class="keepopen"><p>' + (recording ? 'Remove or hide anything private before you attach the recording.'
+        : 'The file holds counts and page states, never text from your account.') + '</p>' +
         (SERVER ? '<button type="button" class="btn btn-s" data-do="report-download" data-key="' + key + '" data-action="' +
           esc(RUN.action) + '">' + sv(P.download) + 'Download the file to attach</button>'
           : '<button type="button" class="btn btn-s" data-do="report-reveal" data-kind="' + esc(RUN.action) + '" data-key="' + key + '">' +
@@ -2160,7 +2227,7 @@ async function openWelcome(add) {
   // A copied PaperPull folder brings everything, and typed above it finds
   // its providers. PaperPull Server's folder is its data folder, so there
   // the file is the way in.
-  $('movesay').textContent = SERVER
+  $('movesay').textContent = (SERVER || UBUNTU)
     ? 'On the old computer, use Export history in Settings. Import that file here, and nothing you already have downloads again.'
     : 'Copy your PaperPull folder from the old computer, then type where it is above, and PaperPull finds its providers. ' +
       'No folder to copy? Import a history file, which brings what was downloaded but not the PDFs.';
@@ -2169,6 +2236,13 @@ async function openWelcome(add) {
   }
   if (!$('newroot').value) $('newroot').value = (add ? META.apps_root : PROVIDERS.suggested_root) || '';
   if (add) $('newroot').value = META.apps_root || '';
+  if (UBUNTU) {
+    $('newroot').readOnly = true;
+    $('existinglink').hidden = true;
+    $('newrootlabel').textContent = 'Provider settings and history';
+    $('rootsay').textContent = 'Documents go to ' + (META.documents_root || 'the Documents folder') +
+      '. To choose another folder, open Settings and look for Documents folder.';
+  }
   if (SERVER) {
     $('newroot').readOnly = true;
     $('serverroot').hidden = false; $('rootsay').hidden = true;
@@ -2923,7 +2997,7 @@ function renderSettings() {
     : fresh ? "This copy of PaperPull is its source, and its apps folder holds each provider's template, not your " +
       'documents. Set up from the welcome, or use a folder that already holds your providers.'
     : 'Each provider has a folder of its own in here, holding its documents and its download history.';
-  $('existing').hidden = SERVER || inSample() || META.root_source === 'environment';
+  $('existing').hidden = SERVER || UBUNTU || inSample() || META.root_source === 'environment';
   $('rootinput').value = $('rootinput').value || (fresh ? '' : META.apps_root) || '';
   $('rootinput').placeholder = (META.apps_root || '').startsWith('/') ? '/Users/you/Documents/PaperPull' : 'C:\\Users\\you\\Documents\\PaperPull';
   $('stmove').hidden = inSample();
@@ -3231,7 +3305,10 @@ async function drSave(how) {
   const applyAll = how === 'all';
   const folder = clear ? '' : applyAll ? DR_ROOT : $('drinput').value.trim();
   $('drmsg').textContent = '';
-  if (!clear && !folder) { $('drmsg').textContent = "Paste the folder path first, or press Keep documents in the provider's folder."; return; }
+  if (!clear && !folder) {
+    $('drmsg').textContent = 'Paste the folder path first, or press ' + $('drclear').textContent + '.';
+    return;
+  }
   let d;
   try { d = await postJSON('/api/documents/root', {folder, all: applyAll}); }
   catch (e) { $('drmsg').textContent = e.message; return; }
@@ -3336,7 +3413,9 @@ const DO = {
     // after it, for the sign-in's own page to offer next (signinThen).
     const then = el.dataset.then && RUN.state === 'done' && RUN.app === r.app && RUN.account === r.account
       ? signinThen(RUN) : null;
-    startRun(r, el.dataset.action, Object.assign(scope ? {scope} : {}, then ? {then} : {}));
+    const opts = Object.assign(scope ? {scope} : {}, then ? {then} : {});
+    if (UBUNTU && el.dataset.action === 'login') opts.signinButton = el.textContent.trim();
+    startRun(r, el.dataset.action, opts);
   },
   'restore': el => { const r = rowByKey(el.dataset.key); closeMenus(); if (r) openRestore(r); },
   'rename': el => { const r = rowByKey(el.dataset.key); closeMenus(); if (r) openRename(r); },
@@ -3445,7 +3524,7 @@ const DO = {
   // The same sign-in window as Get help's, opened with no watcher and no Get new documents after it.
   // Nothing the launcher prints is shown here, only the outcome's own words and, when the launcher says
   // it reused a browser already on the port, a plain warning about that.
-  'pm-signin': () => {
+  'pm-signin': el => {
     if (SERVER || !PM_ROW) return;
     const showing = PM_SHOWING, key = keyOf(PM_ROW);
     const said = () => {
@@ -3475,11 +3554,11 @@ const DO = {
           "in that browser for this account's sign-in page, or close it and try again."
         : 'The sign-in window opened.') + warn;
     };
-    if (startRun(PM_ROW, 'login', {stay: true, watch: false, onDone: said})) {
+    if (startRun(PM_ROW, 'login', {stay: true, watch: false, onDone: said, signinButton: (el || $('pm-signin')).textContent.trim()})) {
       $('pm-signsay').textContent = 'Opening the sign-in window. Wait here until it is open.';
     }
   },
-  'sp-signin': () => {
+  'sp-signin': el => {
     if (SERVER) return;
     const said = () => {
       const o = RUN.outcome || {};
@@ -3487,7 +3566,7 @@ const DO = {
         'your documents, then make the report.' : [o.title || 'The sign-in window did not open', o.say].filter(Boolean).join('. ');
       $('sp-log').hidden = Boolean(o.opened);
     };
-    if (startRun(DLG_ROW, 'login', {stay: true, sink: 'sp-log', watch: false, onDone: said})) {
+    if (startRun(DLG_ROW, 'login', {stay: true, sink: 'sp-log', watch: false, onDone: said, signinButton: (el || $('sp-signrow')).textContent.trim()})) {
       $('sp-signsay').textContent = 'Opening the sign-in window. Wait here until it is open.';
     }
   },
@@ -3500,6 +3579,9 @@ const DO = {
   'rc-go': () => { $('dlg-support').close(); startRun(DLG_ROW, 'record'); },
   'sp-failure': () => { if (DLG_ROW) revealFailure(DLG_ROW.app, DLG_ROW.account); },
   'tm-go': () => tmGo(),
+  'ubuntu-quit': () => ubuntuQuit(),
+  'chrome-check': () => checkUbuntuChrome(),
+  'chrome-cancel': () => $('dlg-ubuntu-chrome').close(),
   'request': el => openRequest(el.dataset.kind, el.id === 'w-request' ? W.search.trim() : ''),
   'rq-close': () => $('dlg-request').close(),
   'upd-toggle': () => updSetting(!(UPD && UPD.enabled)),
@@ -3695,7 +3777,7 @@ async function updCheck() {
   try { UPD = await postJSON('/api/update/check', {}); }
   catch (e) { $('updmsg').textContent = e.message; return; }
   UPD_HIDDEN = false;
-  $('updmsg').textContent = UPD.newer ? '' : 'PaperPull is up to date.';
+  $('updmsg').textContent = UPD.newer || UPD.ubuntu_missing ? '' : 'PaperPull is up to date.';
   updRender();
 }
 async function updSetting(on) {
@@ -3723,7 +3805,8 @@ function updRender() {
   const inst = UPD.install || {};
   const win = UPD.edition === 'windows';
   const name = SERVER ? 'PaperPull Server ' : 'PaperPull ';
-  const link = '<a class="btn btn-s btn-sm" href="' + esc(UPD.page) + '" target="_blank" rel="noopener">What’s new</a>';
+  const link = '<a class="btn btn-s btn-sm" href="' + esc(UPD.page) + '" target="_blank" rel="noopener">' +
+    (UBUNTU ? 'Open release' : 'What’s new') + '</a>';
   const btn = (act, label, cls) => '<button class="btn ' + (cls || 'btn-s') + ' btn-sm" type="button" data-do="' + act + '">' + label + '</button>';
   let text = '', html = '', tone = '';
   if (inst.phase === 'downloading') {
@@ -3746,9 +3829,12 @@ function updRender() {
     text = 'The update did not install. ' + why.charAt(0).toUpperCase() + why.slice(1) + '. Nothing was changed.';
     html = (UPD.can_install ? btn('upd-install', 'Try the download from github.com again') : '') + link;
     tone = 'warn';
+  } else if (UPD.ubuntu_missing && !UPD_HIDDEN) {
+    text = 'PaperPull ' + UPD.latest + ' has no Ubuntu package. You have ' + UPD.current + '.';
+    html = link + btn('upd-later', 'Later');
   } else if (UPD.newer && !UPD_HIDDEN) {
     text = name + UPD.latest + ' is available. You have ' + UPD.current + '.' +
-      (SERVER ? ' Settings, under Updates, has the steps that take it.' : '');
+      (UBUNTU ? ' ' + UPD.why : SERVER ? ' Settings, under Updates, has the steps that take it.' : '');
     html = (UPD.can_install ? btn('upd-install', 'Download from github.com', 'btn-p') : '') +
       (SERVER ? '<a class="btn btn-s btn-sm" href="#/settings">The steps</a>' : '') + link + btn('upd-later', 'Later');
   }
@@ -3776,12 +3862,20 @@ function updRender() {
   if (how) {
     const newer = UPD.enabled && UPD.newer && !UPD.can_install;
     how.innerHTML = !newer ? '' : SERVER ? updServerSteps(UPD.latest) : (UPD.why ? '<p class="hint">' + esc(UPD.why) + '</p>' : '');
+    if (UBUNTU && (UPD.newer || UPD.ubuntu_missing)) {
+      how.innerHTML = '<p class="hint">' + (UPD.ubuntu_missing
+        ? 'This release has no Ubuntu package.' : esc(UPD.why)) + '</p>' + link;
+    }
     how.hidden = !how.innerHTML;
   }
   clearTimeout(UPD_TIMER);
   if (inst.phase === 'downloading' || inst.phase === 'checking') UPD_TIMER = setTimeout(updLoad, 700);
 }
+if (UBUNTU) {
+  for (const button of document.querySelectorAll('[data-do="ubuntu-quit"]')) button.hidden = false;
+}
 applyTheme();
+if (UBUNTU) watchUbuntuInstall();
 serverPage();
 placeMove(false);
 load();

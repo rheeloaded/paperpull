@@ -560,3 +560,29 @@ def test_account_tabs_drawn_as_ing_buttons_are_said_and_counted(bank):
     assert census["account_tab_bars"] == 0
     assert census["account_tab_button_links"] == 3
     assert census["account_tab_button_rows"] == 1
+
+
+@pytest.mark.parametrize("reason", ["unmarked", "equivalent"])
+def test_named_home_folder_refuses_unreadable_tabs_in_browser(bank, reason):
+    if reason == "unmarked":
+        bank.mark = "none"
+        folder = ACCOUNTS[1]
+        why = "which account tab is selected cannot be told"
+    else:
+        folder = "Märta"
+        bank.accounts = [ACCOUNTS[0], folder, "Ma\u0308rta"]
+        why = "two account tabs carry the same name"
+    with pytest.raises(site.ListStopped, match=why):
+        site._all_rows(bank.tab_page, {"read_archive": False, "home_account_folder": folder},
+                       fresh=True)
+    assert "rows" not in site._listing
+    assert not any("x=t" in url or "x=d" in url for _method, url in bank.requests)
+
+
+def test_named_home_folder_accepts_no_tab_bar_in_browser(bank):
+    bank.accounts = [ACCOUNTS[0]]
+    bank.bar = "none"
+    rows = site._all_rows(bank.tab_page, {"read_archive": False, "home_account_folder": ACCOUNTS[0]},
+                          fresh=True)
+    assert [(r["title"], r["tab"]) for r in rows] == [("Kontoauszug 01/2031", "")]
+    assert not any("x=t" in url or "x=d" in url for _method, url in bank.requests)

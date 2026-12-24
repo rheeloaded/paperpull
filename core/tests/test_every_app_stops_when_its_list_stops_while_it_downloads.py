@@ -1099,7 +1099,7 @@ def test_a_stop_out_of_a_download_stops_the_loop_at_once(name, stop, tmp_path, m
                         element=element, filtered=True), raw
 
         for attr, value in {
-            "_accounts": lambda *a: [""],
+            "_accounts": lambda page, source, *, require_readable=False: [""],
             "_manual_view_matches": lambda *a: True,
             "_manual_refresh": observe_filter,
             "_manual_identity": lambda *a: identity,

@@ -614,14 +614,53 @@ def test_no_setting_that_names_a_computer_travels_for_any_provider():
     kept home in MACHINE_KEYS or known here to belong to the account."""
     migrate = app_module._migrate_module()
     belongs_to_the_account = {"base_url"}       # UKG's employer address
+    relative_names = {("ing", "home_account_folder")}  # a name inside the document kind
     templates = app_module._templates_root()
     seen = []
     for d in sorted(templates.iterdir()):
         if not (d / "config.example.json").is_file():
             continue
         for key in migrate.settings_allowed(d):
-            if key in belongs_to_the_account:
+            if key in belongs_to_the_account or (d.name, key) in relative_names:
                 continue
             if key.endswith(("_dir", "_folder", "_path", "_file", "_profile", "_url", "_port")):
                 seen.append((d.name, key))
     assert not seen, seen
+
+
+def test_ubuntu_history_import_is_explicit_and_keeps_the_source(panel, tmp_path, monkeypatch):
+    # File work is synchronous in this synthetic panel.
+    async def run_here(fn, *args):
+        return fn(*args)
+    monkeypatch.setattr(app_module.to_thread, "run_sync", run_here)
+    old = old_computer(tmp_path)
+    data = export()
+    snapshot = {p.relative_to(old): p.read_bytes() for p in old.rglob("*") if p.is_file()}
+    monkeypatch.setattr(app_module, "_ubuntu", lambda: True)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "Ubuntu data"))
+    ubuntu_settings = tmp_path / "ubuntu-config/settings.json"
+    monkeypatch.setattr(app_module, "_settings_path", lambda: ubuntu_settings)
+    root = app_module.apps_root()
+    assert not root.exists()
+    assert plan(data)["rows"]
+    assert not root.exists()
+    bring(data)
+    again = bring(data)
+    assert all(row.get("new", 0) == 0 for row in again["rows"])
+    assert (root / "Bank Statements/progress.json").is_file()
+    assert {p.relative_to(old): p.read_bytes() for p in old.rglob("*") if p.is_file()} == snapshot
+
+
+@pytest.mark.parametrize("folder", ["Alex Muster", "", "..", "../outside", "a/b", "a\\b",
+                                     " trailing ", False])
+def test_ing_home_folder_travels_only_as_a_safe_relative_name(folder):
+    migrate = app_module._migrate_module()
+    install = app_module._templates_root() / "ing"
+    cfg = _config(install, "config.example.json")
+    assert "home_account_folder" in migrate.settings_allowed(install)
+    settings = migrate.settings_of(install, {**cfg, "home_account_folder": folder})
+    applied = migrate.settings_to_apply(install, cfg, settings)
+    if folder in ("Alex Muster", "") and isinstance(folder, str):
+        assert applied["home_account_folder"] == folder
+    else:
+        assert "home_account_folder" not in applied

@@ -166,6 +166,7 @@ URLS = {
 }
 
 LOGIN_URL_MARKERS = ["/logon", "/login", "/signin"]
+SIGNED_IN_PATHS = ("/web/auth/dashboard",)
 
 # ---------------------------------------------------------------------------
 # HARD SAFETY GUARD. The personal Chase app's list, and the business words

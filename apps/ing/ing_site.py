@@ -25,6 +25,7 @@ import logging
 import re
 import secrets
 import time as _time
+import unicodedata
 from pathlib import Path
 from typing import Dict, List, Optional
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -911,6 +912,12 @@ def tab_folder(label: str) -> str:
     return account_folder_name(label)
 
 
+def folder_key(name: str) -> str:
+    """Compare folder names, including canonically equivalent spellings on macOS.
+    The spelling on disk and in document keys stays as it was."""
+    return unicodedata.normalize("NFC", name).casefold()
+
+
 def _whole(n) -> bool:
     return type(n) is int and n >= 0
 
@@ -1204,7 +1211,7 @@ def _row_refusal(bar: dict) -> str:
     if any(not f or tab_folder(f) != f for f in folders):
         return "an account tab's name leaves no folder name"
     if (len({label.casefold() for label in labels}) != len(labels)
-            or len({f.casefold() for f in folders}) != len(folders)):
+            or len({folder_key(f) for f in folders}) != len(folders)):
         return "two account tabs carry the same name"
     return ""
 
@@ -1270,7 +1277,7 @@ def _safe_tab(href: str, source: str) -> bool:
     return (_list_area(href) == source and bool(parts.query) and _safe_download(href))
 
 
-def _home_bar(page) -> Optional[dict]:
+def _home_bar(page, *, require_readable: bool = False) -> Optional[dict]:
     """The tabs on a list just opened by its plain address, the home account
     checked against the one remembered, or None when the tabs cannot be
     read.
@@ -1283,13 +1290,15 @@ def _home_bar(page) -> Optional[dict]:
     shown, tabs that cannot be read stop the list instead, since the page
     may show another account. So does a list shown with no tab bar at all,
     since a hidden tab or a bar drawn late reads as none, and the signed-in
-    site may still show the account an earlier run followed."""
+    site may still show the account an earlier run followed. A named home
+    folder also requires readable tabs: without them a child name cannot
+    be ruled out. A list genuinely without tabs remains valid."""
     bar, why = _tabs_or_why(page)
     # A tab followed in this run was read first, so it is seen as well. Read
     # after the tabs, which may set aside a home that was a section's.
     known = bool(_home["stored"] or _home["seen"])
     if bar is None:
-        if known:
+        if known or require_readable:
             raise ListStopped(why)
         _tabs_note.append(why)
         return None
@@ -1298,7 +1307,7 @@ def _home_bar(page) -> Optional[dict]:
             return bar
         raise ListStopped(_TABS_GONE)
     if bar["selected"] is None:
-        if known:
+        if known or require_readable:
             raise ListStopped(_noted(_NOT_TOLD))
         _tabs_note.append(_noted(_NOT_TOLD))
         return None
@@ -1306,7 +1315,7 @@ def _home_bar(page) -> Optional[dict]:
     return bar
 
 
-def _enter_account(page, source: str, tab: str) -> list:
+def _enter_account(page, source: str, tab: str, *, require_readable: bool = False) -> list:
     """With `source`'s list opened by its plain address, have `tab`'s list
     on screen, "" for the home account, and answer the labels of the tabs
     shown (none when there is no tab bar). Every tab is checked on the way:
@@ -1314,9 +1323,9 @@ def _enter_account(page, source: str, tab: str) -> list:
     exactly that tab selected among the same tabs in the same order. Any
     other answer raises ListStopped, and nothing of that list is read.
     For the home account, tabs that cannot be read leave it read as it
-    always was (_home_bar)."""
+    always was unless a named home folder is required (_home_bar)."""
     if not tab:
-        bar = _home_bar(page)
+        bar = _home_bar(page, require_readable=require_readable)
         return bar["labels"] if bar else []
     bar = account_tabs(page)
     if not bar["labels"]:
@@ -1826,12 +1835,16 @@ def _read_area(page, source: str, config: Optional[dict] = None, navigate: bool 
     if navigate:
         required = batch is not None and key in batch["snapshots"]
         if just_opened and not tab:
+            # The plain address was just opened and its tabs read by _accounts.
             opened = True
+            if _list_area(page.url or "") != source:
+                raise ListStopped("the Postbox address opened another page")
         elif not required or not _manual_view_matches(page, tab, source):
             opened = _open_area(page, source, again=again or bool(tab))
             if not opened and account_tabs(page)["labels"]:
                 opened = _open_area(page, source, again=True)
-            _enter_account(page, source, tab)
+            _enter_account(page, source, tab,
+                           require_readable=bool((config or {}).get("home_account_folder")))
         if manual and not tabs_not_read():
             view, seen = _manual_refresh(page, tab, source, required=required, scroll=scroll)
     elif looks_signed_out(page):
@@ -1934,12 +1947,12 @@ def _account(text: str) -> str:
     return m.group(1)[-4:] if m else ""
 
 
-def _accounts(page, source: str) -> List[str]:
+def _accounts(page, source: str, *, require_readable: bool = False) -> List[str]:
     """The accounts `source`'s list is read for, "" for the home account
     first, then every other tab in the order the page shows them. Opens the
     list by its plain address."""
     _open_area(page, source, again=True)
-    bar = _home_bar(page)
+    bar = _home_bar(page, require_readable=require_readable)
     if bar is not None and not bar["labels"]:
         # No row of account tabs at all, which Discover says rather than
         # pass over (no_account_tabs). Tabs seen and not read are noted
@@ -1993,11 +2006,12 @@ _listing: dict = {}
 
 
 def _listing_key(config):
-    return (bool(config.get("include_unread", True)), bool(config.get("read_archive", True)))
+    return (bool(config.get("include_unread", True)), bool(config.get("read_archive", True)),
+            config.get("home_account_folder") or "")
 
 
 def _all_rows(page, config: Optional[dict] = None, fresh: bool = False,
-              navigate: bool = True) -> List[dict]:
+              navigate: bool = True, reserved_home_folders=()) -> List[dict]:
     """The Postbox, and its archive unless read_archive is false, read whole
     or not at all. A part that cannot be read raises ListStopped (or
     SessionExpired), so no listing missing a part is ever kept or called
@@ -2009,18 +2023,24 @@ def _all_rows(page, config: Optional[dict] = None, fresh: bool = False,
     (skipped). A list where no row has a date is not read, and stops."""
     config = config or {}
     key = _listing_key(config)
+    home_folder = config.get("home_account_folder") or ""
+    reserved = set(reserved_home_folders)
     if _guarded_batch is not None:
         if (fresh or not navigate or page is not _guarded_batch["page"]
                 or key != _guarded_batch["key"]):
             raise ListStopped("cannot replace the complete listing during guarded downloads")
+        if reserved.intersection(_listing.get("account_folders", ())):
+            raise ListStopped("another account's folder matches an earlier home account folder")
         return _guarded_batch["rows"]
     now = _time.monotonic()
     if (navigate and not fresh and _listing.get("rows") is not None
             and _listing.get("key") == key
+            and _listing.get("reserved_home_folders") == reserved
             and _listing.get("page") is page
             and now - _listing.get("at", 0) < LISTING_SECONDS):
         return _listing["rows"]
-    _listing.update(undated=0, skipped=dict.fromkeys(SKIPS, 0), accounts=[], no_tabs=[])
+    _listing.update(undated=0, skipped=dict.fromkeys(SKIPS, 0), accounts=[],
+                    account_folders=(), no_tabs=[])
     if navigate:
         _listing.pop("rows", None)
         _listing.pop("page", None)
@@ -2042,7 +2062,14 @@ def _all_rows(page, config: Optional[dict] = None, fresh: bool = False,
     for source in sources:
         # Start each list at its plain address, then read each account in
         # turn. Discover can use a matched filter response for that view.
-        for tab in (_accounts(page, source) if navigate else [""]):
+        accounts = (_accounts(page, source, require_readable=bool(home_folder))
+                    if navigate else [""])
+        if home_folder and any(tab and folder_key(tab_folder(tab)) == folder_key(home_folder)
+                               for tab in accounts):
+            raise ListStopped("home_account_folder matches another account's folder")
+        if any(tab and folder_key(tab_folder(tab)) in reserved for tab in accounts):
+            raise ListStopped("another account's folder matches an earlier home account folder")
+        for tab in accounts:
             area = _read_area(page, source, config, navigate=navigate, scroll=navigate,
                               again=navigate, tab=tab, just_opened=navigate and not tab,
                               manual=navigate and fresh)
@@ -2059,9 +2086,10 @@ def _all_rows(page, config: Optional[dict] = None, fresh: bool = False,
         log.warning("%d document(s) carry no date this app can read, so they are left out",
                     undated_rows)
     # Per account, by its place, never its name (accounts_read).
-    _listing.update(undated=undated_rows, skipped=passed, accounts=list(counts.values()))
+    _listing.update(undated=undated_rows, skipped=passed, accounts=list(counts.values()),
+                    account_folders=tuple(folder_key(tab_folder(tab)) for tab in counts if tab))
     if navigate:
-        _listing.update(rows=rows, at=now, key=key)
+        _listing.update(rows=rows, at=now, key=key, reserved_home_folders=reserved)
         _listing.update(page=page, manual_views=snapshots)
     return rows
 
@@ -2077,6 +2105,11 @@ def accounts_read() -> List[int]:
     account first and then each tab in the order the page shows them. One
     number for a Postbox with no account tabs."""
     return [int(n) for n in (_listing.get("accounts") or [])]
+
+
+def account_folders_read() -> tuple:
+    """Local folder labels of all read tabs, including empty tabs; never reported."""
+    return _listing.get("account_folders", ())
 
 
 def no_account_tabs() -> List[str]:
@@ -2098,22 +2131,24 @@ def _wanted(config: Optional[dict]) -> set:
 
 
 def listed_rows(page, config: Optional[dict] = None, fresh: bool = False,
-                navigate: bool = True) -> List[dict]:
+                navigate: bool = True, reserved_home_folders=()) -> List[dict]:
     """The rows of the kinds document_types keeps, in the listing's order.
     Discover numbers these, and so does each download's look at a recent
     listing, so the two agree on which row is which document."""
     wanted = _wanted(config)
-    return [r for r in _all_rows(page, config, fresh=fresh, navigate=navigate)
+    return [r for r in _all_rows(page, config, fresh=fresh, navigate=navigate,
+                                     reserved_home_folders=reserved_home_folders)
             if r["category"] in wanted]
 
 
 def collect_documents(page, keep=None, config: Optional[dict] = None,
-                      navigate: bool = True) -> List[dict]:
+                      navigate: bool = True, reserved_home_folders=()) -> List[dict]:
     """Every PDF the Postbox and its archive list, newest first. `keep` is
     the run's scope predicate over year labels. Which kinds are kept
     follows document_types in the config. With navigate false only the
     list on screen is read, as Diagnose reads it."""
-    rows = [r for r in listed_rows(page, config, fresh=True, navigate=navigate)
+    rows = [r for r in listed_rows(page, config, fresh=True, navigate=navigate,
+                                    reserved_home_folders=reserved_home_folders)
             if keep is None or keep(r["date"][:4])]
     rows.sort(key=lambda r: r["date"], reverse=True)
     log.info("Postbox: %d PDF(s)", len(rows))
@@ -2136,7 +2171,8 @@ def answers_its_list(page) -> bool:
 
 def resolve_item(page, title: str, date: str, account: str, occurrence: int = 0,
                  item_id: str = "", *, category: str, number_rows, twins: int = 1,
-                 config: Optional[dict] = None, tab: str = "") -> Optional[dict]:
+                 config: Optional[dict] = None, tab: str = "",
+                 reserved_home_folders=()) -> Optional[dict]:
     """The document's own row of a recent listing, or None when the listing
     no longer shows it.
 
@@ -2151,7 +2187,7 @@ def resolve_item(page, title: str, date: str, account: str, occurrence: int = 0,
     (`twins`). Anything less raises NotToldApart rather than guess. A row
     is its document's only under the same account tab (`tab`, "" for the
     home account)."""
-    rows = listed_rows(page, config)
+    rows = listed_rows(page, config, reserved_home_folders=reserved_home_folders)
     numbers = number_rows(rows)
     alike = [i for i, r in enumerate(rows)
              if r["title"] == title and r["date"] == date and r["account"] == account
@@ -2334,7 +2370,8 @@ def _note_downloaded_row(page, row, config):
 def download_document(page, title: str, date: str, out_path: Path, occurrence: int = 0,
                       item_hint: str = "", client_hint: str = "", account: str = "", *,
                       category: str, number_rows, twins: int = 1,
-                      config: Optional[dict] = None, tab: str = "") -> str:
+                      config: Optional[dict] = None, tab: str = "",
+                      reserved_home_folders=()) -> str:
     """Save one document, and answer the id of the row it came from, or ""
     when nothing was saved for it, since it was over the size limit or was
     refused while the list still reads.
@@ -2359,7 +2396,7 @@ def download_document(page, title: str, date: str, out_path: Path, occurrence: i
     after the list is read again."""
     row = resolve_item(page, title, date, account, occurrence, item_id=item_hint,
                        category=category, number_rows=number_rows, twins=twins,
-                       config=config, tab=tab)
+                       config=config, tab=tab, reserved_home_folders=reserved_home_folders)
     if row is None:
         raise RuntimeError("the Postbox no longer lists this document")
     for _attempt in range(2):

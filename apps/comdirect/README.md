@@ -130,9 +130,9 @@ How the app holds to that:
   not exactly Alle, Alle Dokumente, All or All documents, a chosen radio
   button not labeled so, or a ticked tick box, around the list, stops it. No other
   field is read: never a password, a code, a name or a field in a
-  dialog. A dialog shown anywhere on the page, a sign-in or a code asked
-  again say, stops the run, and Diagnose, before anything more of the
-  page is read.
+  dialog. A modal, an alert dialog, a dialog fixed on screen or covering
+  the window or list, or a dialog asking for a one-time code stops the
+  run and Diagnose before anything more of the page is read.
   Where no document row shows, whether a dialog does or not, the run says
   that no document list is showing, so the PostBox is probably not open yet,
   and to open it yourself, enter the TAN comdirect asks for there (it asks
@@ -174,15 +174,15 @@ download marks a document read at comdirect is not known.
 
 1. Install PaperPull from the [latest release](https://github.com/rheeloaded/paperpull/releases/latest).
 2. On Accounts, click **Add a provider**, tick **comdirect** and open its
-   row. Click **Open sign-in window**. PaperPull then says Get new documents starts
-   by itself once you have signed in, which would download **every**
-   document in scope. For a first test, press **Stop waiting** before you
-   sign in. Then sign in yourself and answer any code comdirect sends.
-3. Open the **PostBox** in that window and leave it there. Clear any period
+   row. Click **Open sign-in window**. PaperPull waits for you to sign in
+   and open the PostBox before starting Get new documents, which would
+   download **every** document in scope. For a first test, press **Stop
+   waiting** before you sign in. Then sign in yourself and answer any code
+   comdirect sends.
+3. Open the **PostBox** in that window, enter the TAN if comdirect asks for
+   it and leave the tab open when the documents show. Clear any period
    or document type filter there first, and leave one document unread, so
-   Diagnose's count of unread rows can be checked. If a run starts
-   before you have opened the PostBox, it stops harmlessly and records
-   nothing; open the PostBox and press **Get new documents**.
+   Diagnose's count of unread rows can be checked.
 4. In PaperPull, open **More**, then **Get help**, and press **Make the report**. It
    presses nothing and asks for nothing. It writes
    `Diagnostics/diagnose-documents.json` and a `survey-diagnose-*.json`

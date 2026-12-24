@@ -516,6 +516,16 @@ def test_a_press_with_a_guard_not_of_the_six_is_refused():
 # Addresses
 # ---------------------------------------------------------------------------
 
+def test_record_reads_on_the_signed_in_dashboard():
+    from paperpull_core import recorder
+
+    rec = recorder.Recorder(None, is_safe_url=site.is_safe_url,
+                            signed_in_paths=getattr(site, "SIGNED_IN_PATHS", ()))
+    assert not rec._page_at_sign_in(site.DOCUMENTS_URL)
+    assert rec._page_at_sign_in(BASE + "/web/auth/logon")
+    assert rec._page_at_sign_in(BASE + "/web/auth/dashboard#/logon")
+
+
 def test_url_guards():
     assert site.is_safe_url(BASE + "/web/auth/dashboard")
     for bad in ("http://secure.chase.com/x", "https://www.chase.com/", "https://chase.com/",
