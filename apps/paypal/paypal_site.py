@@ -1963,17 +1963,17 @@ def _index_in(reports, ref: Period) -> int:
     return -1
 
 
-def has_other_cutoff(view: Reports, ref: Period) -> bool:
-    """Whether the checked list names competing reports for the same days."""
+def ready_periods_for_days(view: Reports, ref: Period) -> set[Period]:
+    """Which ready periods in the checked list cover these days."""
+    periods = set()
     if not ref.start:
-        return False
+        return periods
     for rows, _ in view.forward_pages or view.pages:
         for row in rows:
             _, other = read_row(row)
-            if (other and (other.start, other.end) == (ref.start, ref.end)
-                    and other.end_time != ref.end_time):
-                return True
-    return False
+            if other and (other.start, other.end) == (ref.start, ref.end):
+                periods.add(other)
+    return periods
 
 
 # The words of each row of the drawn list in order, read the way a person
@@ -2081,8 +2081,14 @@ def choose_row(rows, ref: Period, *, allow_extra_time: bool = True) -> Tuple[int
     return named[0][0], named[0][1], ""
 
 
+@dataclass(frozen=True)
+class ReportRequest(DocumentRequest):
+    end_time: str = ""
+    competing_cutoff: bool = False
+
+
 def statement_request(page, ref: Period, view: Reports,
-                      rivals=()) -> Tuple[Optional[DocumentRequest], str]:
+                      rivals=()) -> Tuple[Optional[ReportRequest], str]:
     """Everything up to the press, for the business statement `ref` names,
     or None and why not, in words of this app's own.
 
@@ -2116,10 +2122,16 @@ def statement_request(page, ref: Period, view: Reports,
         return None, NO_ROWS
     # A date-only report can use a timed row when the list omitted the time.
     # A separately listed timed report for those days makes that unsafe.
-    allow_extra_time = bool(ref.end_time) or not has_other_cutoff(view, ref)
+    competing = bool(ready_periods_for_days(view, ref) - {ref})
+    allow_extra_time = bool(ref.end_time) or not competing
     chosen, level, why = choose_row(rows, ref, allow_extra_time=allow_extra_time)
     if chosen < 0:
         return None, why
+    read_cutoff = not ref.end_time and allow_extra_time
+    clocks = ref.printed_end_times(rows[chosen]) if read_cutoff else set()
+    if len(clocks) > 1:
+        return None, "the row names more than one end time"
+    end_time = ref.end_time or next(iter(clocks), "")
     row = page.locator("table tbody tr").nth(chosen)
     controls = row.locator("button, a[href], [role='button'], [role='link']")
     try:
@@ -2140,15 +2152,18 @@ def statement_request(page, ref: Period, view: Reports,
         # drawn again since it was chosen can hold another statement in the
         # same place, one that ends on the same day included, and a control
         # can be given another label.
-        if choose_row(_drawn_rows(page), ref, allow_extra_time=allow_extra_time)[:2] != (chosen, level):
+        current = _drawn_rows(page)
+        if (choose_row(current, ref, allow_extra_time=allow_extra_time)[:2] != (chosen, level)
+                or (read_cutoff and ref.printed_end_times(current[chosen]) != clocks)):
             raise RuntimeError("the rows no longer choose this statement's row")
         if not is_download_control(*read_twice(control)) or not is_plain_press(control):
             raise RuntimeError("the control no longer reads as its Download")
         view.require_load(page)
         control.click(timeout=8000)
 
-    return DocumentRequest(trigger=press, expect=ref.identity(), rivals=tuple(rivals),
-                           close_new_tabs=True, hints=(DOWNLOAD,)), ""
+    return ReportRequest(trigger=press, expect=ref.identity(), rivals=tuple(rivals),
+                         close_new_tabs=True, hints=(DOWNLOAD,), end_time=end_time,
+                         competing_cutoff=competing), ""
 
 
 def is_reports_file(href: str) -> bool:

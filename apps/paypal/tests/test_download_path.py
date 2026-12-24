@@ -127,8 +127,8 @@ def _app(tmp_path, monkeypatch, handed=None):
 
     def request(page, ref, view, rivals=()):
         pressed.append(ref)
-        return (delivery.DocumentRequest(trigger=lambda: None, expect=ref.identity(),
-                                         rivals=tuple(rivals), close_new_tabs=True), "")
+        return (site.ReportRequest(trigger=lambda: None, expect=ref.identity(),
+                                   rivals=tuple(rivals), close_new_tabs=True), "")
     monkeypatch.setattr(site, "statement_request", request)
     monkeypatch.setattr(site, "taken_from_the_page", lambda page, out: handed)
     return app, failures, pressed

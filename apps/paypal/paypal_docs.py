@@ -519,29 +519,34 @@ class App:
         return 0
 
     def _carry_saved_report(self, doc, ref, report_hrefs) -> Optional[str]:
-        """Carry forward a saved report once its PDF names the cutoff the old
-        record omitted. Keep its file and move its progress to the new key."""
+        """Carry forward a saved report when its PDF names the cutoff or
+        the list has only one report for its days."""
         if self.progress.get(doc.key) is not None:
             return None
         days = site.Period(start=ref.start, end=ref.end)
+        days_href = days.href()
         old_key = Document(title=days.title(), category=doc.category,
                            date=doc.date, account=doc.account).key
         saved = self.progress.get(old_key)
-        if not saved or saved.get("href") != days.href():
+        if not saved or saved.get("href") != days_href:
             return None
         if not (saved.get("downloaded_ok") or saved.get("state") in
                 (State.COMPLETED.value, State.PDF_VERIFIED.value)):
             return None
         path = saved.get("pdf_path")
-        if not isinstance(path, str) or not path:
-            return None
-        if ref.printed_end_times(receipt_pdf.pdf_text(Path(path))) != {ref.end_time}:
+        clocks = ref.printed_end_times(receipt_pdf.pdf_text(Path(path))) \
+            if isinstance(path, str) and path else set()
+        if clocks:
+            if clocks != {ref.end_time}:
+                return None
+        elif any(href != doc.href and (href == days_href or href.startswith(f"{days_href}T"))
+                 for href in report_hrefs):
             return None
         self.progress.update(doc.key, dict(saved, title=doc.title, href=doc.href,
                                            period=doc.period), save=False)
         self.progress.data.pop(old_key)
         self.progress.save(backup=True)
-        if days.href() not in report_hrefs:
+        if days_href not in report_hrefs:
             self.discovery.data.pop(old_key, None)
         elif self.discovery.get(old_key) is not None:
             self.discovery.update(old_key, {"state": State.DISCOVERED.value}, save=False)
@@ -1041,6 +1046,15 @@ class App:
         nothing usable came, and None when it is already recorded, a wrong
         document refused or a statement kept for review."""
         view = self._whole_reports(page, self._business_view(page))
+        # Resume can have an old date-only reference to the only ready report
+        # for these days. A newer cached reference already has its own turn.
+        if self.stats.get("mode") == "resume" and ref.start and not ref.end_time:
+            ready = site.ready_periods_for_days(view, ref)
+            if len(ready) == 1:
+                current, = ready
+                href = current.href()
+                if not any((rec or {}).get("href") == href for rec in self.discovery.data.values()):
+                    ref = current
         same_day, near = self._business_rivals(ref)
         # Checked against the statements ending on its last day, or with none,
         # against those either side ending on other days.
@@ -1090,13 +1104,13 @@ class App:
         refused_note, unchecked_note = REFUSED_NOTE, UNCHECKED_NOTE
         if told is not None and told.outcome == identity.VERIFIED:
             # The day checks cannot tell reports covering the same days apart.
-            competing = site.has_other_cutoff(view, ref)
-            if ref.end_time or competing:
+            end_time, competing = request.end_time, request.competing_cutoff
+            if end_time or competing:
                 clocks = ref.printed_end_times(receipt_pdf.pdf_text(out_path))
-                if clocks and ref.end_time not in clocks:
+                if clocks and end_time not in clocks:
                     told = identity.Verdict(identity.REFUSED, ("period",))
                     refused_note = CUTOFF_REFUSED_NOTE
-                elif len(clocks) > 1 or (competing and not clocks):
+                elif len(clocks) > 1 or (end_time and competing and not clocks):
                     told = identity.Verdict(identity.UNCHECKED, ("period",))
                     unchecked_note = CUTOFF_UNCHECKED_NOTE
         verdict = told.outcome if told is not None else identity.UNCHECKED

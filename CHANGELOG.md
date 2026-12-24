@@ -15,6 +15,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   ranges with no spaces around the dash.
 - PayPal checks report end times before filing and recognizes previously
   saved reports after an upgrade.
+- PayPal checks end times shown in the table, files date-only reports beside
+  timed ones, and keeps report progress through an upgrade.
 
 ## [0.82.0] - 2026-12-23
 
