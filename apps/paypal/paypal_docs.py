@@ -42,7 +42,6 @@ from paperpull_core.run_reporting import (NEW_LIST_NOTE, NOTHING_OPENED, NOTHING
                                           after_sign_in, lists_what_it_saved, not_signed_in, report_run_result)
 
 import argparse
-import errno
 import logging
 import random
 import re
@@ -1118,10 +1117,8 @@ class App:
         could not be checked, a scan or one known only by the day it was
         made, and one naming a statement that ends on the same day as plainly
         as its own each go to Manual Review with a note saying which (`note`,
-        one of the *_NOTE tuples). One that cannot be moved there is copied
-        there and then removed, so it is never left in the archive under its
-        name. When it cannot be removed either, its record points at it where
-        it still is and says so."""
+        one of the *_NOTE tuples). If the move fails with the source still
+        in place, its record points there and asks the user to move it."""
         why, word, failed = note
         review = unique_path(self.paths.manual_review, out_path.name,
                              self.config["max_path_length"])
@@ -1132,13 +1129,11 @@ class App:
             kept, left = changed.kept, False
         except OSError as error:
             log.info("could not move the statement to Manual Review: %s", type(error).__name__)
-            kept, left = self._copy_held_statement(out_path, review)
+            kept, left = None, True
         if left:
             doc.pdf_path, doc.pdf_filename = str(out_path), out_path.name
             why += (", and it could not be safely removed from where it was saved, so it is "
                     "still there under the name it would have been filed by")
-            if kept is not None:
-                why += ", with a copy in Manual Review"
         elif kept is None:
             doc.pdf_path = doc.pdf_filename = ""
             why += ", and it could not be moved to Manual Review, so it was not kept"
@@ -1155,25 +1150,6 @@ class App:
             print("  %s. A later run takes it again." % why)
         else:
             print("  %s, so it was put in Manual Review rather than filed." % why)
-
-    def _copy_held_statement(self, source, review) -> tuple[Optional[Path], bool]:
-        """Return the review copy, if any, and whether the statement stayed in the archive."""
-        try:
-            kept = receipt_pdf.move_to_review(source, review, self.config["max_path_length"],
-                                              copy_only=True)
-        except ReviewSourceChanged as changed:
-            return changed.kept, False
-        except OSError as error:
-            if error.errno == errno.ENOTSUP:
-                return None, True
-            log.info("could not copy the statement to Manual Review: %s", type(error).__name__)
-            kept = None
-        try:
-            source.unlink()
-        except OSError as error:
-            log.info("left the statement where it was saved: %s", type(error).__name__)
-            return kept, True
-        return kept, False
 
     def download_one(self, page, doc: Document, filename: str):
         """Save one statement. For a personal account the site layer asks

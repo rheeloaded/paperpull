@@ -392,6 +392,41 @@ def test_a_download_keeps_its_name_in_manual_review(tmp_path, monkeypatch, zippe
     assert review(first) == original
 
 
+def test_review_retry_skips_a_name_kept_for_another_document(tmp_path, monkeypatch):
+    sonic = fixtures(monkeypatch, "sonic", "test_bills")
+    app = sonic._app(tmp_path, monkeypatch, sonic.Page())
+    source = tmp_path / "Bill.pdf"
+    source.write_bytes(b"the incoming file")
+    target = app.paths.manual_review / source.name
+    target.write_bytes(b"already here")
+    reserved = target.with_name("Bill (2).pdf")
+    app.progress.update("another bill", {"pdf_path": str(reserved)})
+
+    kept = receipt_pdf.move_to_review(source, target, 240)
+
+    assert kept == target.with_name("Bill (3).pdf")
+    assert kept.read_bytes() == b"the incoming file" and not reserved.exists()
+    assert target.read_bytes() == b"already here" and not source.exists()
+
+
+def test_an_index_path_header_edit_keeps_its_reservations_after_restart(tmp_path, monkeypatch):
+    sonic = fixtures(monkeypatch, "sonic", "test_bills")
+    app = sonic._app(tmp_path, monkeypatch, sonic.Page())
+    folder = app.paths.folder_for("Statement")
+    index_only = folder / "Index.pdf"
+    progress_only = folder / "Progress.pdf"
+    app.index_csv.append_rows([{"PDF Filename": index_only.name, "PDF Full Path": str(index_only)}])
+    app.progress.update("another bill", {"pdf_path": str(progress_only)})
+    assert storage.unique_path(folder, index_only.name) != index_only
+    path = app.index_csv.path
+    path.write_bytes(path.read_bytes().replace(b"PDF Full Path", b"My path", 1))
+
+    sonic._app(tmp_path, monkeypatch, sonic.Page())
+
+    assert storage.unique_path(folder, index_only.name) == folder / "Index (2).pdf"
+    assert storage.unique_path(folder, progress_only.name) == folder / "Progress (2).pdf"
+
+
 def test_sharp_s_and_double_s_are_distinct_download_names(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "platform", "darwin")
     assert storage.unique_path(tmp_path, "Strasse.pdf", held={"Straße.pdf"}).name == "Strasse.pdf"

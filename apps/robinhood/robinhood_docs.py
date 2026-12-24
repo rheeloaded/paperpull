@@ -1223,8 +1223,7 @@ class App:
                 self._to_review_unrecorded(
                     doc, out_path, target,
                     "Rendered from HTML with too little text to tell it from another "
-                    f"account's statement, so it was not taken as the {doc.account.lower()} one. "
-                    "Moved to Manual Review, and not recorded as done.",
+                    f"account's statement, so it was not taken as the {doc.account.lower()} one.",
                     "Too little text to check", "the rendered statement has too little text")
                 return
             twin = (self._other_accounts_statement(doc, digest, text_digest, spaced_digest)
@@ -1336,22 +1335,29 @@ class App:
             return key, rec
         return None
 
-    def _refuse_other_year(self, doc: Document, path: Path, target: Path,
-                           listed: str, printed: str) -> None:
-        """A form listed for one tax year that prints another goes to Manual
-        Review. The record keeps no path, so the copy there never counts as
-        done, and the next run asks for it again."""
+    def _move_for_review(self, path: Path, target: Path) -> tuple[Optional[Path], str]:
         quarantine = unique_path(self.paths.manual_review, target.name,
                                  self.config["max_path_length"])
         try:
             quarantine = receipt_pdf.move_to_review(
                 path, quarantine, self.config["max_path_length"], filename=target.name)
+        except shared_folder.ReviewSourceChanged as changed:
+            quarantine = changed.kept
+            if quarantine is None:
+                return None, "The source changed before a file reached Manual Review."
         except OSError as e:
             log.info("could not move the document to manual review: %s", type(e).__name__)
-            _clear(path)
-            quarantine = None
-        said = (f"Listed for tax year {listed}, and the form prints {printed}. Moved "
-                "to Manual Review, and neither year is recorded as done.")
+            return path, "Could not move it to Manual Review. It is still in the original folder."
+        return quarantine, "Moved to Manual Review."
+
+    def _refuse_other_year(self, doc: Document, path: Path, target: Path,
+                           listed: str, printed: str) -> None:
+        """A form listed for one tax year that prints another goes to Manual
+        Review. The record keeps no path, so the copy there never counts as
+        done, and the next run asks for it again."""
+        quarantine, where = self._move_for_review(path, target)
+        said = (f"Listed for tax year {listed}, and the form prints {printed}. "
+                f"{where} Neither year is recorded as done.")
         doc.notes = (doc.notes + "; " if doc.notes else "") + said
         doc.pdf_path = str(quarantine) if quarantine else ""
         doc.pdf_filename = quarantine.name if quarantine else ""
@@ -1425,8 +1431,7 @@ class App:
         statement goes to Manual Review, and is not recorded as done."""
         whose = (self._account_of(other) or "individual").lower()
         said = (f"The same statement as the {whose} one saved for {doc.date or 'no date'}, "
-                f"so it is that statement and not a {doc.account.lower()} one. Moved to "
-                "Manual Review, and not recorded as done.")
+                f"so it is that statement and not a {doc.account.lower()} one.")
         self._to_review_unrecorded(doc, path, target, said, "Another account's statement",
                                    "the file is another account statement")
         self.stats["wrong_document"] = self.stats.get("wrong_document", 0) + 1
@@ -1441,15 +1446,8 @@ class App:
         check among them, leaves one more copy in Manual Review each run,
         named apart by unique_path. It is left so, since a copy kept as done
         could be another account's statement."""
-        quarantine = unique_path(self.paths.manual_review, target.name,
-                                 self.config["max_path_length"])
-        try:
-            quarantine = receipt_pdf.move_to_review(
-                path, quarantine, self.config["max_path_length"], filename=target.name)
-        except OSError as e:
-            log.info("could not move the document to manual review: %s", type(e).__name__)
-            _clear(path)
-            quarantine = None
+        quarantine, where = self._move_for_review(path, target)
+        said += f" {where} The statement is still due."
         doc.notes = (doc.notes + "; " if doc.notes else "") + said
         doc.pdf_path = str(quarantine) if quarantine else ""
         doc.pdf_filename = quarantine.name if quarantine else ""

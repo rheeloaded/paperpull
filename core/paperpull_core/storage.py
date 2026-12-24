@@ -2395,8 +2395,8 @@ def unique_path(directory: Path, filename: str, max_path_length: int = 240,
     A download also keeps names the index or progress gives to another
     document. Pass the document's progress key as `owner` for a companion
     whose name is built as plain text. `also_owned_by` gives other progress
-    keys verified to hold the same document. Rename can supply names in `held`
-    or pass a function that checks a candidate against the recorded names.
+    keys verified to hold the same document. A set of names in `held` adds
+    to the recorded names. Rename can pass its own recorded-name check.
 
     `ignoring` is the file being renamed, as a path, which does not stand
     in its own way in the folder it is in. Given as a name alone it is a
@@ -2415,15 +2415,15 @@ def unique_path(directory: Path, filename: str, max_path_length: int = 240,
     else:
         own = ignoring if directory == base else ""
     existing.discard(_collision_name(own or ""))
-    paths = _paths_for(base) if held is None else None
+    paths = _paths_for(base) if not callable(held) else None
     is_held = held if callable(held) else None
+    if held is not None and not callable(held):
+        existing.update(_collision_name(name) for name in held)
     owner = document_digest(owner) or getattr(filename, "document_key", "")
     if paths is not None:
         if not owner and isinstance(ignoring, PurePath):
             owner = paths._selected_names.get(_folder_key(ignoring), "")
         is_held = paths._recorded_names(directory, owner, also_owned_by)
-    elif held is not None and not callable(held):
-        existing.update(_collision_name(name) for name in held)
 
     def taken(name):
         return name in existing or (is_held is not None and is_held(name))
@@ -3216,9 +3216,9 @@ class CsvFile:
     def _rows_for_names(self) -> List[dict]:
         """Read the ledger and its pending rows without writing either."""
         kept = self._kept()
-        return self._read_rows(self._not_written(kept) if kept else [])
+        return self._read_rows(self._not_written(kept) if kept else [], for_names=True)
 
-    def _read_rows(self, waiting, *, offset=0) -> List[dict]:
+    def _read_rows(self, waiting, *, offset=0, for_names=False) -> List[dict]:
         rows = []
         if self.path.exists():
             index = "PDF Full Path" in self.columns
@@ -3233,6 +3233,17 @@ class CsvFile:
                     # the existing index header no longer matches them.
                     reader.fieldnames = self._append_columns()
                     f.seek(offset)
+                elif for_names and index and columns and "PDF Full Path" not in columns:
+                    # A single renamed header still identifies the path
+                    # column for the name ledger. Leave the CSV as it was.
+                    expected = set(self.columns) - {DOCUMENT_KEY_COLUMN}
+                    header = set(columns) - {DOCUMENT_KEY_COLUMN}
+                    extra = header - expected
+                    if expected - header == {"PDF Full Path"} and len(extra) == 1:
+                        changed = extra.pop()
+                        if columns.count(changed) == 1:
+                            reader.fieldnames = ["PDF Full Path" if c == changed else c
+                                                 for c in columns]
                 rows = [read_stored_row(r) for r in reader]
         return rows + [{c: read_stored(e["row"].get(c, "")) for c in self._append_columns()}
                        for e in waiting]

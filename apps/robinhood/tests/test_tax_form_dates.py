@@ -383,6 +383,32 @@ def test_a_form_listed_for_one_year_that_prints_another_goes_to_manual_review(tm
     assert app.stats["wrong_document"] == 1
 
 
+@pytest.mark.parametrize("tax_form", [False, True])
+def test_a_review_move_does_not_delete_a_replacement_at_the_source(tmp_path, monkeypatch, tax_form):
+    app = _app(tmp_path)
+    doc = _listed("2021")
+    path = tmp_path / "file.pdf"
+    path.write_bytes(b"the incoming file")
+
+    def changed(source, target, *args, **kwargs):
+        source.replace(target)
+        source.write_bytes(b"a later file")
+        raise robinhood_docs.shared_folder.ReviewSourceChanged(target)
+
+    monkeypatch.setattr(robinhood_docs.receipt_pdf, "move_to_review", changed)
+    if tax_form:
+        app._refuse_other_year(doc, path, path, "2021", "2022")
+    else:
+        app._to_review_unrecorded(doc, path, path, "Could not check this statement.",
+                                  "Unchecked", "the statement could not be checked")
+
+    assert path.read_bytes() == b"a later file"
+    kept = app.paths.manual_review / path.name
+    assert kept.read_bytes() == b"the incoming file"
+    assert app.index_csv.read_all()[-1]["PDF Full Path"] == str(kept)
+    assert app.progress.get(doc.key)["pdf_path"] == ""
+
+
 def test_a_form_saved_under_its_year_is_not_kept_again_from_an_undated_listing(tmp_path, monkeypatch):
     app = _app(tmp_path)
     saved = _listed("2022")
