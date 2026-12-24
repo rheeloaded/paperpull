@@ -329,10 +329,16 @@ class _Homes:
     def flat_outer(self, home: Path, path: Path) -> Optional[Path]:
         """The deepest outer FlatRoot home holding `path` when `home` is a
         child folder inside it (for example a pattern folder named like a kind
-        folder, such as 'Tax Documents' under kind_folders: false), or None."""
+        folder, such as 'Tax Documents' under kind_folders: false), or None.
+
+        Returns None when `home` itself is already a FlatRoot (such as a
+        per-account folder in `account_documents_dirs` nested inside an older
+        parent FlatRoot recorded in `documents-folders-flat.json`)."""
         real = self._where(path)
         inner = self._where(home)
         if real is None or inner is None:
+            return None
+        if any(where == inner and _flat(where) for _outer, where in self._pairs):
             return None
         found = None
         for outer, where in self._pairs:
