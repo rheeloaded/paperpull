@@ -1,7 +1,9 @@
 """A list is taken only when it is whole and the tab stayed on the site, the
 reports keep no word of the account, and Rename follows what a download wrote.
 Every id, name and amount here is invented."""
+import csv
 import json
+import shutil
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -204,18 +206,66 @@ def test_diagnose_writes_and_prints_no_name(tmp_path, monkeypatch, capsys):
             assert word not in text, word
 
 
-def test_the_pilot_report_shows_the_persons_own_titles_and_files(tmp_path, capsys):
-    """On their own screen, as every app's does."""
+def test_the_pilot_report_keeps_document_details_out_of_the_run_output(tmp_path, capsys):
     app = make_app(tmp_path, "--pilot")
     one = app_mod.Document(category="Statement", summary="Statement 2026-001",
-                           title="Leistungsabrechnung", date="2026-01-02",
+                           title="Invented treatment", date="2026-01-02",
                            document_id=ident(1), profile_id=PROFILE)
-    app.progress.update(one.key, dict(one.to_dict(), state="Completed",
-                                      pdf_filename="2026_01_02-Service settlement 2026-001.pdf"),
+    app.progress.update(one.key, dict(one.to_dict(), state="Failed",
+                                      notes="Invented invoice.pdf"),
                         save=False)
     app._pilot_report([one])
     shown = capsys.readouterr().out
-    assert "Leistungsabrechnung" in shown and "2026_01_02-Service settlement 2026-001.pdf" in shown
+    assert "Needs attention" in shown
+    for private in (one.title, one.date, one.document_id, "Invented invoice.pdf"):
+        assert private not in shown
+
+
+def test_a_saved_settlement_is_counted_without_printing_its_name_or_date(
+        tmp_path, monkeypatch, capsys):
+    from paperpull_core.testkit import text_pdf
+
+    app = make_app(tmp_path, "--pilot")
+    one = app_mod.Document(category=storage.STATEMENT, summary="Statement",
+                           kind_words="Service settlement", title="Invented treatment",
+                           date="2026-01-02", document_id=ident(1), profile_id=PROFILE)
+    pdf = f"{BASE}/api/customer/customer/profiles/{PROFILE}/documents/{ident(1)}/aggregate-pdf"
+    page = Page([Response(pdf, body=text_pdf(["Leistungsabrechnung 2026/001"]))])
+    monkeypatch.setattr(app, "page", lambda: page)
+    monkeypatch.setattr(app_mod.pdf_reader, "page_texts",
+                        lambda *a, **k: ["Leistungsabrechnung 2026/001"])
+    monkeypatch.setattr(app_mod.receipt_pdf, "validate_pdf",
+                        lambda *a: SimpleNamespace(ok=True, size_bytes=13, page_count=1))
+    app.stats["mode"] = "pilot"
+    app.process([one])
+    app._pilot_report([one])
+    app.write_run_summary()
+    saved = app.progress.get(one.key)
+    assert Path(saved["pdf_path"]).is_file()
+    listed = (app.paths.root / "new-this-run.txt").read_text(encoding="utf-8")
+    assert saved["pdf_filename"] in listed
+    shown = capsys.readouterr().out
+    assert "1 NEW file(s)" in shown
+    summary = app.paths.run_summary.read_text(encoding="utf-8")
+    for private in (one.title, one.date, saved["pdf_filename"], "2026-001"):
+        assert private not in shown
+        assert private not in summary
+
+
+def test_dry_run_and_verify_report_counts_without_document_details(tmp_path, monkeypatch, capsys):
+    app = make_app(tmp_path, "--dry-run")
+    one = app_mod.Document(category=storage.STATEMENT, summary="Invented treatment",
+                           date="2026-01-02")
+    app.process([one], dry_run=True)
+    app.index_csv.append_rows([{"PDF Full Path": "invented-invoice.pdf",
+                                "PDF Filename": "invented-invoice.pdf"}])
+    monkeypatch.setattr(app_mod.receipt_pdf, "validate_pdf",
+                        lambda *a: SimpleNamespace(ok=False, reason="invented-invoice.pdf"))
+    app.cmd_verify()
+    shown = capsys.readouterr().out
+    assert "DRY RUN" in shown and "1 problem(s)" in shown
+    for private in (one.summary, one.date, "invented-invoice.pdf"):
+        assert private not in shown
 
 
 def test_the_failure_file_and_survey_are_never_made_from_a_tab_off_the_site(tmp_path, monkeypatch):
@@ -293,6 +343,26 @@ def test_an_applied_rename_refreshes_the_settlement_index(tmp_path, monkeypatch)
     app.args.apply = False
     app.cmd_rename()
     assert "index" not in calls
+
+
+def test_rename_under_the_panel_reports_counts_without_file_names(tmp_path, monkeypatch, capsys):
+    from paperpull_core.run_reporting import MARK_ENV
+
+    app = make_app(tmp_path, "--rename", "--apply")
+    monkeypatch.setenv(MARK_ENV, "f" * 32)
+    original = app.paths.folder_for(storage.STATEMENT) / "Invented settlement.pdf"
+    original.write_bytes(b"%PDF-invented")
+    one = app_mod.Document(category=storage.STATEMENT, summary="2026-001",
+                           date="2026-01-02", document_id=ident(1), profile_id=PROFILE)
+    one.pdf_path, one.pdf_filename = str(original), original.name
+    app._record(one, app_mod.State.COMPLETED)
+    app._write_row(one, "Downloaded", "Completed")
+    app.cmd_rename()
+    record = app.progress.get(one.key)
+    assert not original.exists() and Path(record["pdf_path"]).is_file()
+    shown = capsys.readouterr().out
+    assert "1 file(s)" in shown
+    assert original.name not in shown and record["pdf_filename"] not in shown
 
 
 def test_the_settlement_index_follows_a_renamed_file(tmp_path):
@@ -445,7 +515,7 @@ def test_a_kind_nobody_knows_is_counted_and_known_ones_are_not():
     assert report["unrecognized"] == 0
 
 
-def test_an_unknown_kind_is_named_only_as_the_word_filter_shows_it(tmp_path, monkeypatch, capsys):
+def test_an_unknown_kind_is_counted_without_its_name(tmp_path, monkeypatch, capsys):
     app = make_app(tmp_path, "--discover")
     odd = {**doc(7, kind="settlement-2026-05-05.pdf"), "name": "Leistungsabrechnung"}
     monkeypatch.setattr(app, "page", lambda: Page(lists(DOCUMENTS + [odd])))
@@ -456,7 +526,7 @@ def test_an_unknown_kind_is_named_only_as_the_word_filter_shows_it(tmp_path, mon
     said = capsys.readouterr().out
     assert type(stopped.value).__name__ == "ListNotRead"      # never Resume, the panel offers Get new
     assert "1 document(s) of a kind this app does not know were left" in said
-    assert "2026-05-05" in said                                 # on the person's own screen only
+    assert "2026-05-05" not in said and "2026-01-02" not in said
     assert "Resume" not in said and "family member" not in said
     assert len(app.discovery.data) == 3                         # the known ones were taken
     note = json.loads(app.paths.last_listing.read_text(encoding="utf-8"))
@@ -693,6 +763,66 @@ def test_a_stored_record_without_a_profile_keeps_its_old_key_and_is_not_fetched_
     assert _record(app) == 0 and list(app.discovery.data) == [old.key]
 
 
+@pytest.mark.parametrize("by_profile", [False, True])
+def test_a_minimal_history_keeps_a_shared_id_with_its_own_profile(tmp_path, by_profile):
+    sys.path.insert(0, str(APP.parents[1] / "tools"))
+    try:
+        import migrate
+    finally:
+        sys.path.pop(0)
+
+    def install(root):
+        root.mkdir()
+        folder = root / "ottonova"
+        folder.mkdir()
+        shutil.copyfile(APP / "storage.py", folder / "storage.py")
+        (folder / "ottonova_docs.py").touch()
+        return make_app(folder, "--discover")
+
+    old, new = tmp_path / "old", tmp_path / "new"
+    source = install(old)
+    install(new)
+    one = app_mod.Document(category=storage.STATEMENT, document_id=ident(1),
+                           profile_id=PROFILE, href=site.document_url(PROFILE, ident(1)),
+                           title="Invented treatment", by_profile=by_profile)
+    source.progress.update(one.key, dict(one.to_dict(), downloaded_ok=True, state="Completed",
+                                        pdf_path=str(source.paths.root / "Invented settlement.pdf")))
+    archive = tmp_path / "history.zip"
+    assert migrate.export(old, archive, minimal=True) == 0
+    assert migrate.do_import(archive, new, assume_yes=True) == 0
+    app = app_mod.App(app_mod.build_parser().parse_args(
+        ["--config", str(new / "ottonova" / "config.json"), "--discover"]))
+    imported = app.progress.get(one.key)
+    assert imported and not {"profile_id", "href", "title"} & imported.keys()
+
+    if by_profile:
+        _record(app)
+        _record(app, profile_id=OTHER, claims=[{"claim_id": ident(101)}])
+    else:
+        _record(app, profile_id=OTHER, claims=[{"claim_id": ident(101)}])
+        _record(app)
+    by_profile = {d.profile_id: app._already_done(d) for d in app._select()}
+    assert by_profile == {PROFILE: True, OTHER: False}
+    app.write_settlement_index()
+    with (app.paths.root / storage.SETTLEMENT_INDEX_NAME).open(encoding="utf-8") as index:
+        files = {r["Claim ID"]: r["Settlement File"] for r in csv.DictReader(index)}
+    assert files == {ident(100): "Invented settlement.pdf", ident(101): ""}
+
+
+def test_an_old_minimal_history_without_an_owner_is_never_given_to_a_profile(tmp_path):
+    app = make_app(tmp_path, "--discover")
+    key = f"Statement:{ident(1)}"
+    saved = {"state": "Completed", "downloaded_ok": True, "pdf_path": "Invented settlement.pdf"}
+    app.progress.update(key, saved)
+    _record(app, profile_id=OTHER)
+    _record(app)
+    assert {d.profile_id for d in app._select()} == {PROFILE, OTHER}
+    assert not any(app._already_done(d) for d in app._select())
+    assert key not in app.discovery.data
+    assert {k: app.progress.get(key)[k] for k in saved} == saved
+    assert not app.progress.get(key).get("profile_id")
+
+
 def test_the_same_id_under_two_profiles_stays_two_documents_in_one_listing():
     answers = [listed(PROFILE, "documents", [doc(1)]), listed(PROFILE, "claims", []),
                listed(OTHER, "documents", [doc(1)]),
@@ -725,6 +855,64 @@ def test_a_run_takes_only_what_this_runs_list_confirmed(tmp_path, monkeypatch):
     app.cmd_discover()
     assert [d.profile_id for d in app._select()] == [PROFILE]
     assert len(app.discovery.data) == 2                      # the other waits, it is not forgotten
+
+
+def test_resume_after_a_partial_list_checks_profiles_and_indexes_what_it_saves(
+        tmp_path, monkeypatch):
+    from paperpull_core.run_reporting import ListNotRead
+
+    app = make_app(tmp_path, "--discover")
+    both = [listed(PROFILE, "documents", [doc(1)]), listed(PROFILE, "claims", CLAIMS),
+            listed(OTHER, "documents", [doc(2)]), listed(OTHER, "claims", [])]
+    monkeypatch.setattr(app, "page", lambda: Page(both))
+    app.cmd_discover()
+    broken = both[:3] + [listed(OTHER, "claims", [], status=503)]
+    monkeypatch.setattr(app, "page", lambda: Page(broken))
+    app.cmd_discover()
+
+    app = make_app(tmp_path, "--resume")
+    page = Page(broken)
+    monkeypatch.setattr(app, "page", lambda: page)
+    got = []
+
+    def download(_page, one, _name):
+        got.append(one.profile_id)
+        one.pdf_filename = "Invented settlement.pdf"
+        app._record(one, app_mod.State.COMPLETED)
+
+    monkeypatch.setattr(app, "download_one", download)
+    with pytest.raises(ListNotRead):
+        app.cmd_resume()
+    assert page.went
+    assert got == [PROFILE]
+    result = (app.paths.root / storage.SETTLEMENT_INDEX_NAME).read_text(encoding="utf-8")
+    assert "Invented settlement.pdf" in result and ident(100) in result
+
+
+@pytest.mark.parametrize("has_provider_tab", [False, True])
+def test_a_persistent_browser_leaves_an_unrelated_tab_alone(tmp_path, monkeypatch, has_provider_tab):
+    app = make_app(tmp_path, "--login")
+    unrelated, provider, blank = Page([]), Page([]), Page([])
+    unrelated.url = "https://elsewhere.example/"
+    provider.url = site.URLS["documents"]
+    pages = [unrelated, provider] if has_provider_tab else [unrelated]
+    app.config.pop("cdp_url")
+    app._context = SimpleNamespace(pages=pages, new_page=lambda: blank)
+    monkeypatch.setattr(app_mod.App, "requests", property(lambda self: None))
+    assert app.page() is (provider if has_provider_tab else blank)
+    assert not unrelated.went and not unrelated.routes and not unrelated.read
+
+
+def test_a_persistent_browser_lets_go_of_a_tab_that_left_the_site(tmp_path, monkeypatch):
+    app = make_app(tmp_path, "--login")
+    old, blank = Page([]), Page([])
+    old.url = "https://elsewhere.example/"
+    app.config.pop("cdp_url")
+    app._work_page = old
+    app._context = SimpleNamespace(pages=[old], new_page=lambda: blank)
+    monkeypatch.setattr(app_mod.App, "requests", property(lambda self: None))
+    assert app.page() is blank
+    assert not old.went and not old.routes and not old.read
 
 
 def test_a_family_member_that_loads_after_four_seconds_is_heard():
@@ -801,7 +989,7 @@ def test_an_unknown_kind_leaves_only_counts_in_the_shared_file(tmp_path, monkeyp
     with pytest.raises(SystemExit):
         app._finish_listing()
     said = capsys.readouterr().out
-    assert "June May.pdf" in said and "in your own words" in said      # on the person's screen
+    assert "June May.pdf" not in said
     kept = next(app.paths.diagnostics.glob("*fail*.json")).read_text(encoding="utf-8").lower()
     assert "june" not in kept and "may" not in kept.replace("maybe", "")
     assert app._kind_counts() == {"kinds": 1, "documents": 1, "named_as_pdf": 1}

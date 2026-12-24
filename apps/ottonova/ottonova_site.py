@@ -318,16 +318,23 @@ def open_sign_in(page) -> bool:
 _ALLOWED_WRITES = frozenset({("POST", "/api/auth/token/refresh")})
 
 
-def _is_write(method: str, url: str) -> bool:
-    """A request to ottonova that changes something: anything but a read,
-    bar the session's own renewal."""
-    method = (method or "").upper()
-    if method in _READS:
-        return False
-    if not is_safe_url(url):
-        # Not ottonova's. Nothing of the person's account is in it.
-        return False
-    return (method, urlsplit(url or "").path.rstrip("/")) not in _ALLOWED_WRITES
+def _renew(route) -> None:
+    """Send the renewal once. The browser would follow a redirect without
+    routing the next request, so it gets only a nonredirect answer."""
+    try:
+        response = route.fetch(max_redirects=0)
+    except Exception:
+        log.info("Session renewal could not be sent")
+        route.abort()
+        return
+    try:
+        if 300 <= response.status < 400:
+            log.info("Stopped a session renewal redirect")
+            route.abort()
+        else:
+            route.fulfill(response=response)
+    finally:
+        response.dispose()
 
 
 def _is_page_move(request, page) -> bool:
@@ -342,10 +349,15 @@ def _is_page_move(request, page) -> bool:
 def _guard(page):
     def handle(route):
         request = route.request
-        if _is_write(request.method, request.url):
-            log.info("Stopped a write the page tried to send")
-            route.abort()
-        elif _is_page_move(request, page) and not is_safe_url(request.url):
+        safe = is_safe_url(request.url)
+        method = (request.method or "").upper()
+        if method not in _READS:
+            if safe and (method, urlsplit(request.url).path.rstrip("/")) in _ALLOWED_WRITES:
+                _renew(route)
+            else:
+                log.info("Stopped a write the page tried to send")
+                route.abort()
+        elif _is_page_move(request, page) and not safe:
             # The first address of a move, never asked. A redirect on the
             # way is not routed by the browser, so reading refuses a tab
             # that went through one (Strays).
@@ -440,8 +452,8 @@ def _day(created: str) -> str:
 
 # Types the site files under the insurer's documents that are not
 # settlements, seen on the contributor's account. Any other type is
-# unrecognized: the settlements around it are still taken, and it is counted
-# and named, so the list is not called whole.
+# unrecognized. The settlements around it are still taken, and it is counted
+# so the list is not called whole.
 OUT_OF_SCOPE_TYPES = frozenset({"endorsement.pdf", "promise.pdf"})
 
 

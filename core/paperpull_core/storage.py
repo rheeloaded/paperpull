@@ -2460,13 +2460,7 @@ def refile(path: Path, directory: Path, filename, max_path_length: int = 240,
     if target.name == path.name and _one_folder(target.parent, path.parent):
         return path
     try:
-        # unique_path gives no name a file has, and one that came since, or
-        # another file of a name differing only in case where a folder tells
-        # case apart, is not replaced. The file itself under a change of
-        # case is.
-        if os.path.lexists(target) and not _one_folder(target, path):
-            raise FileExistsError(17, "a file has that name", str(target))
-        path.replace(target)
+        shared_folder.move_new(path, target, staged=False, strict=True)
     except OSError:
         remove_empty(target.parent, [directory])
         raise

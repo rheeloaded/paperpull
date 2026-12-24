@@ -15,6 +15,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
   Downloads settlements (Leistungsabrechnungen), corrections and cancellations,
   and writes an index linking them to the invoices they answer.
 
+### Fixed
+
+- Ottonova keeps settlement details out of run logs, protects existing PDFs,
+  and uses its own sign-in port. Resumed runs and imported history keep
+  settlements with the right family member.
+
 ## [0.82.0] - 2026-12-23
 
 PaperPull has a package for Ubuntu 24.04 LTS, `paperpull_0.82.0_amd64.deb`

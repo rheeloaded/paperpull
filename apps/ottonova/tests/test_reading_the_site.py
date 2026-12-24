@@ -120,6 +120,9 @@ class Page:
     def route(self, pattern, fn):
         self.routes.append((pattern, fn))
 
+    def is_closed(self):
+        return False
+
     def goto(self, url, **_):
         self.went.append(url)
         for hop in self.hops:
@@ -226,14 +229,24 @@ def test_a_file_that_took_the_download_name_is_not_counted_as_saved(tmp_path):
     assert out.read_bytes() == b"already there"
 
 
-def routed(method, path, url=None, main=False):
-    """What the guard does with a request: "abort", "go" for one let through."""
+def routed(method, path, url=None, main=False, status=200):
+    """The route actions for one request."""
     done = []
     page = Page([])
     request = Request(url or BASE + path, main=main, method=method)
+    answer = SimpleNamespace(status=status, dispose=lambda: None)
+
+    def fetch(*, max_redirects):
+        assert max_redirects == 0
+        done.append("fetch")
+        return answer
+
+    def fulfill(*, response):
+        assert response is answer
+        done.append("fulfill")
+
     route = SimpleNamespace(request=request, abort=lambda *a: done.append("abort"),
-                            fallback=lambda: done.append("go"),
-                            continue_=lambda: done.append("go"))
+                            fallback=lambda: done.append("go"), fetch=fetch, fulfill=fulfill)
     site.block_writes(page)
     pattern, handle = page.routes[0]
     assert pattern == "**/*"
@@ -252,8 +265,6 @@ def routed(method, path, url=None, main=False):
     ("DELETE", f"/api/customer/customer/profiles/{PROFILE}/documents/x", True),
     ("POST", "/api/customer/anything/new", True),
     ("POST", "/web-app/document", True),
-    ("POST", "/api/auth/token/refresh", False),
-    ("POST", "/api/auth/token/refresh/", False),
     ("POST", "/api/auth/token/refresh/other", True),
 ])
 def test_the_pages_writes_to_ottonova_are_cut_off(method, path, blocked):
@@ -262,6 +273,20 @@ def test_the_pages_writes_to_ottonova_are_cut_off(method, path, blocked):
 
 def test_a_write_to_the_apps_other_host_is_cut_off_too():
     assert routed("PATCH", "", url="https://app.ottonova.de/api/customer/documents/x/read") == ["abort"]
+
+
+@pytest.mark.parametrize("path", ["/api/auth/token/refresh", "/api/auth/token/refresh/"])
+def test_a_renewal_is_sent_once_and_its_answer_is_given_back(path):
+    assert routed("POST", path) == ["fetch", "fulfill"]
+
+
+@pytest.mark.parametrize("status", [307, 308])
+def test_a_renewal_redirect_is_never_followed_or_given_to_the_browser(status):
+    assert routed("POST", "/api/auth/token/refresh", status=status) == ["fetch", "abort"]
+
+
+def test_a_write_to_another_site_is_cut_off_even_at_the_renewal_path():
+    assert routed("POST", "", url="https://elsewhere.example/api/auth/token/refresh") == ["abort"]
 
 
 def test_the_cut_off_is_in_place_before_the_first_page_is_opened(tmp_path, monkeypatch):
@@ -275,7 +300,7 @@ def test_the_cut_off_is_in_place_before_the_first_page_is_opened(tmp_path, monke
     cfg = tmp_path / "config.json"
     cfg.write_text(json.dumps(config), encoding="utf-8")
     app = app_mod.App(app_mod.build_parser().parse_args(["--config", str(cfg), "--login"]))
-    app._context = SimpleNamespace(pages=[page], set_default_timeout=lambda *_: None)
+    app._context = SimpleNamespace(pages=[], new_page=lambda: page)
     app._cdp_mode = False
     monkeypatch.setattr(app_mod.App, "requests", property(lambda self: None))
     app.page()
@@ -336,7 +361,9 @@ def test_only_ottonovas_hosts(url, ok):
 
 def test_the_template_starts_an_install_on_its_own_port():
     template = json.loads((APP / "config.example.json").read_text(encoding="utf-8"))
-    assert template["cdp_url"] == "http://127.0.0.1:9343"
+    others = [json.loads(p.read_text(encoding="utf-8")).get("cdp_url")
+              for p in APP.parent.glob("*/config.example.json") if p.parent != APP]
+    assert template["cdp_url"] not in others
     assert template["document_types"] == storage.ALL_CATEGORIES
 
 

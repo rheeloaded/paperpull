@@ -34,7 +34,8 @@ from paperpull_core.journal import Journal
 from paperpull_core.api_census import Requests
 from paperpull_core.run_reporting import (NEW_LIST_NOTE, NOTHING_OPENED, NOTHING_RECORDED,
                                           lists_what_it_saved,
-                                          after_sign_in, not_signed_in, report_run_result)
+                                          after_sign_in, not_signed_in, report_run_result,
+                                          under_panel)
 
 import argparse
 import contextlib
@@ -59,7 +60,7 @@ from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, SETTLEMENT_INDEX_COLUMNS,
                      JsonStore, Paths,
                      atomic_write_text, build_pdf_filename, load_config,
                      now_iso, sanitize_component, unique_path)
-from paperpull_core.storage import refile
+from paperpull_core.storage import document_digest, refile
 
 from storage import ensure_owner, PROJECT_DIR, set_filename_owner
 import storage
@@ -271,7 +272,7 @@ class App:
             "discovered": 0, "statements": 0, "tax_documents": 0,
             "other": 0, "skipped_completed": 0, "skipped_out_of_scope": 0,
             "manual_review": 0, "failed": 0, "duplicate_filenames": 0,
-            "validation_failures": 0, "dates": [], "new_files": [],
+            "validation_failures": 0, "new_files": [],
         }
 
     # -- infrastructure ----------------------------------------------------
@@ -321,21 +322,14 @@ class App:
         ctx = self.browser()
         # A tab the person has since taken to another site is let go.
         if (self._work_page is not None and not self._work_page.is_closed()
-                and (not self._cdp_mode or site.is_safe_url(self._work_page.url or ""))):
+                and site.is_safe_url(self._work_page.url or "")):
             return self._work_page
-        if self._cdp_mode:
-            # Reuse the person's own tab on ottonova's site, the page
-            # they left open for this. With none open, a tab of this run's
-            # own is opened, never a tab of another site (tabs.new_tab).
-            # Matched on the parsed host, never a substring, since
-            # "provider.com" in an address also matches
-            # "provider.com.phish.example".
-            live = [p for p in ctx.pages if not p.is_closed()]
-            mine = [p for p in live if site.is_safe_url(p.url or "")]
-            self._work_page = tabs.pick(ctx, mine,
-                                        site.looks_signed_out, self.config.get("cdp_url"))
-        else:
-            self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        # Use an ottonova tab or a new tab of this run's own, in either
+        # browser. A restored tab can belong to another site.
+        live = [p for p in ctx.pages if not p.is_closed()]
+        mine = [p for p in live if site.is_safe_url(p.url or "")]
+        self._work_page = tabs.pick(ctx, mine,
+                                    site.looks_signed_out, self.config.get("cdp_url"))
         self.requests
         # The guard first, so not even the tab's first page is opened without it.
         site.block_writes(self._work_page)
@@ -448,7 +442,7 @@ class App:
 
     def cmd_open_browser(self):
         """Open a sign-in window on THIS config's own port and profile."""
-        port = browser_launcher.port_from_cdp_url(self.config.get("cdp_url", ""), "9343")
+        port = browser_launcher.port_from_cdp_url(self.config.get("cdp_url", ""), "9348")
         profile = self.config["profile_dir"]
         name = browser_launcher.open_signin_browser(profile, port, site.URLS["login"],
             prefer_real=True, mode=self.config.get("browser", "auto"))
@@ -539,7 +533,13 @@ class App:
         saved = self.progress.get(doc.key)
         # What was saved says whose the old key is, before what was only listed,
         # since the file is under it.
-        owner = _owner(saved) or _owner(known)
+        owner = _owner(saved)
+        profile_digest = saved.get("profile_digest") if isinstance(saved, dict) else ""
+        if not owner:
+            if profile_digest and profile_digest == document_digest(doc.profile_id):
+                owner = doc.profile_id
+            elif not profile_digest or profile_digest == document_digest(_owner(known)):
+                owner = _owner(known)
         if owner and isinstance(known, dict) and _owner(known) != owner:
             # Listed under one person and saved for another. The record goes to
             # the one the file is of, and every word of it comes from what was
@@ -553,12 +553,17 @@ class App:
                 "profile_id": owner, "claims": [],
                 "href": site.document_url(owner, doc.document_id)}, save=False)
             known = self.discovery.get(doc.key)
-        if owner and doc.profile_id != owner:
-            # The old key is another profile's. This one has its own key, its
-            # claims and its file.
+        if owner != doc.profile_id:
+            # Keep a record already filed under its profile's key, even if
+            # no other profile has listed this id yet. An old saved record
+            # without profile evidence leaves the bare key reserved too.
             doc.by_profile = True
-            known = self.discovery.get(doc.key)
-        elif doc.profile_id:
+            known_by_profile = self.discovery.get(doc.key)
+            doc.by_profile = bool(owner or saved or known_by_profile is not None
+                                  or self.progress.get(doc.key))
+            if doc.by_profile:
+                known = known_by_profile
+        if not doc.by_profile and doc.profile_id:
             # It is this one's, or nobody's yet and the first to ask takes it.
             # It is written down at once so the second never matches it.
             for store, record in ((self.discovery, known), (self.progress, saved)):
@@ -614,9 +619,7 @@ class App:
             listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
         if not quiet:
-            dates = sorted(d["date"] for d in raw)
-            span = f", {dates[0]} to {dates[-1]}" if dates else ""
-            print(f"{len(raw)} settlements on the site{span}, {n_new} not seen before.")
+            print(f"{len(raw)} settlements on the site, {n_new} not seen before.")
         if alone:
             self._finish_listing()
         return n_new
@@ -638,11 +641,8 @@ class App:
                                     if str(k).lower().endswith(".pdf"))}
 
     def _finish_listing(self) -> None:
-        """The last words of a run whose list was not read whole, before any
-        return. What happened is said in plain words, the unknown kinds are
-        named only as the word filter shows them, and the run ends as one that
-        did not read the list, so the panel offers a run that lists again and
-        never Resume."""
+        """Say what made the list partial and count any unknown kinds.
+        The panel offers a run that lists again."""
         if self._list_whole():
             return
         n = self.stats.get("unrecognized_types", 0)
@@ -651,10 +651,6 @@ class App:
             print("  - " + LIST_NOTES.get(why, LIST_NOTES["other"]).format(n=count))
         if n:
             print(f"  - {n} document(s) of a kind this app does not know were left.")
-            # Only on this screen. Nothing of the kind goes into a file.
-            print("    On your screen only: " + ", ".join(
-                f"{name} ({count})" for name, count in sorted(self._unknown_kinds.items())))
-            print("    If that holds nothing personal, describe it in your own words in a new issue.")
         if self._list_problems or n:
             print("  Open the Documents page in the browser window, wait until it has loaded, and run")
             print("  Pilot or Run All again.")
@@ -681,7 +677,13 @@ class App:
                 continue
             saved = self.progress.get(key)
             saved = saved if isinstance(saved, dict) else {}
+            profile_digest = saved.get("profile_digest")
+            if profile_digest and profile_digest != document_digest(_owner(rec)):
+                saved = {}
             number = text(saved.get("order_number")).replace("-", "/")
+            filename = text(saved.get("pdf_filename"))
+            if not filename:
+                filename = re.split(r"[/\\]", text(saved.get("pdf_path")))[-1]
             claims = rec.get("claims")
             claims = [c for c in claims if isinstance(c, dict)] if isinstance(claims, list) else []
             for claim in claims or [{}]:
@@ -689,7 +691,7 @@ class App:
                     "Settlement Number": number,
                     "Settlement Date": text(rec.get("date")),
                     "Settlement Kind": text(rec.get("kind_words")),
-                    "Settlement File": text(saved.get("pdf_filename")),
+                    "Settlement File": filename,
                     "Claim ID": text(claim.get("claim_id")),
                     "Claim Status": text(claim.get("status")),
                     "Invoice Amount EUR": euros(claim.get("invoice_amount")),
@@ -731,6 +733,9 @@ class App:
         rec = self.progress.get(doc.key)
         if not rec:
             return False
+        profile_digest = rec.get("profile_digest")
+        if profile_digest and profile_digest != document_digest(doc.profile_id):
+            return False
         if rec.get("downloaded_ok"):
             return True
         state = rec.get("state")
@@ -750,16 +755,15 @@ class App:
 
     def process(self, docs: List[Document], dry_run: bool = False):
         for i, doc in enumerate(docs, 1):
-            print(f"\n[{i}/{len(docs)}] {doc.date or '(no date)'}  "
-                  f"{doc.category}  {doc.kind_words or doc.summary}")
+            print(f"\n[{i}/{len(docs)}] Settlement")
             if self._already_done(doc):
                 print("  Already downloaded and verified - skipping.")
                 self.stats["skipped_completed"] += 1
                 continue
-            filename = build_pdf_filename(doc.date, doc.summary, "", record=doc)
             if dry_run:
-                print(f"  DRY RUN - would save: {filename}")
+                print("  DRY RUN. Would save this settlement.")
                 continue
+            filename = build_pdf_filename(doc.date, doc.summary, "", record=doc)
             # Which document the run is on, so a failure file says how far
             # it got and whether it ever reached a second one.
             try:
@@ -833,15 +837,13 @@ class App:
         self.journal.checkpoint('a document is saved')
         self._write_row(doc, "Downloaded", "Completed")
         self.stats["new_files"].append(str(saved_path))
-        if doc.date:
-            self.stats["dates"].append(doc.date)
         if doc.category == doc_types.TAX:
             self.stats["tax_documents"] += 1
         elif doc.category == doc_types.STATEMENT:
             self.stats["statements"] += 1
         else:
             self.stats["other"] += 1
-        print(f"  Saved: {saved_path.name}")
+        print("  Settlement saved.")
 
     def _number_the_file(self, doc: Document, out_path: Path) -> Path:
         """Read the settlement's number off its first page and put it in the
@@ -928,26 +930,16 @@ class App:
         print("\n" + "=" * 70)
         print("PILOT RESULTS - inspect these before approving a full run")
         print("=" * 70)
-        problems = []
+        problems = 0
         for d in docs:
             rec = self.progress.get(d.key) or {}
-            state = rec.get("state", "?")
-            print(f"\n  {rec.get('date', d.date)}  {rec.get('category', d.category)}")
-            print(f"    Title:  {rec.get('title', d.title)[:70]}")
-            print(f"    State:  {state}   [{rec.get('confidence', '')}]")
-            print(f"    PDF:    {rec.get('pdf_filename', '(none)')}"
-                  f"  ({rec.get('pdf_size', '?')} bytes, {rec.get('pdf_pages', '?')} pages)")
             # A Download again that saved nothing kept the saved copy's
             # record as it was, so it is said here (paperpull_core.saved_copy).
-            if saved_copy.tried(self, d.key):
-                problems.append(f"{d.key}: {saved_copy.tried(self, d.key)}")
-            if state != State.COMPLETED.value:
-                problems.append(f"{d.key}: {state} - {rec.get('notes', '')}")
+            if saved_copy.tried(self, d.key) or rec.get("state") != State.COMPLETED.value:
+                problems += 1
         print("\n" + "-" * 70)
         if problems:
-            print("Needs attention:")
-            for p in problems:
-                print(f"  ! {p}")
+            print(f"Needs attention. {problems} settlement(s) had problems.")
         else:
             print("No problems detected in the pilot.")
         print(f"\nFiles are in:\n  {self.paths.root}")
@@ -964,10 +956,20 @@ class App:
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
+        # A dry run uses the records on disk. With no records to carry on
+        # from, Resume still asks for a run that lists first.
+        if (not self.args.dry_run and self.discovery.data
+                and listing.read_again_first(self, "documents")):
+            self.cmd_discover()
         docs, waiting = listing.resume_batch(self)
-        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run),
-                       waiting=waiting)
-        self.write_settlement_index()
+
+        def take(left):
+            self.process(left, dry_run=self.args.dry_run)
+            self.write_settlement_index()
+
+        listing.resume(self, docs, take, waiting=waiting)
+        if not docs:
+            self.write_settlement_index()
 
     def cmd_rename(self):
         """Rename what is already downloaded, without downloading it again.
@@ -977,7 +979,11 @@ class App:
         applied = bool(getattr(self.args, "apply", False))
         # The summary is learned from the saved file's number, so Rename reads
         # it as it was written down when the file was saved.
-        renaming.run_for(self, apply_changes=applied, as_saved=("summary",))
+        private = under_panel()
+        result = renaming.run_for(self, apply_changes=applied, as_saved=("summary",),
+                                  say=(lambda *_: None) if private else print)
+        if private and applied:
+            print(f"Filed {result.renamed} file(s). {result.failed} could not be filed.")
         if applied:
             # The index names each settlement's file, and Rename changed it.
             self.write_settlement_index()
@@ -996,7 +1002,6 @@ class App:
             r = receipt_pdf.validate_pdf(Path(p), self.config["min_pdf_bytes"])
             if not r.ok:
                 bad += 1
-                print(f"  BAD {row.get('PDF Filename', '')}: {r.reason}")
             else:
                 row["Verified At"] = now_iso()
         self.index_csv.rewrite(rows)
@@ -1166,7 +1171,6 @@ class App:
     def write_run_summary(self):
         s = self.stats
         s["ended"] = now_iso()
-        dates = sorted(d for d in s["dates"] if d)
         new_files = s.get("new_files", [])
         atomic_write_text(self.paths.run_summary, "\n".join([
             "ottonova Documents - run summary",
@@ -1185,8 +1189,6 @@ class App:
             f"Failed:                    {s['failed']}",
             f"Duplicate filenames (#'d): {s['duplicate_filenames']}",
             f"PDF validation failures:   {s['validation_failures']}",
-            f"Earliest date processed:   {dates[0] if dates else '-'}",
-            f"Latest date processed:     {dates[-1] if dates else '-'}",
             "",
         ]))
         # A plain list of exactly the files downloaded THIS run (all new,

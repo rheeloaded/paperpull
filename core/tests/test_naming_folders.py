@@ -322,13 +322,43 @@ def test_refile_refused_takes_away_the_folder_it_made(base, monkeypatch):
     old = filed(base, named(account=""))
     old.write_bytes(b"%PDF-")
 
-    def refuse(self, target):
+    def refuse(source, target, **_):
         raise PermissionError(13, "held by another program")
 
-    monkeypatch.setattr(Path, "replace", refuse)
+    monkeypatch.setattr(storage.shared_folder, "move_new", refuse)
     with pytest.raises(PermissionError):
         storage.refile(old, base, named(account="Checking 1111"), limit_for(base))
     assert old.read_bytes() == b"%PDF-"
+    assert not (base / "Testco" / "Checking 1111").exists()
+
+
+def test_refile_never_replaces_a_file_that_arrives_at_the_move(base, monkeypatch):
+    old = filed(base, named(account="List Account"))
+    old.write_bytes(b"%PDF- ours")
+    replace = Path.replace
+    rename = storage.shared_folder._rename_refusing
+
+    def taken(move):
+        def move_after_another_file(source, target):
+            target.write_bytes(b"%PDF- theirs")
+            move(source, target)
+        return move_after_another_file
+
+    monkeypatch.setattr(Path, "replace", taken(replace))
+    monkeypatch.setattr(storage.shared_folder, "_rename_refusing", taken(rename))
+    with pytest.raises(FileExistsError):
+        storage.refile(old, base, named(account="Checking 1111"), limit_for(base))
+    assert old.read_bytes() == b"%PDF- ours"
+    assert (base / "Testco" / "Checking 1111" / old.name).read_bytes() == b"%PDF- theirs"
+
+
+def test_refile_leaves_a_saved_file_when_the_drive_cannot_move_it_exclusively(base, monkeypatch):
+    old = filed(base, named(account="List Account"))
+    old.write_bytes(b"%PDF- ours")
+    monkeypatch.setattr(storage.shared_folder, "_move_exclusive", lambda *a: False)
+    with pytest.raises(OSError):
+        storage.refile(old, base, named(account="Checking 1111"), limit_for(base))
+    assert old.read_bytes() == b"%PDF- ours"
     assert not (base / "Testco" / "Checking 1111").exists()
 
 

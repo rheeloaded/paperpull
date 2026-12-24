@@ -1225,6 +1225,7 @@ def test_another_app_does_not_carry_a_providers_own_fields():
                occurrence=1, covers=["cd" * 32], plan="ef" * 32,
                account_token="tok-invented-0001", account_digits="4321",
                adopted_from="pinvented01", row_prints_time=True, held="invented reason",
+               profile_digest="cd" * 32,
                kind="Month", pdf_ok=True, csv_ok=False,
                saved_at="2026-05-14T09:30:00.000001", same_as="postbox:invented", ask_again=True,
                invoices=[{"file": "Invoices/2026-05-14 Invented Invoice (1 of 1).pdf",

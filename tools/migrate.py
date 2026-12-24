@@ -271,6 +271,10 @@ PROVIDER_SKIP_FIELDS = {"Robinhood": ("undated_key", "source_url", "category", "
                         # by its account's digest, which _select reads
                         # (cloudflare_docs). Both are digests, never an id.
                         "Cloudflare": ("account", "document_id"),
+                        # A settlement id can recur across profiles. Keep
+                        # the profile's digest so the saved key stays with
+                        # the right person (ottonova_docs._record_document).
+                        "ottonova": ("profile_digest",),
                         # Whether a Meijer purchase's row printed a time,
                         # the number a record moved from Meijer's earlier
                         # orders page had, and whether it is held, none of
@@ -797,6 +801,10 @@ def _skip_fields(rec: dict, provider: str = "") -> dict:
         digest = document_digest(rec.get("document_id"))
         if digest:
             out[DOCUMENT_DIGEST] = digest
+    if provider == "ottonova" and "profile_digest" not in out:
+        digest = document_digest(rec.get("profile_id"))
+        if digest:
+            out["profile_digest"] = digest
     if asked_again(rec):
         out["notes"] = str(rec.get("notes") or "").rsplit("; ", 1)[-1].strip()
     return out
