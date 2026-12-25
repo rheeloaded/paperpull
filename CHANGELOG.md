@@ -17,6 +17,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
   help) and make one trip to a document. The shells open the providers'
   sites, press nothing and list or download nothing yet.
 
+### Fixed
+
+- Rename and Move keep files in their account folders and preserve the layout
+  when a filename pattern reuses a former documents folder.
+
 ## [0.82.0] - 2026-12-23
 
 PaperPull has a package for Ubuntu 24.04 LTS, `paperpull_0.82.0_amd64.deb`
