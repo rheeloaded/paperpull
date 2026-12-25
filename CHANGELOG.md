@@ -11,6 +11,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- E*TRADE reports how many documents the limit leaves for another run even
+  if you stop it. PaperPull can use a Windows setup from WSL.
 - PayPal reads date ranges without spaces and keeps German reports with
   different end times separate. After an upgrade, an expired report no
   longer causes PaperPull to skip a new report or resume the wrong one.

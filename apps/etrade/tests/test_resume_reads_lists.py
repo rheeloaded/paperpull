@@ -85,3 +85,31 @@ def test_resume_with_nothing_ever_listed_stops_and_reads_nothing(tmp_path, capsy
         app.cmd_resume()
     assert calls == []
     assert "No ETRADE documents have been listed yet" in " ".join(capsys.readouterr().out.split())
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_interrupted_run_says_how_many_the_limit_leaves_waiting(tmp_path, capsys, resume):
+    docs = [_doc() for _ in range(3)]
+    for day, doc in enumerate(docs, 1):
+        doc.date = f"2025-10-0{day}"
+        doc.document_id = f"invented-id-{day}"
+    app, _ = _app(docs, tmp_path)
+    app.discovery.data = {doc.key: doc.to_dict() for doc in docs}
+    app.args.max_docs = 1
+    app.args.yes = True
+    app._in_scope = lambda doc: True
+    del app._select
+
+    def interrupt(batch, dry_run=False):
+        assert [doc.key for doc in batch] == [docs[-1].key]
+        raise KeyboardInterrupt
+
+    app.process = interrupt
+    with pytest.raises(KeyboardInterrupt):
+        if resume:
+            app.cmd_resume()
+        else:
+            app.cmd_run("all")
+    out = capsys.readouterr().out
+    assert "2 documents left for another run because of the document limit." in out
+    assert all(doc.title not in out and doc.document_id not in out for doc in docs)

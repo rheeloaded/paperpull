@@ -518,3 +518,29 @@ def test_a_relative_root_is_made_absolute_before_the_app_runs_in_its_own_folder(
     assert root.is_absolute() and root == tmp_path / "apps"
     monkeypatch.setenv("APPS_ROOT", "apps")
     assert paperpull.apps_root(None).is_absolute()
+
+
+def test_wsl_can_launch_an_app_with_only_a_windows_venv(root, monkeypatch):
+    monkeypatch.setattr(paperpull.sys, "platform", "linux")
+    release = Path("/proc/sys/kernel/osrelease")
+    read_text = Path.read_text
+
+    def read_release(path, *args, **kwargs):
+        if path == release:
+            return "5.15.167.4-microsoft-standard-WSL2"
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_release)
+    app = root / "chase"
+    python = app / ".venv" / "Scripts" / "python.exe"
+    python.parent.mkdir(parents=True)
+    python.touch()
+    monkeypatch.setattr(paperpull, "runs_apps", lambda python: False)
+
+    def run(app_dir, argv):
+        assert app_dir == app
+        assert argv[0] == str(python)
+        return 7
+
+    monkeypatch.setattr(paperpull, "run", run)
+    assert paperpull.main(["--root", str(root), "chase", "verify"]) == 7

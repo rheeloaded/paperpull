@@ -172,11 +172,25 @@ SHARED_VENV = HERE / "gui" / ".venv"
 NEEDS = ("paperpull_core", "playwright", "pypdf")
 
 
+def _is_wsl() -> bool:
+    if sys.platform != "linux":
+        return False
+    try:
+        release = Path("/proc/sys/kernel/osrelease").read_text(encoding="ascii", errors="ignore")
+    except OSError:
+        return False
+    return "microsoft" in release.lower()
+
+
 def venv_python(venv: Path) -> Path | None:
     """The interpreter inside a venv for this platform, or None."""
     paths = ("Scripts/python.exe",) if sys.platform == "win32" else ("bin/python", "bin/python3")
     for rel in paths:
         cand = venv / rel
+        if cand.exists():
+            return cand
+    if _is_wsl():
+        cand = venv / "Scripts" / "python.exe"
         if cand.exists():
             return cand
     return None

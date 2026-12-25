@@ -1456,7 +1456,12 @@ class App:
                 return
         self.stats["mode"] = mode_name
         self.cmd_discover()
-        docs = self._select()
+        docs = self._select(limit=0)
+        limit = self.args.max_docs
+        if limit:
+            waiting = sum(not self._already_done(doc) for doc in docs[limit:])
+            docs = docs[:limit]
+            listing.say_waiting(waiting)
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
 
@@ -1480,8 +1485,8 @@ class App:
         self.cmd_discover(quiet=True)
         docs, waiting = listing.resume_batch(self)
         print(f"The lists, read again, leave {len(docs)} document(s) to take.")
-        self.process(docs, dry_run=self.args.dry_run)
         listing.say_waiting(waiting)
+        self.process(docs, dry_run=self.args.dry_run)
 
 
     def cmd_rename(self):
