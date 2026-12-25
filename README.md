@@ -1098,7 +1098,7 @@ and [SECURITY.md](SECURITY.md).
 - ✅ All **one hundred twenty-seven** apps pass their tests, the one hundred two that are
   supported, the seventeen still waiting for a tester and the CIBC, MBNA,
   Progressive, Office Depot, Sam's Club, Rocket Mortgage, Huntington Bank and
-  1&1 shells, 68,154 of them
+  1&1 shells, 68,181 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).

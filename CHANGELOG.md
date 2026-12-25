@@ -75,6 +75,17 @@ later updates from the panel.
 
 ### Fixed
 
+- Schwab keeps same-day tax forms and similarly named bank accounts apart
+  after a minimal history move. Resume warns when the first run listed
+  only one account or document type (#407).
+- Schwab tells bank accounts with the same last four digits apart and matches
+  tax forms by year. Unnamed bank accounts use Checking or Savings,
+  and gateway logs show only status and response size on errors.
+  Brokerage-only runs skip bank document requests, and stalled lists time out.
+- Schwab keeps previously saved tax forms matched by year, requests documents
+  only for selected accounts, and keeps partial runs from marking the full
+  listing complete. Stalled token refreshes time out.
+- Schwab stops and asks you to sign in again when its session prompt appears (#411).
 - AOK checks the Postfach list before each PDF, even in a single-page inbox,
   and stops if the list changed. A single-page inbox can return the same
   messages in a different order without stopping the download. Run All checks

@@ -251,12 +251,12 @@ The `.gitignore` already blocks all of the following. Do not override it.
     accordion, a year menu or a list's "Next", which a document allowlist
     would refuse.
   - **Apps that press only controls they find themselves** (Amex, Capital
-    One, Navy Federal, Robinhood, Schwab, Target, USAA, Verizon, Walmart and
+    One, Navy Federal, Robinhood, Target, USAA, Verizon, Walmart and
     Wealthfront) call no `is_safe_control()` during a run. They press
     controls they find by a selector or by words written in the app, such as
     a statement row by its test id, a link that says Statements, a "Next
-    page" button or a year menu. Capital One and Schwab press nothing but
-    their own "continue session" dialog. Target and Walmart, whose order
+    page" button or a year menu. Capital One only presses its own
+    "continue session" dialog. Target and Walmart, whose order
     pages are printed, have no `is_safe_control()` at all. They press
     fixed controls (the purchase history tabs, a year menu, Load more, a
     list's Next, the items toggle) and check every receipt control against
@@ -268,7 +268,7 @@ The `.gitignore` already blocks all of the following. Do not override it.
     Home Depot, Huntington Bank, ING, Invest529, IRS, Kroger, Lowe's, Marin Water, MBNA, MILITARY STAR, myPay,
     NetBenefits, NW Natural, Office Depot, Optum Bank, Paylocity, Poppins Payroll, Portland General Electric,
     Progressive, Raisin, Renault Bank direkt, Rocket Mortgage,
-    Sam's Club, Scalable Capital, SDG&E, Sonic, Stripe, Strike, Trade Republic, TSP, Tualatin Water, Uber, Ubiquiti Store, UKG, UPS,
+    Sam's Club, Scalable Capital, Schwab, SDG&E, Sonic, Stripe, Strike, Trade Republic, TSP, Tualatin Water, Uber, Ubiquiti Store, UKG, UPS,
     Verizon Mobile and Ziply Fiber) open the provider's
     pages by their address and read them, or ask for the same lists and
     files the provider's own page asks for, from inside the signed-in page or
