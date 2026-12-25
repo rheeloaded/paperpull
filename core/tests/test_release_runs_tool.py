@@ -96,15 +96,49 @@ def test_the_command_reads_gh_s_list_and_answers_on_standard_output(capsys, monk
 # -- release.sh with a stand-in gh -------------------------------------------------
 
 FAKE_GH = r'''
-import json, os, sys
+import hashlib, json, os, sys
+from pathlib import Path
 scene = json.load(open(os.environ["FAKE_GH_SCENE"], encoding="utf-8"))
 with open(os.environ["FAKE_GH_LOG"], "a", encoding="utf-8") as log:
     log.write(json.dumps(sys.argv[1:]) + "\n")
 args = sys.argv[1:]
 if args[:2] == ["auth", "status"]:
     sys.exit(0)
+state = Path(os.environ["FAKE_GH_LOG"]).with_suffix(".release.json")
 if args[0] == "api":
-    print(scene["github_tag_sha"])
+    if args[1].endswith("/artifacts"):
+        print(scene.get("ubuntu_artifact", "PaperPull-ubuntu-amd64"))
+    elif args[1].endswith("/actions/runs/400"):
+        print(scene["tag_sha"], "v9.9.9 push completed success 1")
+    elif args[1].endswith("/releases/55"):
+        print(state.read_text())
+    else:
+        print(scene["github_tag_sha"])
+    sys.exit(0)
+if args[:2] == ["release", "create"]:
+    assert "--draft" in args
+    assets = []
+    for value in args:
+        if "#" in value:
+            path = Path(value.split("#", 1)[0])
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            if scene.get("bad_upload") and path.name.endswith(".deb"):
+                digest = "0" * 64
+            assets.append({"name": path.name, "digest": "sha256:" + digest, "state": "uploaded"})
+    state.write_text(json.dumps({"tag_name": args[2], "draft": True, "assets": assets}))
+    sys.exit(0)
+if args[:2] == ["release", "view"]:
+    if not state.exists():
+        sys.exit(1)
+    if "apiUrl" in args:
+        print("https://api.github.com/repos/example/example/releases/55")
+    else:
+        print(state.read_text())
+    sys.exit(0)
+if args[:2] == ["release", "edit"]:
+    release = json.loads(state.read_text())
+    release["draft"] = False
+    state.write_text(json.dumps(release))
     sys.exit(0)
 if args[:2] == ["run", "list"]:
     name = args[args.index("--workflow") + 1]
@@ -118,9 +152,12 @@ if args[:2] == ["run", "view"]:
     print(scene["view"].get(args[2], scene["tag_sha"]))
     sys.exit(0)
 if args[:2] == ["run", "download"]:
-    folder = os.path.join(args[args.index("-D") + 1], "artifact")
+    folder = args[args.index("-D") + 1]
+    if "--name" not in args:
+        folder = os.path.join(folder, "artifact")
     os.makedirs(folder, exist_ok=True)
-    open(os.path.join(folder, "downloaded.txt"), "w").write(args[2])
+    if "--name" not in args:
+        open(os.path.join(folder, "downloaded.txt"), "w").write(args[2])
     for name, text in scene.get("artifacts", {}).get(args[2], {}).items():
         with open(os.path.join(folder, name), "w", newline="") as f:
             f.write(text)
@@ -140,7 +177,7 @@ needs_bash = pytest.mark.skipif(_bash() is None or shutil.which("git") is None,
                                 reason="needs Git's bash and git")
 
 
-def _checkout(tmp_path: Path, record: bool = True) -> tuple[Path, str]:
+def _checkout(tmp_path: Path, record: bool = True, server: bool = False) -> tuple[Path, str]:
     """A checkout holding the release tools, its notes and an annotated
     tag, and the Windows signing record of the tag's commit unless not."""
     root = tmp_path / "checkout"
@@ -149,6 +186,12 @@ def _checkout(tmp_path: Path, record: bool = True) -> tuple[Path, str]:
         shutil.copy2(REPO / "tools" / name, root / "tools" / name)
     (root / ".release").mkdir()
     (root / ".release" / "notes-9.9.9.md").write_text("notes\n", encoding="utf-8")
+    (root / "packaging").mkdir()
+    (root / "packaging/requirements-linux-x86_64.txt").write_bytes(b"test wheel lock")
+    if server:
+        (root / "server").mkdir()
+        for name in ("compose.yaml", "compose.https.yaml", "Caddyfile", "seccomp-chrome.json"):
+            (root / "server" / name).write_bytes(b"test")
     git = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
            "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"]
     subprocess.run([*git, "init", "-q"], check=True)
@@ -173,8 +216,8 @@ def signing_record(final: Path, version: str, commit: str) -> None:
     ws.agent_dir(final.parents[3] / "packaging" / "windows_signing")
 
 
-def _release(tmp_path, scene_for, record=True, args=("9.9.9",)):
-    root, sha = _checkout(tmp_path, record)
+def _release(tmp_path, scene_for, record=True, args=("9.9.9",), server=False):
+    root, sha = _checkout(tmp_path, record, server=server)
     scene = scene_for(sha)
     scene.setdefault("github_tag_sha", sha)
     scene.setdefault("view", {})
@@ -202,11 +245,31 @@ def _downloads(calls):
 def _good(sha, **over):
     runs = {"Tests": [run(100, "Tests", sha=sha, branch="main")],
             "Windows package": [run(200, "Windows package", sha=sha)],
-            "macOS package": [run(300, "macOS package", sha=sha)]}
+            "macOS package": [run(300, "macOS package", sha=sha)],
+            "Ubuntu package": [run(400, "Ubuntu package", sha=sha)]}
     # Windows comes from the signing record, never from its package run,
     # which is listed here only to show it is never taken.
     runs.update(over)
-    return {"runs": runs, "artifacts": {"300": mac_files()}}
+    return {"runs": runs, "artifacts": {"300": mac_files(), "400": ubuntu_files(sha)}}
+
+
+def ubuntu_files(sha):
+    name = "paperpull_9.9.9_amd64.deb"
+    data = "an invented package"
+    checksum = hashlib.sha256(data.encode()).hexdigest()
+    record = {
+        "file": name, "sha256": checksum, "commit": sha, "tag": TAG,
+        "workflow_run": "400", "workflow_attempt": "1", "builder_image": "ubuntu24/test",
+        "python": "3.12.16", "python_sha256": "b" * 64,
+        "python_archive": "python-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+        "lock_sha256": hashlib.sha256(b"test wheel lock").hexdigest(),
+        "control": {"Package": "paperpull", "Version": "9.9.9-1", "Architecture": "amd64",
+                    "Maintainer": "PaperPull <support@paperpull.net>", "Section": "utils",
+                    "Priority": "optional", "Homepage": "https://github.com/rheeloaded/paperpull",
+                    "Installed-Size": "8", "Depends": "libc6"}
+    }
+    return {name: data, "SHA256SUMS.txt": f"{checksum}  {name}\n", "provenance.json": json.dumps(record)}
+
 
 
 def mac_files(sums=True):
@@ -221,13 +284,13 @@ def mac_files(sums=True):
 @needs_bash
 def test_release_sh_takes_each_run_for_the_tags_commit(tmp_path):
     done, calls, sha = _release(tmp_path, _good)
-    assert _downloads(calls) == ["300"], done.stderr
+    assert _downloads(calls) == ["300", "400"], done.stderr
     lists = [c for c in calls if c[:2] == ["run", "list"]]
-    assert [c[c.index("--workflow") + 1] for c in lists] == ["Tests", "macOS package"]
+    assert [c[c.index("--workflow") + 1] for c in lists] == ["Tests", "macOS package", "Ubuntu package"]
     assert all(c[c.index("--commit") + 1] == sha for c in lists)
     # Each run's commit is read again by its id before its files come down.
     views = [c[2] for c in calls if c[:2] == ["run", "view"]]
-    assert views == ["100", "300"]
+    assert views == ["100", "300", "400"]
     assert not any(c[:2] == ["release", "create"] for c in calls)
     assert "PaperPull-9.9.9-arm64.dmg: OK" in done.stdout and "PaperPull-9.9.9-setup.exe: OK" in done.stdout
     # The stand-in checkout holds no server files to put beside the
@@ -241,7 +304,7 @@ def test_release_sh_checks_each_platform_against_its_own_checksums(tmp_path):
     files, so Mac files without a list of their own stop the release."""
     def scene(sha):
         s = _good(sha)
-        s["artifacts"] = {"300": mac_files(sums=False)}
+        s["artifacts"]["300"] = mac_files(sums=False)
         return s
     done, calls, _ = _release(tmp_path, scene)
     assert done.returncode == 1, done.stderr
@@ -252,7 +315,7 @@ def test_release_sh_checks_each_platform_against_its_own_checksums(tmp_path):
         s = _good(sha)
         files = mac_files()
         files["PaperPull-9.9.9-arm64.dmg"] = "another disk image"
-        s["artifacts"] = {"300": files}
+        s["artifacts"]["300"] = files
         return s
     done, calls, _ = _release(tmp_path / "wrong", wrong)
     assert done.returncode == 1 and "do not match its checksums" in done.stderr
@@ -324,3 +387,56 @@ def test_release_sh_stops_when_github_s_tag_names_another_commit(tmp_path):
     done, calls, _ = _release(tmp_path, lambda sha: dict(_good(sha), github_tag_sha=OTHER))
     assert done.returncode == 1 and "on GitHub" in done.stderr
     assert not any(c[:2] == ["run", "list"] for c in calls)
+
+
+@needs_bash
+@pytest.mark.parametrize("fault", ["missing run", "wrong tag", "expired", "missing package",
+                                  "wrong digest", "duplicate", "wrong control", "wrong attempt"])
+def test_a_stable_release_refuses_an_unverified_ubuntu_package(tmp_path, fault):
+    def scene(sha):
+        s = _good(sha)
+        files = s["artifacts"]["400"]
+        if fault == "missing run":
+            s["runs"]["Ubuntu package"] = []
+        elif fault == "wrong tag":
+            s["runs"]["Ubuntu package"][0]["headBranch"] = "v9.9.8"
+        elif fault == "expired":
+            s["ubuntu_artifact"] = ""
+        elif fault == "missing package":
+            files.pop("paperpull_9.9.9_amd64.deb")
+        elif fault == "wrong digest":
+            files["paperpull_9.9.9_amd64.deb"] = "different"
+        elif fault == "duplicate":
+            files["paperpull_another_amd64.deb"] = "different"
+        else:
+            record = json.loads(files["provenance.json"])
+            if fault == "wrong control":
+                record["control"]["Architecture"] = "arm64"
+            else:
+                record["workflow_attempt"] = "2"
+            files["provenance.json"] = json.dumps(record)
+        return s
+    done, calls, _ = _release(tmp_path, scene, server=True)
+    assert done.returncode != 0 and "Ubuntu" in done.stderr, done.stderr
+    assert not any(c[:2] == ["release", "create"] for c in calls)
+
+
+@needs_bash
+def test_a_stable_release_checks_the_draft_before_publishing(tmp_path):
+    done, calls, _ = _release(tmp_path, _good, server=True)
+    assert done.returncode == 0, done.stderr
+    create = next(c for c in calls if c[:2] == ["release", "create"])
+    assert "--draft" in create
+    assert any("paperpull_9.9.9_amd64.deb#Ubuntu 24.04 LTS amd64" in arg for arg in create)
+    assert any("SHA256SUMS-ubuntu.txt#Ubuntu SHA-256 checksum" in arg for arg in create)
+    checked = [i for i, c in enumerate(calls) if c == ["api", "repos/example/example/releases/55"]]
+    edit = next(i for i, c in enumerate(calls) if c[:2] == ["release", "edit"])
+    assert checked[0] < edit < checked[1]
+
+
+@needs_bash
+def test_a_stable_release_with_a_mismatched_upload_stays_a_draft(tmp_path):
+    done, calls, _ = _release(tmp_path, lambda sha: dict(_good(sha), bad_upload=True), server=True)
+    assert done.returncode != 0 and "does not match the verified build" in done.stderr
+    assert any(c[:2] == ["release", "create"] and "--draft" in c for c in calls)
+    assert not any(c[:2] == ["release", "edit"] for c in calls)

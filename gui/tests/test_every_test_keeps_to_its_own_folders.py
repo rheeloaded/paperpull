@@ -32,6 +32,7 @@ def test_the_home_folder_is_this_tests_own(tmp_path):
     assert tmp_path in Path.home().parents
     assert tmp_path in Path(os.path.expanduser("~")).parents
     assert "APPS_ROOT" not in os.environ
+    assert "PAPERPULL_CONTRIB_DIR" not in os.environ
 
 
 def test_a_mac_fixture_that_moved_three_variables_saves_into_this_tests_home(app_module, tmp_path,

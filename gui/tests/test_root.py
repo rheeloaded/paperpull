@@ -69,6 +69,33 @@ def test_a_saved_choice_beats_the_default(settings, tmp_path):
     assert app_module.root_source() == "settings"
 
 
+def test_the_contributor_panel_leaves_an_existing_install_alone(tmp_path, monkeypatch):
+    installed = _installs(tmp_path / "installed", 1)
+    script = installed / "App 0" / "app0_docs.py"
+    script.write_text("# local edit", encoding="utf-8")
+    app_module._write_settings({"apps_root": str(installed)})
+    settings = app_module._settings_path()
+    original = settings.read_bytes()
+    templates = _installs(tmp_path / "templates", 1)
+    monkeypatch.setattr(app_module, "_templates_root", lambda: templates)
+
+    private = tmp_path / "contributor"
+    monkeypatch.setenv("PAPERPULL_CONTRIB_DIR", str(private))
+    first = app_module.api_apps()
+    assert script.read_text(encoding="utf-8") == "# local edit"
+    assert first["apps"] == first["refreshed"] == {}
+    assert not app_module._read_settings()
+    suggested = Path(app_module.api_providers()["suggested_root"])
+    assert suggested == Path(first["apps_root"]) == private / "apps"
+    suggested.mkdir(parents=True)
+    created, _ = app_module._create_each(suggested, ["App 0"], {}, "", publish=True)
+    assert created == ["App 0"]
+    assert app_module._settings_path() == private / "settings.json"
+    assert Path(app_module._read_settings()["apps_root"]) == suggested.resolve()
+    assert settings.read_bytes() == original
+    assert script.read_text(encoding="utf-8") == "# local edit"
+
+
 def test_the_environment_beats_a_saved_choice(settings, tmp_path, monkeypatch):
     """The override exists for running from the repo, and it must win, or
     setting it would silently do nothing on a machine with a saved choice."""

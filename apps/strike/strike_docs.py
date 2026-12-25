@@ -457,7 +457,7 @@ class App:
                         tax_id=entry["id"], file_name=entry["file_name"],
                         occurrence=occurrence, href=site.TAX_API)
 
-    def cmd_discover(self, quiet: bool = False) -> int:
+    def cmd_discover(self, quiet: bool = False, *, finish: bool = True) -> int:
         # A listing that stops on the way, however it stops, is noted as one
         # that stopped, for Resume (paperpull_core.listing).
         listing.started(self)
@@ -544,6 +544,8 @@ class App:
         if taxes is not None or self.no_tax_section:
             listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
+        if finish and taxes is None and not self.no_tax_section:
+            raise listing.say_unread(self)
 
         if not quiet:
             docs = [Document.from_dict(v) for v in self.discovery.data.values()]
@@ -1119,14 +1121,16 @@ class App:
     def cmd_pilot(self):
         self.stats["mode"] = "pilot"
         print("PILOT MODE - limited supervised test run.\n")
-        self.cmd_discover()
+        self.cmd_discover(finish=False)
         docs = self._select(limit=self.config.get("pilot_count", 5))
         if not docs:
+            self._stop_if_tax_unread()
             print("\nNo documents in scope to pilot. Run --diagnose.")
             return
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
         self._pilot_report(docs)
+        self._stop_if_tax_unread()
 
     def _pilot_report(self, docs: List[Document]):
         print("\n" + "=" * 70)
@@ -1166,7 +1170,7 @@ class App:
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
         self.stats["mode"] = mode_name
-        self.cmd_discover()
+        self.cmd_discover(finish=False)
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)

@@ -224,3 +224,14 @@ def test_the_recorders_own_count_takes_a_hidden_field_too(how, open_page):
                             is_safe_control=site.is_safe_control, provider=PROVIDER,
                             password_field=field)
     assert "there is a password field on this page" in (rec.refusal() or "")
+
+
+def test_a_dialog_in_nested_frames_shows_only_when_its_frames_show(open_page):
+    page = open_page("<iframe></iframe>")
+    page.frames[1].set_content("""<iframe srcdoc="<dialog open>A dialog</dialog>"></iframe>""")
+    dialog = page.frame_locator("iframe").frame_locator("iframe").locator("dialog")
+    assert dialog.is_visible()
+    assert site.dialog_shown(page)
+
+    page.locator("iframe").evaluate("(frame) => { frame.hidden = true; }")
+    assert not site.dialog_shown(page)

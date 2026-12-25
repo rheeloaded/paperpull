@@ -15,6 +15,16 @@ RULES = doc_types.load_rules()
 
 # -- classification -------------------------------------------------------
 
+def test_record_reads_on_the_signed_in_dashboard():
+    from paperpull_core import recorder
+
+    rec = recorder.Recorder(None, is_safe_url=site.is_safe_url,
+                            signed_in_paths=getattr(site, "SIGNED_IN_PATHS", ()))
+    assert not rec._page_at_sign_in(site.URLS["documents"])
+    assert rec._page_at_sign_in(site.BASE + "/web/auth/logon")
+    assert rec._page_at_sign_in(site.BASE + "/web/auth/dashboard#/logon")
+
+
 def test_card_statements():
     for title, summary in [
             ("Credit Card Statement", "Credit Card Statement"),

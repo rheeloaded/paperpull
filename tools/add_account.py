@@ -95,6 +95,13 @@ def _port_of(url: str) -> int | None:
 PEOPLE_PORTS = 9400
 
 
+def _panel_port(port: int) -> int:
+    """The contributor panel has its own apps folder, so it cannot see
+    which ports the installed copy uses. Start its providers at 19222 and
+    its other accounts at 19400 so sign-in opens a browser of its own."""
+    return port + 10000 if os.environ.get("PAPERPULL_CONTRIB_DIR") else port
+
+
 def ports_in_use(app_dirs) -> set:
     """Every debugging port a config of these apps names, each app's
     config.json and config.example.json and every account's
@@ -113,9 +120,17 @@ def ports_in_use(app_dirs) -> set:
     return used
 
 
+def _ubuntu_port_taken(port: int) -> bool:
+    try:
+        from paperpull_core import browser, ubuntu
+    except ImportError:
+        return False
+    return ubuntu.installed() and browser._port_taken(str(port))
+
+
 def free_cdp_url(app_dir: Path, cdp_url) -> str | None:
     """cdp_url moved up to a port no install beside app_dir uses, or None
-    when its own port is free. The control panel asks this of an install it
+    when it can keep its port. The control panel asks this of an install it
     has just made. An app's example port is no other app's, but a second
     person added before PEOPLE_PORTS was given their app's port plus 10,
     moved past only the ports in use then, so it can be the example port of
@@ -127,11 +142,11 @@ def free_cdp_url(app_dir: Path, cdp_url) -> str | None:
     here = Path(app_dir).resolve()
     taken = ports_in_use([d for d in paperpull.list_apps(Path(app_dir).parent)
                           if d.resolve() != here])
-    if base not in taken:
-        return None
-    port = base
-    while port in taken:
+    port = _panel_port(base)
+    while port in taken or _ubuntu_port_taken(port):
         port += 1
+    if port == base:
+        return None
     return re.sub(r":%d\b" % base, ":%d" % port, cdp_url, count=1)
 
 
@@ -176,7 +191,7 @@ def make_config(app_dir: Path, name: str, port_offset: int | None = None,
                 owner: str = "", taken: set | None = None) -> Path | None:
     """Write config.<name>.json for one app. Returns its path, or None when
     the app has no config.json yet (it has not been set up). The new port is
-    the first from PEOPLE_PORTS up that is not in `taken`, which then holds
+    the first in the range for people not in `taken`, which then holds
     it too, so a second account never lands on another app's port, nor on
     the port of an app set up later. Given a `port_offset`, it is the app's
     own port plus that many, moved past `taken`, the rule this used before
@@ -202,10 +217,13 @@ def make_config(app_dir: Path, name: str, port_offset: int | None = None,
     if base:
         # The panel's Add a person asks for one app with no set of its own,
         # so the apps beside it are read here.
-        taken = taken if taken is not None else ports_in_use(
-            list(paperpull.list_apps(Path(app_dir).parent)) + [app_dir])
-        port = PEOPLE_PORTS if port_offset is None else base + port_offset
-        while port in taken or port == base:
+        port = PEOPLE_PORTS
+        if taken is None:
+            taken = ports_in_use(list(paperpull.list_apps(Path(app_dir).parent)) + [app_dir])
+            port = _panel_port(port)
+        if port_offset is not None:
+            port = base + port_offset
+        while port in taken or port == base or _ubuntu_port_taken(port):
             port += 1
         taken.add(port)
         cfg["cdp_url"] = re.sub(r":%d\b" % base, ":%d" % port, cfg["cdp_url"], count=1)

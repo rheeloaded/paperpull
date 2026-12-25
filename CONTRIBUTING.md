@@ -1,9 +1,8 @@
 # Contributing to PaperPull
 
-This page assumes you have never used GitHub and never contributed to an
-open-source project. It walks through everything, from making an account to
-seeing your change merged. If you already know your way around, skip to
-[the rules](#the-rules) and [adding a provider](#adding-a-provider).
+**Want to help with a provider?** [Start here](docs/contribute/README.md).
+You can record and help test, or build in your own copy. This page covers
+the manual development workflow and [the rules](#the-rules) for everyone.
 
 **Contents**
 
@@ -23,16 +22,16 @@ seeing your change merged. If you already know your way around, skip to
 
 ## Ways to help that need no code
 
-You do not have to write code to be useful. All of these happen on the
-GitHub website with nothing installed.
+**You have an account with a provider nobody has tested.** Follow
+[Testing a provider](docs/testing-a-provider.md) to install PaperPull,
+sign in through Get help and record a trip to a document. Open the recording
+and look for your name, account numbers, addresses or amounts. PaperPull
+hides what it can, but it can miss some. Remove or hide anything private.
+Then attach it to the provider's issue on GitHub. A short sentence about
+what you clicked helps too.
 
-**You have an account with a provider nobody has tested.** This is the most
-useful thing on the page and it needs no code. Install PaperPull, sign in,
-press **Record steps** (under **More**, then **Get help** on the provider's
-page), and click your way to one document. The app writes down the path you
-took and you send that back. The whole walkthrough is
-[Testing a provider](docs/testing-a-provider.md), written for someone who has
-never contributed to anything.
+Never paste a recording, log or support file into an online chat unless
+you've checked what it contains.
 
 **A provider stopped working.** Go to
 [New issue](https://github.com/rheeloaded/paperpull/issues/new/choose) and
@@ -80,9 +79,8 @@ For code changes, all of the following. Each is free.
 - **A Chromium-based browser.** Chrome, Edge, Brave, Vivaldi or Opera. Edge
   is already on every Windows machine. Safari and Firefox cannot be driven
   this way.
-- **An account with the provider** you want to work on. Everything here is
-  tested against a real account, your own. There is no other way to know a
-  downloader works.
+- **An account with the provider** you want to work on. A shell
+  can be built without one. Only a real account can confirm the parts of a downloader that were tried.
 
 A note on the terminal. Several steps below say "in a terminal". On Windows
 that means PowerShell, found by pressing the Windows key and typing
@@ -164,7 +162,8 @@ also runs the control panel. Build it once, by double-clicking
 ```
 
 In Git Bash that is `./setup-all.bat`. On macOS it is `./setup-all.command`,
-and use `python3` wherever this page says `python`. It installs what every app needs, the same few packages for
+also used on Linux. Run the commands below on the Python in
+`gui/.venv`, which setup builds. It installs what every app needs, the same few packages for
 all of them, and the shared core. It takes a few minutes the first time.
 
 If you use [uv](https://docs.astral.sh/uv/), it can build the same
@@ -174,7 +173,6 @@ setup-all stays the way everyone else does it.
 ```bash
 cd gui
 uv sync                               # the environment setup-all builds
-uv run uvicorn app:app --port 8765    # the control panel, as run_gui does
 uv run pytest ../core/tests           # the core's tests
 ```
 
@@ -185,54 +183,19 @@ and Mac packages and the server image install from pinned lists of their
 own, `packaging/requirements.in` and `server/requirements.in`, and the same
 test fails until both pin the new package too.
 
-Every app reads its settings from a `config.json` beside it, which is yours
-and never goes to GitHub. Make it from the example that does ship:
+Check the setup without signing in. From the checkout use
+`gui\.venv\Scripts\python paperpull.py --root apps list` on Windows or
+`gui/.venv/bin/python paperpull.py --root apps list` on Mac or Linux.
+Expect the list of apps in this checkout. Keep `--root apps` for local
+runs so a setting from an installed copy cannot select another folder.
 
-```bash
-copy apps\chase\config.example.json apps\chase\config.json
-```
+To open the panel, use [the checkout launch commands](docs/contribute/assistant.md#run-the-checkout-panel)
+from the repository root. They keep settings and apps separate from your
+usual installation so the checkout cannot refresh its providers.
 
-On macOS, `cp apps/chase/config.example.json apps/chase/config.json`. The
-example already points at the app's own folder and a port nobody else uses,
-so it works as it is. Then:
-
-```bash
-python paperpull.py chase login
-```
-
-The first run asks whose account this is. Type a name, it is stamped on
-the index of what gets downloaded and saved in that `config.json`. A
-browser window then opens. Sign in to the provider yourself, including any
-two-factor step, open the statements page, and leave the window open. Back
-in the terminal:
-
-```bash
-python paperpull.py chase pilot
-```
-
-That downloads the five newest documents into the app's folder so you can
-look at them. If it works, you have a working development setup and have
-also just seen the whole shape of every app. Sign in yourself, the tool
-attaches to that browser, reads, downloads, remembers what it got.
-
-`python paperpull.py list` shows every app it can see, and
-`python paperpull.py chase diagnose` writes what the app sees on the page to
-`apps/chase/Diagnostics`, which is the first thing to look at when a
-provider misbehaves.
-
-The control panel, the same thing with buttons, is `gui\run_gui.bat` on
-Windows or `gui/run_gui.command` on macOS. It opens in your browser.
-
-If you have also installed the packaged PaperPull and pointed its panel at
-a folder of your own downloaders, the terminal command follows that
-setting. Add `--root apps` after `paperpull.py` in the commands above so
-they act on the checkout instead.
-
-**What just landed on your disk, and why it must stay there.** `config.json`,
-the `*-browser-profile` folder (your signed-in session), the PDFs, and the
-`progress.json` history are all inside `apps/chase/` now. They are listed in
-`.gitignore`, so Git will not send them anywhere, and you will check that
-yourself before every change goes out. See [the rules](#the-rules).
+For a real account, see [the local pilot](docs/contribute/assistant.md#a-supervised-pilot).
+Keep the config, profile, documents and progress outside the checkout.
+Sign in yourself. Check the list before trying a sample.
 
 ---
 
@@ -284,14 +247,17 @@ cd apps/chase
 cd ../..
 ```
 
-On macOS the middle line is `../../gui/.venv/bin/python -m pytest tests`.
+On macOS and Linux the middle line is `../../gui/.venv/bin/python -m pytest tests`.
 Then the repo-wide ones, from the repository folder.
 
 ```bash
 gui\.venv\Scripts\python -m pytest core\tests
 ```
 
-Green means every line ends in `passed`. A failure prints the test's name
+On macOS and Linux use `gui/.venv/bin/python -m pytest core/tests`.
+Run the panel suite too for changes to the panel, including provider
+cards, with `gui/tests` in place of `core/tests`. Report skips separately.
+A failure prints the test's name
 and what it expected. The repo-wide tests are the ones that check every app
 is read-only, refuses controls that pay or change settings, and will not
 click whatever a loose selector happens to find. If one of those fails on
@@ -357,9 +323,13 @@ The page shows a template. Fill it in, all of it. The checklist is not
 decoration. Each box is something the review will check, and ticking it
 means you did. Give the pull request a title that says what it does, and in
 the description say what was wrong, what you changed, and how you tested
-it, including that you ran it against your own account.
+it, including the tested commit, live status and limits. Say when you could
+not run something. Leave any boxes you cannot confirm unchecked.
 
-Click **Create pull request**. That is it. Your change is now visible to the
+For a provider choose **Create Draft Pull Request** from the arrow next
+to **Create pull request**. See [the submission steps](docs/contribute/README.md#send-only-what-you-approve)
+and [GitHub's instructions](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/proposing-changes-to-your-work-with-pull-requests/creating-a-pull-request-from-a-fork)
+(last verified 2026-12-21). Once submitted, your change is visible to the
 maintainer and to anyone else, with a page of its own where the
 conversation happens.
 
@@ -368,8 +338,8 @@ conversation happens.
 The maintainer reads the change and either merges it or asks for something.
 Questions and requests appear as comments on the pull request page, and you
 get an email. To change something in response, edit the files, run the
-tests, and commit and push again on the same branch. The pull request picks
-the new commits up by itself. There is no need to open a new one.
+tests, and commit and push again on the same branch. Check that the pull request
+shows the new commit. There is no need to open a new one.
 
 It is normal for a first contribution to go a round or two. Every provider
 so far has needed at least one small fix on the way in, usually the same
@@ -391,64 +361,23 @@ git branch -d fix-chase-year-picker
 
 ## Adding a provider
 
-This is the most valuable thing anyone can contribute, because no one
-person has accounts everywhere. The full guide is
-[docs/adding-a-provider.md](docs/adding-a-provider.md). It covers the
-architecture, how to explore a site, the download mechanisms seen so far,
-and the mistakes that cost time. Read it before starting. What follows is
-the shape, so you know what you are signing up for.
+[The contributor guide](docs/contribute/README.md) covers requests, claims,
+recording and submission. [Adding a provider](docs/adding-a-provider.md)
+covers implementation. Budget a few evenings.
 
-Budget a few evenings. Most of the time goes into working out how one
-particular site lays out its documents and hands over a PDF, and that
-cannot be rushed.
+Use [the decision guide](docs/contribute/decision-guide.md) to start a
+disabled shell. Never copy a working folder with personal state. Check
+the example ports afresh and keep the local config, profile, observations
+and output private. Review the actual engine, site, storage and test
+changes. A shell opens the site for sign-in, Record and Diagnose, and
+cannot list or download. Mark it as such.
 
-1. **Claim it.** Open
-   [I'll build a provider](https://github.com/rheeloaded/paperpull/issues/new/choose)
-   so two people do not build the same thing. Check
-   [PROVIDERS.md](PROVIDERS.md) first for what exists and what is claimed.
-2. **Copy the closest app.** Under `apps/`, copy the folder of the app most
-   like your provider to a new folder named with a short slug (`chase`,
-   `pge`, `usbank` are examples). Rename the two entry files to
-   `<slug>_docs.py` and `<slug>_site.py` and replace the old provider's name
-   and slug throughout. The guide says which app to copy for which kind of
-   provider.
-3. **Pick a port.** Every app opens its sign-in browser on its own port so
-   several can be signed in at once. Look at `apps/*/config.example.json`
-   for the numbers in use and take the next one. At the time of writing
-   9222 through 9247 are taken, so the next is 9248. Put it in your
-   `config.example.json`.
-4. **Sign in and explore.** `python paperpull.py <slug> login`, sign in, open
-   the documents page, then `python paperpull.py <slug> diagnose` to see
-   what the app can find. The guide explains how to work out where the
-   document list is and how a PDF is delivered, which is the whole problem.
-5. **Write `<slug>_site.py`.** Navigation to the documents page, collecting
-   the list, downloading one. This is the only file with real work in it.
-   The rest of the app is shared and does not change.
-6. **Tune the guard.** `FORBIDDEN_CONTROL_RE` in your site file is the list
-   of words that must never be clicked on this provider. Add the ones that
-   pay, transfer or change settings on this particular site. Every click
-   goes through it, and a repo-wide test checks that.
-7. **Test it against your account.** `pilot` downloads a few. Open them, make
-   sure they are the right documents. Run `pilot` again and confirm it
-   skips what it already has. Then `all`, and check the count against what
-   the site shows.
-8. **Write tests.** Copy the pattern in the app you cloned. Every fixture
-   must be made up, no real names, numbers or dates from your own
-   statements.
-9. **Add a row** to [PROVIDERS.md](PROVIDERS.md) and to the table in
-   [README.md](README.md), and a line to
-   [gui/providers.json](gui/providers.json), which is what the panel's
-   welcome list shows. Keep that line short and written for someone
-   choosing a provider, say what it downloads and not who built or tested
-   it, and add `"tested": false` while it has not run on a real account.
-10. **Send it** using the loop above. The pull request template has a
-    section for a new provider. Fill in the reviewer notes, since you know
-    things about this site nobody else does.
-
-When it merges it is marked in the provider table as ported with a fresh
-live pilot pending, meaning reviewed and tested by you but not yet by the
-maintainer, who has no account there. That is the honest state and it
-stays until someone else confirms it.
+For a built app run the complete app, core and affected panel suites.
+With permission, check the list on the intended account, verify a small
+pilot and repeat it to check for skips. A full download needs separate
+agreement. Report what was actually tried on the tested commit. Update
+both provider tables, the panel card and the safety notes together.
+See [final checks](docs/contribute/assistant.md#review-submission-or-help).
 
 ---
 
@@ -462,8 +391,8 @@ app found on the page, which controls it saw, and which the guard would
 allow, so you can see where the site moved. Then fix the selector or the
 navigation, run the tests, run `pilot` against your account, and send it.
 
-Better still, `python paperpull.py <slug> record`, then click your way to a
-document yourself. That writes `Diagnostics/recording.json`, the path a person
+After sign-in, run `python paperpull.py --root apps <slug> record` and open
+an already read document yourself. That writes `Diagnostics/recording.json`, the path a person
 actually takes, rather than the app's guess at it.
 `python tools/read_recording.py <that file>` reads it back as what was clicked,
 what the site answered, and the locator lines to start from. The tester's half
@@ -480,8 +409,9 @@ deliberately left out of it is
 [docs/failure-diagnostics.md](docs/failure-diagnostics.md).
 
 If you cannot fix it but can see what changed, that alone is worth an issue.
-Say what the failure file, `diagnose`, or `record` reported. Someone else can
-take it from there.
+Describe the step that stopped in your own words. If you made a recording,
+check it for private details and remove or hide them before attaching it
+to the provider's issue. Keep logs and raw output private.
 
 ---
 
@@ -493,11 +423,10 @@ how good the rest is.
 **Read-only, always.** An app may navigate, read a document list, and
 download PDFs the provider already generated. It must never click anything
 that pays, transfers, redeems, enrolls, disputes, submits a form, confirms a
-dialog or changes a setting. Every click on a provider's page goes through
-that app's guard, a blocklist of words that must never be clicked and an
-allowlist of words a document action has. A control must pass both. There
-is no code anywhere that submits a form, and the review will refuse code
-that adds some.
+dialog or changes a setting. For new work, check the context and pass every
+press through the app's guard, a blocklist of words that must never be clicked and an
+allowlist of words a document action has. A control must pass both. Existing differences are documented in
+[SECURITY.md](SECURITY.md). Don't copy an exception.
 
 **Never handle credentials.** The user signs in themselves in a real browser
 window. The app attaches to that already-signed-in session. Code never sees
@@ -549,11 +478,11 @@ pushing to the original instead of your fork. `git remote -v` should show
 the original rather than your fork. Run
 `git remote set-url origin https://github.com/YOUR-USERNAME/paperpull.git`.
 
-**Git asks for a password and refuses the one you type.** GitHub does not
-accept account passwords from Git. On Windows, Git for Windows opens a
-browser sign-in the first time and remembers it. On macOS, install the
-[GitHub CLI](https://cli.github.com/) and run `gh auth login`, which sets
-Git up as well.
+**Git asks for a password or token.** Cancel. Use browser sign-in through
+[the contributor guide](docs/contribute/README.md) or ask for setup help.
+Never paste a token into a chat.
+[Account safety](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)
+(last verified 2026-12-21).
 
 **`python` is not recognized.** On Windows, Python was installed without the
 PATH box ticked. Reinstall and tick it, or use `py` instead of `python`. On
@@ -566,11 +495,10 @@ file.
 
 **The tests fail before I changed anything.** Pull the latest code first
 (`git pull upstream main`). If they still fail, that is worth an issue on
-its own, with the test name and the message.
+its own, with the test name and a private-data-free description.
 
-**I made a mess of my branch.** Nothing on your branch can hurt the
-original. `git checkout main`, make a new branch, and start the change
-again. The old branch can sit there or be deleted.
+**I made a mess of my branch.** Keep your folder and branch. Ask for
+help on the issue. Say which step stopped. Leave private files out.
 
 **I'm stuck and none of this covers it.** Open an issue or ask on your
 pull request. Saying where you are stuck is a fine contribution in itself.
@@ -586,14 +514,16 @@ breaking change to layout or config.
 1. Bump `VERSION` and write the `CHANGELOG.md` entry.
 2. Commit, push, then tag and push the tag:
    `git tag v0.20.0 -m "PaperPull 0.20.0" && git push origin v0.20.0`
-3. The tag starts the Windows and macOS build workflows. The Windows one
-   builds unsigned, and its files are never released.
+3. The tag starts the Windows, macOS and Ubuntu build workflows for a
+   regular release. The Windows workflow produces the unsigned input for
+   the signing PC.
 4. Sign the Windows files on the signing PC,
    `python tools/windows_sign.py sign 0.20.0`, which leaves them and their
    signing record in `.release/windows-signing/0.20.0/final`. See
    [Signing on the signing PC](docs/code-signing.md#signing-on-the-signing-pc).
 5. Run `bash tools/release.sh 0.20.0`. It takes the Windows files from the
-   signing record, only for the tag's commit, and the Mac files from the
-   tag's runs, checks each file against its checksums, and creates the
-   release. Never download and attach the Windows package run's files by
-   hand. Nothing built on a developer's machine goes on a release.
+   signing record for the tag's commit and the Mac and Ubuntu files from
+   the tag's runs. It checks the checksums, verifies the Ubuntu uploads in
+   the draft, then publishes. Suffixed prereleases carry Mac and Server
+   only. See the [Ubuntu build guide](docs/ubuntu-deb-build.md). Release
+   assets come from the build runs and the Windows signing record.

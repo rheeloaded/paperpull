@@ -186,7 +186,7 @@ def fake_gap(server, monkeypatch):
     real_scroll_all = site.scroll_all_orders
     monkeypatch.setattr(site, "scroll_all_orders",
                         lambda page, **kw: real_scroll_all(page, max_rounds=1, delay_ms=0,
-                                                           stable_rounds=1))
+                                                           stable_rounds=1, **kw))
     real_scroll = site.scroll_full_page
     monkeypatch.setattr(site, "scroll_full_page",
                         lambda page, rounds=1, delay_ms=0: real_scroll(page, 1, 0))

@@ -20,6 +20,8 @@ from paperpull_core import intake
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 from paperpull_core.urls import is_safe_url as _host_allows
 from paperpull_core.dates import checked as _checked_date
+from paperpull_core.redact import mask_owner
+from paperpull_core.words import Fixed
 
 ALLOWED_HOSTS = {'verified.capitalone.com', 'myaccounts.capitalone.com'}
 
@@ -145,10 +147,10 @@ TYPE_CARD_STATEMENT = "CARD_STATEMENT"
 TYPE_CARD_YEARLY = "CARD_YEARLY_STATEMENT"
 TYPE_CARD_QUARTERLY = "CARD_QUARTERLY_STATEMENT"
 
-CATEGORY_STATEMENT = "Statement"
-CATEGORY_TAX = "Tax Document"
-CATEGORY_LETTER = "Letter"
-CATEGORY_OTHER = "Other Document"
+CATEGORY_STATEMENT = Fixed("Statement")
+CATEGORY_TAX = Fixed("Tax Document")
+CATEGORY_LETTER = Fixed("Letter")
+CATEGORY_OTHER = Fixed("Other Document")
 
 CATEGORY_FOR_SEARCH = {"STATEMENT": CATEGORY_STATEMENT,
                        "TAX": CATEGORY_TAX,
@@ -351,7 +353,7 @@ def _fetch_bytes(page, url: str, headers: Dict[str, str]) -> Tuple[int, str, byt
                                                    {"url": url, "headers": headers})) or {}
     data = intake.decode(res.get("b64") or "")
     if res.get("text"):
-        log.info("byte fetch answered %s: %r", res.get("status"), res["text"][:200])
+        log.info("byte fetch answered %s: %r", res.get("status"), mask_owner(res["text"])[:200])
     return int(res.get("status") or 0), res.get("ct") or "", data
 
 
@@ -366,8 +368,10 @@ def search_documents(page, categories: List[str],
                        "fromDate": from_iso, "toDate": to_iso})
     body = res.get("body")
     if res.get("status") != 200 or not isinstance(body, dict):
-        log.info("document search answered %s %r", res.get("status"),
-                 (res.get("text") or "")[:120])
+        # The answer's own words can name the holder, an address or an
+        # account, so only its status and size are told.
+        log.info("document search answered %s, %d characters", res.get("status"),
+                 len(res.get("text") or ""))
         return []
     return [d for d in (body.get("documents") or []) if isinstance(d, dict)]
 
@@ -390,7 +394,7 @@ def ease_search(page, account_ref: str, kind: str,
     body = res.get("body")
     if res.get("status") != 200 or not isinstance(body, dict):
         log.info("enterprise search (%s) answered %s %r", kind,
-                 res.get("status"), (res.get("text") or "")[:120])
+                 res.get("status"), mask_owner(res.get("text") or "")[:120])
         return []
     return [d for d in (body.get("documents") or []) if isinstance(d, dict)]
 
@@ -606,7 +610,7 @@ def download_document(page, doc_type: str, title: str, date: str,
     tries = list(own)
     if not own and document_id:
         log.info("document %r (%s %s) not in the fresh list - trying the stored id",
-                 title, doc_type, date)
+                 mask_owner(title), doc_type, date)
         tries.append({"document_id": document_id, "dataset_id": dataset_id})
     if not own and alone and len(alike) == 1:
         tries.append(alike[0])
@@ -618,10 +622,10 @@ def download_document(page, doc_type: str, title: str, date: str,
         if status == 200 and _write_if_pdf(data, out_path):
             return rec["document_id"], ""
         log.info("download answered %s (%d bytes) for %r", status,
-                 len(data or b""), title)
+                 len(data or b""), mask_owner(title))
     if not own and any(row not in tries for row in alike):
         log.info("document %r (%s %s) could not be told apart among %d alike",
-                 title, doc_type, date, len(alike))
+                 mask_owner(title), doc_type, date, len(alike))
         return "", NOT_TOLD_APART
     return "", ""
 

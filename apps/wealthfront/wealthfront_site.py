@@ -587,9 +587,9 @@ def set_document_type(page, label: str) -> bool:
     return False
 
 
-def go_older(page) -> bool:
+def go_older(page) -> Optional[bool]:
     """Advance the statements/confirmations list one page. Returns False when
-    there is no older page."""
+    there is no older page and None when it could not be reached."""
     try:
         btn = page.get_by_role("button", name=re.compile(r"^\s*older\s*$", re.I))
         if btn.count() == 0 or not btn.first.is_visible() or not btn.first.is_enabled():
@@ -598,7 +598,7 @@ def go_older(page) -> bool:
         page.wait_for_timeout(2500)
         return True
     except Exception:
-        return False
+        return None
 
 
 # ---------------------------------------------------------------------------

@@ -11,7 +11,6 @@ import errno
 import sys
 from collections import defaultdict
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -117,13 +116,19 @@ def _app(tmp_path, monkeypatch, handed=None):
     app._delay = lambda *a, **kw: None
     app._already_done = lambda doc: False
     app.write_failure = lambda *a, **kw: failures.append(a)
-    app._business_view = lambda page: SimpleNamespace(listed=True, whole=True, verified=True)
+    view = site.Reports(None)
+    rows = [{"duration": f"{first} to {last}", "fileFormat": "PDF", "reportStatus": "Ready"}
+            for first, last in DAYS]
+    view.take([(200, [{"reports": rows, "hasMore": False}])])
+    view.verified = True
+    view.require_load = lambda tab: None
+    app._business_view = lambda page: view
     pressed = []
 
     def request(page, ref, view, rivals=()):
         pressed.append(ref)
-        return (delivery.DocumentRequest(trigger=lambda: None, expect=ref.identity(),
-                                         rivals=tuple(rivals), close_new_tabs=True), "")
+        return (site.ReportRequest(trigger=lambda: None, expect=ref.identity(),
+                                   rivals=tuple(rivals), close_new_tabs=True), "")
     monkeypatch.setattr(site, "statement_request", request)
     monkeypatch.setattr(site, "taken_from_the_page", lambda page, out: handed)
     return app, failures, pressed

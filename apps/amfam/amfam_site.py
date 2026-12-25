@@ -586,7 +586,7 @@ def _scroll_bill_view(page, rounds: int = 4, delay_ms: int = 600) -> None:
         page.wait_for_timeout(delay_ms)
 
 
-def expand_all(page, view: Optional[str] = None) -> bool:
+def expand_all(page, view: Optional[str] = None, *, report=None) -> bool:
     """Click 'See more' / 'Show more' / 'View older statements' repeatedly
     to surface anything the page loads on demand. The label is
     checked against the guard before every click, and so is every other
@@ -596,7 +596,8 @@ def expand_all(page, view: Optional[str] = None) -> bool:
     details, Billing & Payments itself or the route the press led to, and a
     press that takes the tab off it has left the page. Without one the page
     is Billing & Payments. False when a press left the page, which is then
-    loaded again at Billing & Payments."""
+    loaded again at Billing & Payments. If expansion stops while the list
+    is still on screen, the rows can be read and the report says why it stopped."""
     # Bills and statements only. "View all documents" took the app to the
     # documents page, where an ID card was saved as a statement (review of
     # 0.41.0).
@@ -604,6 +605,7 @@ def expand_all(page, view: Optional[str] = None) -> bool:
                      r"^\s*(older|previous)\s+(bills?|statements?)\s*$", re.I)
     for _ in range(30):
         clicked = False
+        failed = False
         for role in ("button", "link"):
             try:
                 loc = page.get_by_role(role, name=pat)
@@ -619,6 +621,7 @@ def expand_all(page, view: Optional[str] = None) -> bool:
                         clicked = True
                         break
             except Exception:
+                failed = True
                 continue
         if clicked and not (_on_view(page, view) if view is not None else _on_billing(page)):
             log.info("a show-more control left %s, going back",
@@ -629,6 +632,8 @@ def expand_all(page, view: Optional[str] = None) -> bool:
                 pass
             return False
         if not clicked:
+            if failed:
+                _refuse(report, UNREAD)
             break
     return True
 
@@ -1381,7 +1386,10 @@ def collect_download_docs(page, refused: Optional[list] = None) -> List[RawDoc]:
     bills = _bills(page)
     docs = _Found()
     if not bills:
-        _documents_shown(page, "", set(), docs)
+        said: dict = {}
+        _documents_shown(page, "", set(), docs, report=said)
+        if said.get("refused") and refused is not None:
+            refused.append(said["refused"])
     else:
         if refused is not None:
             if any(not b.safe for b in bills):
@@ -1423,7 +1431,7 @@ def _documents_shown(page, account: str, seen: set, docs: _Found, view: Optional
     statement list already showing beside the bills before the press is
     never read as the bill's, since which bill it belongs to cannot be
     told, a safe miss. `report` is told why, as for _press_details."""
-    stayed = expand_all(page, view)
+    stayed = expand_all(page, view, report=report)
     if view is None:
         scroll_full_page(page)
     else:

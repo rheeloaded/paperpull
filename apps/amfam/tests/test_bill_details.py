@@ -34,8 +34,9 @@ sys.path.insert(0, str(APP))
 
 import storage  # noqa: F401,E402  binds this provider's AppSpec
 import amfam_site as site  # noqa: E402
-from paperpull_core import testkit  # noqa: E402
+from paperpull_core import listing, testkit  # noqa: E402
 from paperpull_core.models import State  # noqa: E402
+from paperpull_core.run_reporting import ListNotRead  # noqa: E402
 
 BASE = "https://myaccount.amfam.com"
 
@@ -424,8 +425,11 @@ def app_on(page, tmp_path):
 
 
 def run(app) -> None:
-    """Discovery and then every document found, as Run All does them."""
-    app.cmd_discover(quiet=True)
+    """Read the list, then exercise downloads of the rows it kept."""
+    try:
+        app.cmd_discover(quiet=True)
+    except ListNotRead:
+        assert listing.last(app) == listing.STOPPED
     app.process(app._select())
 
 

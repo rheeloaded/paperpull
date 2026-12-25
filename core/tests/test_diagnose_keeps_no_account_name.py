@@ -30,7 +30,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "core"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from paperpull_core import words as W  # noqa: E402
+from paperpull_core import storage, words as W  # noqa: E402
 from paperpull_core.redact import set_private_words  # noqa: E402
 
 import test_what_diagnose_prints_keeps_no_word_off_the_list as census  # noqa: E402
@@ -127,6 +127,52 @@ def test_a_name_leaves_no_word_wherever_a_file_holds_it():
     # The fields of an answer are the provider's, and stay whole.
     shape = out["survey"]["api"]["aaaaaa aaaa aaaaaa aaaaaaa"]["shape"]
     assert "statementsByYear" in shape
+
+
+def test_headings_and_titles_keep_no_words_even_when_they_are_on_the_list(tmp_path):
+    name = "April Bill"
+    assert W.shape_label(name) == name
+    out = tmp_path / "diagnose-documents.json"
+    W.write_shaped(out, {"title": name, "survey": {"pages": [
+        {"headings": [name, "A"], "page_title": "April Bill 1234", "heading": name}]}},
+        W.words_for("Testco"))
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert report == {"title": "aaaaa aaaa", "survey": {"pages": [
+        {"headings": ["aaaaa aaaa", "a"], "page_title": "aaaaa aaaa 9999",
+         "heading": "aaaaa aaaa"}]}}
+
+
+def test_diagnose_headings_replace_addresses_amounts_and_unlisted_symbols(tmp_path):
+    out = tmp_path / "diagnose-documents.json"
+    W.write_shaped(out, {"headings": ["  pat@example.com \t $25.95 • ☃ Bill  "]})
+    assert json.loads(out.read_text(encoding="utf-8")) == {
+        "headings": ["<email> <amount> • ? aaaa"]}
+
+
+@pytest.mark.parametrize("owner, surname", [("王 小明", "王"), ("あ さくら", "あ"), ("김 민준", "김")])
+def test_diagnose_masks_a_control_with_a_one_character_owner_name(tmp_path, owner, surname):
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"owner": owner}), encoding="utf-8")
+    storage.load_config(config)
+    out = tmp_path / "diagnose-documents.json"
+    W.write_shaped(out, {"controls": [{"text": surname}]})
+    assert json.loads(out.read_text(encoding="utf-8")) == {"controls": [{"text": "a"}]}
+
+
+@pytest.mark.parametrize("slug, prefix, owner", [("pge", "Page title:", ""),
+                                               ("pge", "Page title:", "Title Turner"),
+                                               ("capitalone", "Rendered: headings=", "")])
+def test_the_console_keeps_no_words_in_page_headings_and_titles(
+        slug, prefix, owner, tmp_path, monkeypatch):
+    set_private_words([owner])
+    monkeypatch.setattr(census, "CANARY", "April Bill")
+    app = REPO / "apps" / slug
+    tree = ast.parse(entry_of(app).read_text(encoding="utf-8"))
+    said = [line.split(" rows on screen=")[0]
+            for _, line, why in census.what_diagnose_prints(app, tree, tmp_path)
+            if not why and line.startswith(prefix)]
+    assert said and all("aaaaa aaaa" in line and "April" not in line and "Bill" not in line
+                        for line in said), said
 
 
 def test_an_address_and_an_answers_fields_keep_every_word_on_the_list():
