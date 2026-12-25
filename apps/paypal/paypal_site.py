@@ -1152,6 +1152,12 @@ def _made_in(iso: str, low: str) -> bool:
                if not re.fullmatch(r"\d{1,2}\.\d{1,2}\.\d{4}", v))
 
 
+def matches_end_time(expected: str, times: set[str], others) -> bool:
+    """A row or PDF must agree with a known cutoff. It can supply a
+    missing one only if no other report for these days claims it."""
+    return times == {expected} if expected else times.isdisjoint(others)
+
+
 @dataclass(frozen=True)
 class Period:
     """The first and last days of a business statement and any Bis end time,
@@ -1215,7 +1221,7 @@ class Period:
         return {clock for start, end, clock in ranges
                 if (start, end) == (self.start, self.end) and clock}
 
-    def named_in(self, text: str, *, allow_extra_time: bool = True) -> int:
+    def named_in(self, text: str, *, other_end_times=()) -> int:
         """How plainly a row names this period. 2 for the exact range or
         the month, 1 for the last day alone or a range with an extra end
         time, and 0 for no match. Each day is found only as a date of its own,
@@ -1235,12 +1241,10 @@ class Period:
         if not self.start:
             return 2 if _made_in(self.created, low) else 0
         if ranges or self.end_time:
-            if (self.start, self.end, self.end_time) in ranges:
-                return 2
-            # The list can omit the end time that the table shows. Prefer
-            # the exact range when both kinds of row are drawn.
-            return int(allow_extra_time and not self.end_time
-                       and any((a, b) == (self.start, self.end) for a, b, _ in ranges))
+            times = {t for a, b, t in ranges if (a, b) == (self.start, self.end)}
+            if len(times) != 1 or not matches_end_time(self.end_time, times, other_end_times):
+                return 0
+            return 2 if self.end_time in times else 1
         got = self.month()
         named = [v for v in period_variants("%04d-%02d" % got) if any(c.isalpha() for c in v)] \
             if got else []
@@ -1963,16 +1967,19 @@ def _index_in(reports, ref: Period) -> int:
     return -1
 
 
-def ready_periods_for_days(view: Reports, ref: Period) -> set[Period]:
-    """Which ready periods in the checked list cover these days."""
-    periods = set()
+def periods_for_days(view: Reports, ref: Period) -> dict[Period, bool]:
+    """Each PDF period covering these days and whether it is ready. An
+    expired report can still be the one a previous run saw or saved."""
+    periods = {}
     if not ref.start:
         return periods
     for rows, _ in view.forward_pages or view.pages:
         for row in rows:
-            _, other = read_row(row)
+            status, other = read_row(row)
+            if status == NOT_READY:
+                other = period_of(row)
             if other and (other.start, other.end) == (ref.start, ref.end):
-                periods.add(other)
+                periods[other] = status == READY or periods.get(other, False)
     return periods
 
 
@@ -2059,7 +2066,7 @@ def _table_drawn(page, wait_ms: int = 10000) -> bool:
         return False
 
 
-def choose_row(rows, ref: Period, *, allow_extra_time: bool = True) -> Tuple[int, int, str]:
+def choose_row(rows, ref: Period, *, other_end_times=()) -> Tuple[int, int, str]:
     """Which drawn row is the statement's, as (its place among the rows, how
     plainly it names the days, why none is), found by the days the rows'
     words name and never by a position. A row naming a kind of file other
@@ -2068,7 +2075,7 @@ def choose_row(rows, ref: Period, *, allow_extra_time: bool = True) -> Tuple[int
     it only when no other names them as plainly, and otherwise none is. The
     place a statement has in the list's answer decided between them once,
     and a table drawn in another order sent July's press to August's row."""
-    named = [(i, ref.named_in(words, allow_extra_time=allow_extra_time)) for i, words in enumerate(rows)
+    named = [(i, ref.named_in(words, other_end_times=other_end_times)) for i, words in enumerate(rows)
              if not OTHER_KIND_RE.search(words)]
     named = [(i, level) for i, level in named if level]
     if len(named) > 1:
@@ -2084,7 +2091,7 @@ def choose_row(rows, ref: Period, *, allow_extra_time: bool = True) -> Tuple[int
 @dataclass(frozen=True)
 class ReportRequest(DocumentRequest):
     end_time: str = ""
-    competing_cutoff: bool = False
+    other_end_times: frozenset[str] = frozenset()
 
 
 def statement_request(page, ref: Period, view: Reports,
@@ -2120,17 +2127,11 @@ def statement_request(page, ref: Period, view: Reports,
     rows = _drawn_rows(page) if _table_drawn(page) else []
     if not rows:
         return None, NO_ROWS
-    # A date-only report can use a timed row when the list omitted the time.
-    # A separately listed timed report for those days makes that unsafe.
-    competing = bool(ready_periods_for_days(view, ref) - {ref})
-    allow_extra_time = bool(ref.end_time) or not competing
-    chosen, level, why = choose_row(rows, ref, allow_extra_time=allow_extra_time)
+    others = frozenset(p.end_time for p in periods_for_days(view, ref) if p != ref)
+    chosen, level, why = choose_row(rows, ref, other_end_times=others)
     if chosen < 0:
         return None, why
-    read_cutoff = not ref.end_time and allow_extra_time
-    clocks = ref.printed_end_times(rows[chosen]) if read_cutoff else set()
-    if len(clocks) > 1:
-        return None, "the row names more than one end time"
+    clocks = ref.printed_end_times(rows[chosen]) if not ref.end_time else set()
     end_time = ref.end_time or next(iter(clocks), "")
     row = page.locator("table tbody tr").nth(chosen)
     controls = row.locator("button, a[href], [role='button'], [role='link']")
@@ -2153,8 +2154,8 @@ def statement_request(page, ref: Period, view: Reports,
         # same place, one that ends on the same day included, and a control
         # can be given another label.
         current = _drawn_rows(page)
-        if (choose_row(current, ref, allow_extra_time=allow_extra_time)[:2] != (chosen, level)
-                or (read_cutoff and ref.printed_end_times(current[chosen]) != clocks)):
+        if (choose_row(current, ref, other_end_times=others)[:2] != (chosen, level)
+                or (not ref.end_time and ref.printed_end_times(current[chosen]) != clocks)):
             raise RuntimeError("the rows no longer choose this statement's row")
         if not is_download_control(*read_twice(control)) or not is_plain_press(control):
             raise RuntimeError("the control no longer reads as its Download")
@@ -2163,7 +2164,7 @@ def statement_request(page, ref: Period, view: Reports,
 
     return ReportRequest(trigger=press, expect=ref.identity(), rivals=tuple(rivals),
                          close_new_tabs=True, hints=(DOWNLOAD,), end_time=end_time,
-                         competing_cutoff=competing), ""
+                         other_end_times=others), ""
 
 
 def is_reports_file(href: str) -> bool:

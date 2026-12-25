@@ -475,7 +475,7 @@ class App:
             return False
         return True
 
-    def _record_rawdoc(self, r, source_url: str, report_hrefs=()) -> int:
+    def _record_rawdoc(self, r, source_url: str, view=None) -> int:
         """Record one statement (a RawDoc) the list showed. Returns 1 if
         new. Its download link rides along in href."""
         title = re.sub(r"\s+", " ", (r.title or "")).strip()
@@ -504,8 +504,8 @@ class App:
                        date=date, confidence=confidence, source_url=source_url,
                        account=acct, href=r.href or "",
                        period=getattr(r, "period", "") or "")
-        ref = site.business_ref(doc.href) if report_hrefs else None
-        carried = self._carry_saved_report(doc, ref, report_hrefs) if ref and ref.end_time else None
+        ref = site.business_ref(doc.href) if view else None
+        carried = self._carry_saved_report(doc, ref, view) if ref and ref.end_time else None
         if self.discovery.get(doc.key) is None:
             rec = doc.to_dict()
             rec["state"] = carried or State.DISCOVERED.value
@@ -518,35 +518,35 @@ class App:
         self.discovery.update(doc.key, fields, save=False)
         return 0
 
-    def _carry_saved_report(self, doc, ref, report_hrefs) -> Optional[str]:
+    def _carry_saved_report(self, doc, ref, view) -> Optional[str]:
         """Carry forward a saved report when its PDF names the cutoff or
         the list has only one report for its days."""
-        if self.progress.get(doc.key) is not None:
+        def downloaded(record):
+            return record.get("downloaded_ok") or record.get("state") in (
+                State.COMPLETED.value, State.PDF_VERIFIED.value)
+
+        # Keep a newer copy, including one set aside for review. An attempt
+        # that saved nothing does not take precedence over a saved report.
+        current = self.progress.get(doc.key) or {}
+        if downloaded(current) or current.get("pdf_path"):
             return None
         days = site.Period(start=ref.start, end=ref.end)
-        days_href = days.href()
         old_key = Document(title=days.title(), category=doc.category,
                            date=doc.date, account=doc.account).key
         saved = self.progress.get(old_key)
-        if not saved or saved.get("href") != days_href:
-            return None
-        if not (saved.get("downloaded_ok") or saved.get("state") in
-                (State.COMPLETED.value, State.PDF_VERIFIED.value)):
+        if not saved or saved.get("href") != days.href() or not downloaded(saved):
             return None
         path = saved.get("pdf_path")
         clocks = ref.printed_end_times(receipt_pdf.pdf_text(Path(path))) \
             if isinstance(path, str) and path else set()
-        if clocks:
-            if clocks != {ref.end_time}:
-                return None
-        elif any(href != doc.href and (href == days_href or href.startswith(f"{days_href}T"))
-                 for href in report_hrefs):
+        periods = site.periods_for_days(view, ref)
+        if (clocks or {p.end_time for p in periods}) != {ref.end_time}:
             return None
         self.progress.update(doc.key, dict(saved, title=doc.title, href=doc.href,
                                            period=doc.period), save=False)
         self.progress.data.pop(old_key)
         self.progress.save(backup=True)
-        if days_href not in report_hrefs:
+        if not periods.get(days):
             self.discovery.data.pop(old_key, None)
         elif self.discovery.get(old_key) is not None:
             self.discovery.update(old_key, {"state": State.DISCOVERED.value}, save=False)
@@ -766,10 +766,9 @@ class App:
             else:
                 self.write_failure("read the statements list", "the list was not read whole")
             self._stop_if_cut_short()
-        report_hrefs = {r.href for r in docs} if business else ()
         for r in docs:
             n_new += self._record_rawdoc(r, site.REPORTS_PAGE if business else site.BILLING_URL,
-                                        report_hrefs)
+                                        docs.view if business else None)
         self.discovery.save()
         log.info("Monthly statements: %d statements, %d new", len(docs), n_new)
         if business:
@@ -1046,14 +1045,15 @@ class App:
         nothing usable came, and None when it is already recorded, a wrong
         document refused or a statement kept for review."""
         view = self._whole_reports(page, self._business_view(page))
-        # Resume can have an old date-only reference to the only ready report
+        # Resume can have an old date-only reference to the only report
         # for these days. A newer cached reference already has its own turn.
         if self.stats.get("mode") == "resume" and ref.start and not ref.end_time:
-            ready = site.ready_periods_for_days(view, ref)
-            if len(ready) == 1:
-                current, = ready
+            periods = site.periods_for_days(view, ref)
+            if len(periods) == 1:
+                current, = periods
                 href = current.href()
-                if not any((rec or {}).get("href") == href for rec in self.discovery.data.values()):
+                if periods[current] and current.end_time and not any(
+                        (rec or {}).get("href") == href for rec in self.discovery.data.values()):
                     ref = current
         same_day, near = self._business_rivals(ref)
         # Checked against the statements ending on its last day, or with none,
@@ -1104,15 +1104,15 @@ class App:
         refused_note, unchecked_note = REFUSED_NOTE, UNCHECKED_NOTE
         if told is not None and told.outcome == identity.VERIFIED:
             # The day checks cannot tell reports covering the same days apart.
-            end_time, competing = request.end_time, request.competing_cutoff
-            if end_time or competing:
+            end_time, others = request.end_time, request.other_end_times
+            if end_time or others:
                 clocks = ref.printed_end_times(receipt_pdf.pdf_text(out_path))
-                if clocks and end_time not in clocks:
-                    told = identity.Verdict(identity.REFUSED, ("period",))
-                    refused_note = CUTOFF_REFUSED_NOTE
-                elif len(clocks) > 1 or (end_time and competing and not clocks):
+                if len(clocks) > 1 or (end_time and others and not clocks):
                     told = identity.Verdict(identity.UNCHECKED, ("period",))
                     unchecked_note = CUTOFF_UNCHECKED_NOTE
+                elif clocks and not site.matches_end_time(end_time, clocks, others):
+                    told = identity.Verdict(identity.REFUSED, ("period",))
+                    refused_note = CUTOFF_REFUSED_NOTE
         verdict = told.outcome if told is not None else identity.UNCHECKED
         if verdict == identity.REFUSED:
             if self._destroyed(out_path, told):

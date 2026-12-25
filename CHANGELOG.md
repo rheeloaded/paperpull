@@ -11,12 +11,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
-- PayPal saves German reports with different end times separately and reads
-  ranges with no spaces around the dash.
-- PayPal checks report end times before filing and recognizes previously
-  saved reports after an upgrade.
-- PayPal checks end times shown in the table, files date-only reports beside
-  timed ones, and keeps report progress through an upgrade.
+- PayPal reads date ranges without spaces and keeps German reports with
+  different end times separate. After an upgrade, an expired report no
+  longer causes PaperPull to skip a new report or resume the wrong one.
 
 ## [0.82.0] - 2026-12-23
 
