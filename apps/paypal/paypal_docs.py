@@ -73,6 +73,10 @@ DONE_STATES = {State.COMPLETED.value, State.NO_RECEIPT_AVAILABLE.value}
 # its failure file says, for each.
 REFUSED_NOTE = ("It names other days than it was listed under", "Names other days",
                 "it names other days than it was listed under")
+CUTOFF_REFUSED_NOTE = ("It names a different report end time", "Names another end time",
+                       "it names a different report end time")
+CUTOFF_UNCHECKED_NOTE = ("Its end time could not be checked in its own text", "Not checked",
+                         "its end time could not be checked in its own text")
 UNCHECKED_NOTE = ("Its days could not be checked in its own text", "Not checked",
                   "its days could not be checked in its own text")
 TIED_NOTE = ("It names the days of a statement ending on the same day as plainly as its "
@@ -121,10 +125,8 @@ class Document:
 
     @property
     def key(self) -> str:
-        """Stable identity. Category, date, title and account. PayPal has
-        no document id, a statement is its month. The account part is empty
-        for this site and kept so the key reads like every other statement
-        app's."""
+        """Stable identity. Category, date, title and account. A business
+        statement's title includes its end time when the list gives one."""
         if self.document_id:
             return f"id:{self.document_id}"
         # Keep the last four. Cutting to forty characters made two cards
@@ -156,12 +158,14 @@ def told_apart_by(record: dict) -> str:
     """What a statement's file adds to its name when another file already
     has that name, the same on every run. A business statement has no id,
     and two ending on the same day are told apart by the first day each
-    covers, read from its own record's link, or by the day PayPal made it
-    when that is all the list gave. Any other statement is told apart the
-    usual way (renaming.told_apart_by). The download and Rename both ask
-    this, so a rename tells a file apart the way its download did."""
+    covers and any end time, read from its record's link, or by the day
+    PayPal made it when that is all the list gave. Any other statement is
+    told apart the usual way (renaming.told_apart_by). The download and
+    Rename both ask this, so a rename tells a file apart the way its download did."""
     ref = site.business_ref(str((record or {}).get("href") or ""))
     if ref is not None:
+        if ref.end_time:
+            return f"{ref.start} {ref.end_time.replace(':', '-')}"
         return ref.start or ref.created
     return renaming.told_apart_by(record)
 
@@ -470,7 +474,7 @@ class App:
             return False
         return True
 
-    def _record_rawdoc(self, r, source_url: str) -> int:
+    def _record_rawdoc(self, r, source_url: str, view=None) -> int:
         """Record one statement (a RawDoc) the list showed. Returns 1 if
         new. Its download link rides along in href."""
         title = re.sub(r"\s+", " ", (r.title or "")).strip()
@@ -499,14 +503,53 @@ class App:
                        date=date, confidence=confidence, source_url=source_url,
                        account=acct, href=r.href or "",
                        period=getattr(r, "period", "") or "")
+        ref = site.business_ref(doc.href) if view else None
+        carried = self._carry_saved_report(doc, ref, view) if ref and ref.end_time else None
         if self.discovery.get(doc.key) is None:
             rec = doc.to_dict()
-            rec["state"] = State.DISCOVERED.value
+            rec["state"] = carried or State.DISCOVERED.value
             self.discovery.update(doc.key, rec, save=False)
             return 1
         # refresh the download link, in case it changed
-        self.discovery.update(doc.key, {"source_url": source_url, "href": r.href or ""}, save=False)
+        fields = {"source_url": source_url, "href": r.href or ""}
+        if carried:
+            fields["state"] = carried
+        self.discovery.update(doc.key, fields, save=False)
         return 0
+
+    def _carry_saved_report(self, doc, ref, view) -> Optional[str]:
+        """Carry forward a saved report when its PDF names the cutoff or
+        the list has only one report for its days."""
+        def downloaded(record):
+            return record.get("downloaded_ok") or record.get("state") in (
+                State.COMPLETED.value, State.PDF_VERIFIED.value)
+
+        # Keep a newer copy, including one set aside for review. An attempt
+        # that saved nothing does not take precedence over a saved report.
+        current = self.progress.get(doc.key) or {}
+        if downloaded(current) or current.get("pdf_path"):
+            return None
+        days = site.Period(start=ref.start, end=ref.end)
+        old_key = Document(title=days.title(), category=doc.category,
+                           date=doc.date, account=doc.account).key
+        saved = self.progress.get(old_key)
+        if not saved or saved.get("href") != days.href() or not downloaded(saved):
+            return None
+        path = saved.get("pdf_path")
+        clocks = ref.printed_end_times(receipt_pdf.pdf_text(Path(path))) \
+            if isinstance(path, str) and path else set()
+        periods = site.periods_for_days(view, ref)
+        if (clocks or {p.end_time for p in periods}) != {ref.end_time}:
+            return None
+        self.progress.update(doc.key, dict(saved, title=doc.title, href=doc.href,
+                                           period=doc.period), save=False)
+        self.progress.data.pop(old_key)
+        self.progress.save(backup=True)
+        if not periods.get(days):
+            self.discovery.data.pop(old_key, None)
+        elif self.discovery.get(old_key) is not None:
+            self.discovery.update(old_key, {"state": State.DISCOVERED.value}, save=False)
+        return saved.get("state") or State.COMPLETED.value
 
     def _read_statements(self, page):
         """The statements list, from one load of the statements page.
@@ -723,7 +766,8 @@ class App:
                 self.write_failure("read the statements list", "the list was not read whole")
             self._stop_if_cut_short()
         for r in docs:
-            n_new += self._record_rawdoc(r, site.REPORTS_PAGE if business else site.BILLING_URL)
+            n_new += self._record_rawdoc(r, site.REPORTS_PAGE if business else site.BILLING_URL,
+                                        docs.view if business else None)
         self.discovery.save()
         log.info("Monthly statements: %d statements, %d new", len(docs), n_new)
         if business:
@@ -1000,6 +1044,16 @@ class App:
         nothing usable came, and None when it is already recorded, a wrong
         document refused or a statement kept for review."""
         view = self._whole_reports(page, self._business_view(page))
+        # Resume can have an old date-only reference to the only report
+        # for these days. A newer cached reference already has its own turn.
+        if self.stats.get("mode") == "resume" and ref.start and not ref.end_time:
+            periods = site.periods_for_days(view, ref)
+            if len(periods) == 1:
+                current, = periods
+                href = current.href()
+                if periods[current] and current.end_time and not any(
+                        (rec or {}).get("href") == href for rec in self.discovery.data.values()):
+                    ref = current
         same_day, near = self._business_rivals(ref)
         # Checked against the statements ending on its last day, or with none,
         # against those either side ending on other days.
@@ -1046,24 +1100,38 @@ class App:
             told = identity.distinguish(out_path, request.expect, near)
             self.journal.op("verify", "check the statement again", outcome=told.outcome,
                             checked=len(told.checked), matched=len(told.matched))
+        refused_note, unchecked_note = REFUSED_NOTE, UNCHECKED_NOTE
+        if told is not None and told.outcome == identity.VERIFIED:
+            # The day checks cannot tell reports covering the same days apart.
+            end_time, others = request.end_time, request.other_end_times
+            if end_time or others:
+                clocks = ref.printed_end_times(receipt_pdf.pdf_text(out_path))
+                if len(clocks) > 1 or (end_time and others and not clocks):
+                    told = identity.Verdict(identity.UNCHECKED, ("period",))
+                    unchecked_note = CUTOFF_UNCHECKED_NOTE
+                elif clocks and not site.matches_end_time(end_time, clocks, others):
+                    told = identity.Verdict(identity.REFUSED, ("period",))
+                    refused_note = CUTOFF_REFUSED_NOTE
         verdict = told.outcome if told is not None else identity.UNCHECKED
         if verdict == identity.REFUSED:
             if self._destroyed(out_path, told):
                 why = "the statement that came does not name the days it was listed under"
+                failed = "the statement does not name the days it was listed under"
+                if refused_note == CUTOFF_REFUSED_NOTE:
+                    why = failed = refused_note[2]
                 doc.pdf_path = doc.pdf_filename = ""
                 self._record(doc, State.NEEDS_MANUAL_REVIEW, notes=why)
                 self._write_row(doc, "Wrong document", "Needs Manual Review")
-                self.write_failure("save the document",
-                                   "the statement does not name the days it was listed under")
+                self.write_failure("save the document", failed)
                 self.stats["manual_review"] += 1
                 self.stats["wrong_document"] = self.stats.get("wrong_document", 0) + 1
                 print("  Nothing was saved for it. The file was destroyed rather")
                 print("  than filed under this statement's name.")
             else:
-                self._to_review(doc, out_path, REFUSED_NOTE, told)
+                self._to_review(doc, out_path, refused_note, told)
             return None
         if verdict != identity.VERIFIED:
-            self._to_review(doc, out_path, UNCHECKED_NOTE, told)
+            self._to_review(doc, out_path, unchecked_note, told)
             return None
         if self._ties_one_ending_the_same_day(out_path, request.expect, same_day):
             self._to_review(doc, out_path, TIED_NOTE, told)
