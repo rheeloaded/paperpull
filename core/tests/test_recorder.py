@@ -993,6 +993,34 @@ def test_with_an_owner_set_it_does_not_say_that(tmp_path, monkeypatch):
     assert not any("cannot be removed" in s for s in said)
 
 
+@pytest.mark.parametrize(("label", "expected"), [
+    ("June Bill", "aaaa aaaa"),
+    ("Grant Will", "aaaaa aaaa"),
+    ("June Field", "aaaa aaaaa"),
+    ("Welcome Back, Bill", "aaaaaaa aaaa, aaaa"),
+    ("Download statement", "Download statement"),
+    ("Sign in", "Sign in"),
+    ("View June bill", "View June bill"),
+    ("Print Receipt", "Print Receipt"),
+])
+def test_recorded_control_text_masks_names(tmp_path, monkeypatch, label, expected):
+    def record_steps(page):
+        page.fire({"action": "select", "label": label, "option": label,
+                   "locator": {"how": "role", "role": "combobox", "name": label}})
+        page.fire({"action": "click", "label": label, "tag": "button",
+                   "locator": {"how": "text", "value": label}})
+        page.fire({"action": "click", "label": label,
+                   "locator": {"how": "label", "value": label}})
+
+    _, out = _session(tmp_path, monkeypatch, "", record_steps)
+
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    select, text, accessible = report["steps"]
+    assert select["label"] == select["option"] == select["locator"]["name"] == expected
+    assert text["label"] == text["locator"]["value"] == expected
+    assert accessible["label"] == accessible["locator"]["value"] == expected
+
+
 @pytest.mark.parametrize("word", ["Steps", "Click", "Action", "Json"])
 def test_record_keeps_its_fields_and_actions(tmp_path, monkeypatch, word):
     def record_one_step(page):

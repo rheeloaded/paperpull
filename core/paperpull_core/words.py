@@ -922,8 +922,31 @@ def _greeted(text: str) -> list:
     return [(m.end(1), m.end()) for m in _GREETING_RE.finditer(text)]
 
 
+# Two neighboring capitalized words can spell a name even when both are
+# listed words. Check before shaping either word, and keep only known
+# control phrases together.
+_CONTROL_PAIRS = frozenset((
+    "Account Summary", "Bill History", "Download Statement", "Order Details",
+    "Payment History", "Print Receipt", "Sign In", "Tax Documents", "View Statements",
+))
+_MONTH_BILL = re.compile(
+    r"\bView (?:January|February|March|April|May|June|July|August|September|October|"
+    r"November|December) bill\b"
+)
+_CAPITALIZED_PAIR = re.compile(r"\b(?=([A-Z][a-z]+)\s+([A-Z][a-z]+)\b)")
+
+
+def _control_name_spans(text: str):
+    kept = {m.start() for m in _MONTH_BILL.finditer(text)}
+    for match in _CAPITALIZED_PAIR.finditer(text):
+        if match.start() not in kept and " ".join(match.groups()) not in _CONTROL_PAIRS:
+            yield match.span(1)
+            yield match.span(2)
+
+
 def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
-           base: frozenset = KNOWN, alias: tuple = (), owner: tuple = ()) -> str:
+           base: frozenset = KNOWN, alias: tuple = (), owner: tuple = (),
+           recorded_label: bool = False) -> str:
     # Keep a lone letter used as an element tag or step key unless it is
     # a private word. A letter inside a longer string can be an initial.
     stripped = text.strip()
@@ -940,6 +963,9 @@ def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
     for a, b in (_greeted(text) + _hex_chains(text) + _id_chains(text, vocab)
                  + _base64_spans(text, vocab)):
         whole[a:b] = b"\x01" * (b - a)
+    if recorded_label:
+        for a, b in _control_name_spans(text):
+            whole[a:b] = b"\x01" * (b - a)
     # A combining mark can split a name across the shaper's tokens.
     # Compare whole words in NFC and keep the lengths of the original spans.
     if owner and not text.isascii():
@@ -985,8 +1011,9 @@ def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
 
 @functools.lru_cache(maxsize=65536)
 def _shape_cached(text: str, words: frozenset, collapse: bool, private: tuple,
-                  base: frozenset = KNOWN, alias: tuple = (), owner: tuple = ()) -> str:
-    return _shape(text, words, collapse, private, base, alias, owner)
+                  base: frozenset = KNOWN, alias: tuple = (), owner: tuple = (),
+                  recorded_label: bool = False) -> str:
+    return _shape(text, words, collapse, private, base, alias, owner, recorded_label)
 
 
 def shape(text, words: Iterable = (), *, collapse: bool = True) -> str:
@@ -1008,6 +1035,16 @@ def shape_label(text, words: Iterable = (), *, collapse: bool = True) -> str:
     if not text:
         return ""
     return _shape_cached(text, frozenset(words), collapse, _private(), KINDS, _alias(), _owner())
+
+
+def shape_recorded_label(text, words: Iterable = (), *, full_list: bool = False) -> str:
+    """A label for the recording file, with name-shaped pairs masked."""
+    text = "" if text is None else str(text)
+    if not text:
+        return ""
+    base = KNOWN if full_list else KINDS
+    return _shape_cached(text, frozenset(words), True, _private(), base, _alias(), _owner(),
+                         recorded_label=True)
 
 
 def shape_name(name, words: Iterable = ()) -> str:

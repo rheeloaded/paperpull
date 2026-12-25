@@ -11,6 +11,7 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- Record steps masks name-shaped pairs of words in saved control labels and options.
 - PayPal reads date ranges without spaces and keeps German reports with
   different end times separate. After an upgrade, an expired report no
   longer causes PaperPull to skip a new report or resume the wrong one.
