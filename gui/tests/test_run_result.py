@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import subprocess
 import sys
 from pathlib import Path
 import pytest
@@ -231,6 +232,36 @@ def test_a_resume_only_a_listing_carries_on_from_is_carried_to_the_panel():
     assert run_result.parse(line(stopped=1), MARK)["list_not_read"] == 0
     assert run_result.parse(line(list_not_read=-1), MARK) is None
     assert run_result.parse(line(list_not_read="1"), MARK) is None
+
+
+@pytest.mark.parametrize("code, action, failed, saved", [
+    ("1", "all", 1, 0), ("0", "pilot", 0, 5),
+], ids=["failed-download", "limited-pilot"])
+def test_a_partial_list_reports_the_run_and_offers_to_read_again(code, action, failed, saved):
+    playwright = pytest.importorskip("playwright")
+    driver = Path(playwright.__file__).parent / "driver"
+    node = driver / ("node.exe" if sys.platform == "win32" else "node")
+    panel = Path(app.__file__).parent / "static" / "app.js"
+    result = run_result.parse(line(stopped=1, list_not_read=1, failed=failed, new_files=saved), MARK)
+    run = dict(code=code, action=action, result=result, provider="ING", kind="DOCUMENT")
+    outcome = json.loads(subprocess.run([str(node), "-e", r"""
+        const fs = require('node:fs'), vm = require('node:vm');
+        const [path, run] = process.argv.slice(1);
+        const page = fs.readFileSync(path, 'utf8').replace('__SERVER__', 'false');
+        const context = {run: JSON.parse(run), window: {addEventListener() {}},
+            document: {addEventListener() {}, getElementById: () => ({addEventListener() {}})}};
+        const outcome = vm.runInNewContext(page.slice(0, page.lastIndexOf('\napplyTheme();')) +
+            '\nObject.assign(RUN, run); runOutcome();', context);
+        console.log(JSON.stringify(outcome));
+    """, str(panel), json.dumps(run)], capture_output=True, text=True, check=True, timeout=10).stdout)
+
+    assert outcome["tone"] == ("bad" if failed else "info")
+    assert "ING's list was not read to its end" in outcome["say"]
+    assert outcome["relist"] and not outcome.get("resume")
+    if failed:
+        assert "1 document failed to download" in outcome["say"]
+    else:
+        assert "nothing more to carry on with" not in outcome["say"]
 
 
 def test_a_run_over_one_list_of_an_account_is_never_a_reason_to_look():

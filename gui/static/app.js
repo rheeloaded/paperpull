@@ -1520,16 +1520,19 @@ function runOutcome() {
     say: 'Nothing already saved is lost. The technical details below say what happened. ' +
       'If it happens again, make a support report with the button below.' + left,
     clean: false, resume: downloads, recheck, signin: false, support: true};
+  // A run that left the list unread needs to read it again (#124).
+  if (res && res.stopped && res.list_not_read) {
+    const problem = code !== '0';
+    const failed = res.failed ? many(res.failed, n) + ' failed to download. ' : '';
+    return {tone: problem ? 'bad' : 'info',
+      title: problem ? 'This run ended with a problem' : 'Stopped before finishing',
+      say: failed + whose(who) + " list was not read to its end. Get new documents reads the list again. " +
+        'Nothing already saved is lost.', clean: false, relist: true, support: problem};
+  }
   if (code !== '0') return {tone: 'bad', title: 'This run ended with a problem',
     say: 'Progress is saved. The technical details below say what happened. ' + next + '.' +
       ' If it happens again, make a support report with the button below.', clean: false, resume: downloads, recheck,
     support: true};
-  // A Resume with nothing more to carry on with, since no run read the list
-  // to its end. Continue would stop here again, so the next step is a run
-  // that reads the list (#124).
-  if (res && res.stopped && res.list_not_read) return {tone: 'info', title: 'Stopped before finishing',
-    say: whose(who) + " list was not read to its end, so there was nothing more to carry on with. Get new documents " +
-      'reads the list again. Nothing already saved is lost.', clean: false, relist: true};
   // A stop with no reason sent, from an app older than the reasons or one
   // the app chose with its own words. Those words are in the details, so
   // the page sends the person there rather than guess a sign-out.

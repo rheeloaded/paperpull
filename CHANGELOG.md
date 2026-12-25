@@ -20,6 +20,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
 - ING stops on shorter or overlapping filters and ambiguous downloads, keeps
   home-only listings incomplete, and leaves Postbox titles out of ZIP logs.
 - The panel reports a partial ING list when only the home account could be read.
+- When ING reads only the home account, the panel also reports failed downloads
+  and explains how to read the list again.
 
 ## [0.82.0] - 2026-12-23
 

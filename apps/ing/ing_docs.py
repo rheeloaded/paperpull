@@ -35,9 +35,9 @@ from paperpull_core import tabs
 from paperpull_core.tabs import on_site
 from paperpull_core.journal import Journal
 from paperpull_core.api_census import Requests
-from paperpull_core.run_reporting import (NEW_LIST_NOTE, NOTHING_OPENED, NOTHING_RECORDED,
-                                          after_sign_in, lists_what_it_saved, not_signed_in,
-                                          report_run_result)
+from paperpull_core.run_reporting import (ListNotRead, NEW_LIST_NOTE, NOTHING_OPENED,
+                                          NOTHING_RECORDED, after_sign_in, lists_what_it_saved,
+                                          not_signed_in, report_run_result)
 
 import argparse
 import csv
@@ -1196,6 +1196,14 @@ class App:
 
     # -- modes -------------------------------------------------------------
 
+    def _finish_partial_download(self):
+        try:
+            listing.finish_partial(self)
+        except ListNotRead as stop:
+            if self.stats["failed"]:
+                stop.code = 1
+            raise
+
     def cmd_pilot(self):
         self.stats["mode"] = "pilot"
         print("PILOT MODE - limited supervised test run.\n")
@@ -1208,7 +1216,7 @@ class App:
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
         self._pilot_report(docs)
-        listing.finish_partial(self)
+        self._finish_partial_download()
 
     def _pilot_report(self, docs: List[Document]):
         print("\n" + "=" * 70)
@@ -1252,7 +1260,7 @@ class App:
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
-        listing.finish_partial(self)
+        self._finish_partial_download()
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"

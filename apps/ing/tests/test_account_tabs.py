@@ -341,6 +341,26 @@ def test_home_only_fallback_leaves_resume_with_an_incomplete_listing(home):
     assert home.bank.fetched == []
 
 
+@pytest.mark.parametrize("flags", [("--all", "--yes"), ("--pilot",)], ids=["all", "pilot"])
+def test_a_failed_home_download_keeps_its_status_with_a_partial_list(home, monkeypatch, flags):
+    home.configure(read_archive=False)
+    home.bank.bars = 2
+    home.bank.by_account[OWN]["postbox"] = [statement("O1")]
+    home.bank.answer_with["O1"] = "failed"
+    mark = "a" * 32
+    monkeypatch.setenv(MARK_ENV, mark)
+
+    code, said = home.run(*flags)
+
+    assert home.bank.fetched
+    assert home.files() == {}
+    assert home.failed()
+    result = json.loads(said.split(PREFIX + mark + " ", 1)[1])
+    assert result["failed"] == result["stopped"] == result["list_not_read"] == 1
+    assert not home.listed_whole()
+    assert code == 1
+
+
 def test_an_empty_home_only_fallback_reports_an_unread_list(home, monkeypatch):
     home.configure(read_archive=False)
     home.bank.bars = 2
