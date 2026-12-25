@@ -91,6 +91,7 @@ def open_sign_in(page, url: str, is_safe_url) -> bool:
         return False
 
     session = None
+    loaded = False
     refused = False
 
     def check_load(event):
@@ -108,6 +109,7 @@ def open_sign_in(page, url: str, is_safe_url) -> bool:
                 session.send("Fetch.continueRequest", held)
             else:
                 refused = True
+                log.info("a sign-in redirect off the provider's site was refused")
                 session.send("Fetch.failRequest", {**held, "errorReason": "BlockedByClient"})
         except Exception:
             refused = True
@@ -117,27 +119,34 @@ def open_sign_in(page, url: str, is_safe_url) -> bool:
         session = page.context.new_cdp_session(page)
         main_frame = session.send("Page.getFrameTree")["frameTree"]["frame"]["id"]
         session.on("Fetch.requestPaused", check_load)
+        # A service worker can load a page without pausing its request here.
+        session.send("Network.enable")
+        session.send("Network.setBypassServiceWorker", {"bypass": True})
         # Chromium pauses each hop before sending it and gives us the address
         # it resolved. A Playwright route sees only the first request.
         session.send("Fetch.enable", {"patterns": [
             {"urlPattern": "*", "resourceType": "Document", "requestStage": "Request"}]})
-        page.goto(url, wait_until="domcontentloaded", timeout=30000)
-        return not refused and is_safe_url(page.url or "")
+        # Keep checking redirects through the load even on a slow page.
+        page.goto(url, wait_until="domcontentloaded", timeout=0)
+        # Give pauses from the page's load handlers a reply before detaching.
+        session.send("Page.getFrameTree")
+        loaded = is_safe_url(page.url or "")
     except Exception as exc:
-        log.info("the sign-in page did not finish loading (%s)", type(exc).__name__)
-        if session is not None:
-            try:
-                # End a timed out navigation before releasing any held request.
-                session.send("Page.stopLoading")
-            except Exception:
-                log.info("the sign-in load could not be stopped")
-        return False
+        if not refused:
+            log.info("the sign-in page did not finish loading (%s)", type(exc).__name__)
+            if session is not None:
+                try:
+                    # End a failed navigation before releasing any held request.
+                    session.send("Page.stopLoading")
+                except Exception:
+                    log.info("the sign-in load could not be stopped")
     finally:
         if session is not None:
             try:
                 session.detach()
             except Exception:
                 log.info("the sign-in guard could not be detached")
+    return loaded and not refused
 
 
 def leads_to(url: str, headers) -> str:

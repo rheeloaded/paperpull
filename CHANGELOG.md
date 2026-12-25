@@ -11,7 +11,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
-- PaperPull stops automatic sign-in redirects before they leave the provider's allowed hosts.
+- While the sign-in page loads, PaperPull stops redirects before they leave the
+  provider's allowed hosts.
 - PayPal reads date ranges without spaces and keeps German reports with
   different end times separate. After an upgrade, an expired report no
   longer causes PaperPull to skip a new report or resume the wrong one.

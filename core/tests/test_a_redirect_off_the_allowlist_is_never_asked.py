@@ -17,11 +17,12 @@ followed.
 
 The made-up provider answers at localhost, since Playwright's own client
 finds a host through the operating system and knows no made-up name. The
-other site is 127.0.0.1. Every other name fails to resolve in the browser,
-and the client is refused any host but these two, so nothing leaves this
-machine. Each app's guard is swapped for one that allows the made-up
-provider alone, the way every app's own guard allows its provider alone.
-Every title, date and number is invented.
+other site is 127.0.0.1, and the browser maps a lookalike to it too. Every
+other name fails to resolve in the browser, and the client is refused any
+host but localhost and 127.0.0.1, so nothing leaves this machine. Each app's
+guard is swapped for one that allows the made-up provider alone, the way
+every app's own guard allows its provider alone. Every title, date and
+number is invented.
 """
 import base64
 import importlib
@@ -31,6 +32,7 @@ import threading
 from collections import namedtuple
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import Mock, call
 from urllib.parse import parse_qs, quote, urlsplit
 
 import pytest
@@ -44,7 +46,9 @@ from paperpull_core import testkit  # noqa: E402
 
 PROVIDER = "localhost"
 ELSEWHERE = "127.0.0.1"
-HOSTS = "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1, EXCLUDE localhost"
+LOOKALIKE = "localhost.elsewhere.test"
+HOSTS = ("--host-resolver-rules=MAP localhost.elsewhere.test 127.0.0.1, "
+         "MAP * ~NOTFOUND , EXCLUDE 127.0.0.1, EXCLUDE localhost", "--no-proxy-server")
 OURS = testkit.text_pdf(["Made-up Provider", "Monthly Statement", "June 15, 2026"])
 THEIRS = testkit.text_pdf(["Another Site", "Their Own Document", "June 15, 2026"])
 SENDS = ("get", "post", "put", "patch", "delete", "head", "fetch")
@@ -113,8 +117,17 @@ class _Handler(BaseHTTPRequestHandler):
         SITE.seen.append(Asked(host, parts.path, then, self.headers.get("Sec-Fetch-Mode"),
                                self.headers.get("Cookie") or "", parts.query))
         port = self.server.server_address[1]
-        if host == ELSEWHERE:
-            if parts.path == "/page":
+        off_site = "http://%s:%d/worker/off-site" % (ELSEWHERE, port)
+        if parts.path == "/worker/register":
+            body = PLAIN_PAGE + "<script>navigator.serviceWorker.register('worker.js')</script>"
+            self._send(200, body.encode(), "text/html; charset=utf-8")
+            return
+        if parts.path == "/worker/worker.js":
+            self._send(200, b"onfetch = e => e.respondWith(fetch(e.request))",
+                       "text/javascript")
+            return
+        if host in (ELSEWHERE, LOOKALIKE):
+            if parts.path in ("/page", "/worker/off-site"):
                 self._send(200, PLAIN_PAGE.encode(), "text/html; charset=utf-8")
             elif "json" in then:
                 self._send(200, b'{"theirs": true}', "application/json")
@@ -128,9 +141,19 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, PRESS_PAGE.encode(), "text/html; charset=utf-8")
             return
         if parts.path == "/sign-in":
-            where = "/signed-in" if then == "hop" else (
-                "http://%s:%d/off-site" % (ELSEWHERE, port))
-            self._send(302, extra=[("Location", where)])
+            if then == "script":
+                body = "<!doctype html><script>location.replace(%s)</script>" % json.dumps(off_site)
+                self._send(200, body.encode(), "text/html; charset=utf-8")
+                return
+            where = {
+                "hop": "/signed-in",
+                "hopaway": "/sign-in?then=away",
+                "lookalike": "http://%s:%d/worker/off-site" % (LOOKALIKE, port),
+            }.get(then, off_site)
+            extra = [("Location", where)]
+            if then == "hop":
+                extra.append(("Set-Cookie", "sign-in=kept; Path=/"))
+            self._send(302, extra=extra)
             return
         if parts.path == "/signed-in":
             self._send(200, PLAIN_PAGE.encode(), "text/html; charset=utf-8")
@@ -204,7 +227,7 @@ def context(server, tmp_path_factory):
     from playwright.sync_api import sync_playwright
     try:
         with testkit.drawn_browser(found[0][1], lambda: tmp_path_factory.mktemp("profile"),
-                                   args=(HOSTS,)) as url:
+                                   args=HOSTS) as url:
             driver = sync_playwright().start()
             try:
                 ctx = driver.chromium.connect_over_cdp(url).contexts[0]
@@ -276,7 +299,7 @@ def guard_for(server):
 def asked_elsewhere():
     """Every request that reached the other site, other than a test's own
     visit to its plain page and the icon the browser asks for with it."""
-    return [a for a in SITE.seen if a.host == ELSEWHERE
+    return [a for a in SITE.seen if a.host in (ELSEWHERE, LOOKALIKE)
             and a.path not in ("/page", "/favicon.ico")]
 
 
@@ -308,18 +331,81 @@ def redirects():
     return importlib.import_module("paperpull_core.redirects")
 
 
-@pytest.mark.parametrize("then, opens", [("away", False), ("hop", True)])
+@pytest.mark.parametrize("then, opens", [
+    ("away", False), ("hop", True), ("hopaway", False), ("script", False), ("lookalike", False),
+])
 def test_sign_in_checks_the_next_host_before_navigating(then, opens, page, server, monkeypatch):
     site = site_of("comdirect")
     monkeypatch.setattr(site, "is_safe_url", guard_for(server))
     monkeypatch.setitem(site.URLS, "login", base(server) + "/sign-in?then=" + then)
 
     assert site.open_sign_in(page) is opens
-    assert any(a.host == PROVIDER and a.path == "/sign-in" for a in SITE.seen)
+    assert [a.then for a in SITE.seen if a.host == PROVIDER and a.path == "/sign-in"] == (
+        [then, "away"] if then == "hopaway" else [then])
     assert asked_elsewhere() == []
     if opens:
         assert page.url == base(server) + "/signed-in"
         assert page.title() == "Signed in"
+        assert any(a.path == "/signed-in" and "sign-in=kept" in a.cookie for a in SITE.seen)
+
+
+def test_sign_in_refuses_a_host_with_a_registered_worker(page, server, redirects):
+    page.goto("http://%s:%d/worker/register" % (ELSEWHERE, server))
+    page.wait_for_function("async () => !!(await navigator.serviceWorker.ready)")
+    SITE.seen.clear()
+
+    assert redirects.open_sign_in(page, base(server) + "/sign-in", guard_for(server)) is False
+    assert asked_elsewhere() == []
+
+
+@pytest.fixture()
+def sign_in_page():
+    page = Mock(url="https://provider.test/sign-in")
+    session = page.context.new_cdp_session.return_value
+    session.send.return_value = {"frameTree": {"frame": {"id": "main"}}}
+    return page, session
+
+
+def test_sign_in_bypasses_workers_before_intercepting_requests(sign_in_page, redirects):
+    page, session = sign_in_page
+
+    assert redirects.open_sign_in(page, page.url, lambda url: url == page.url) is True
+    session.send.assert_has_calls([
+        call("Network.enable"),
+        call("Network.setBypassServiceWorker", {"bypass": True}),
+        call("Fetch.enable", {"patterns": [
+            {"urlPattern": "*", "resourceType": "Document", "requestStage": "Request"}]}),
+    ])
+
+
+@pytest.mark.parametrize("when", ["goto", "detach"])
+def test_sign_in_reports_a_refused_redirect(sign_in_page, redirects, when, caplog):
+    page, session = sign_in_page
+    other = "https://elsewhere.test/redirect-target"
+
+    def redirect(*args, **kwargs):
+        _, paused = session.on.call_args.args
+        paused({"frameId": "main", "requestId": "held", "request": {"url": other}})
+        if when == "goto":
+            raise RuntimeError(other)
+
+    (page.goto if when == "goto" else session.detach).side_effect = redirect
+    with caplog.at_level("INFO", logger="paperpull.redirects"):
+        assert redirects.open_sign_in(page, page.url, lambda url: url == page.url) is False
+    session.send.assert_any_call("Fetch.failRequest", {
+        "requestId": "held", "errorReason": "BlockedByClient"})
+    assert caplog.messages == ["a sign-in redirect off the provider's site was refused"]
+
+
+def test_sign_in_waits_for_a_slow_on_host_load(sign_in_page, redirects):
+    page, _ = sign_in_page
+
+    def slow_load(url, *, wait_until, timeout):
+        if timeout and timeout < 36000:
+            raise TimeoutError
+
+    page.goto.side_effect = slow_load
+    assert redirects.open_sign_in(page, page.url, lambda url: url == page.url) is True
 
 
 def test_a_redirect_on_the_providers_own_host_is_followed(page, server, redirects):
