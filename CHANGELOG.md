@@ -19,6 +19,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- Schwab keeps same-day tax forms and similarly named bank accounts apart
+  after a minimal history move. Resume warns when the first run listed
+  only one account or document type (#407).
 - Schwab tells bank accounts with the same last four digits apart and matches
   tax forms by year. Unnamed bank accounts use Checking or Savings,
   and gateway logs show only status and response size on errors.

@@ -286,6 +286,7 @@ def told_apart(rows, existing=None, fields=("title", "date"), id_field="document
 
     `distinguish_by` adds fields that tell documents apart without changing
     which records share the numbering in their keys. Schwab uses the tax year.
+    A missing year cannot contradict a matching id. Two known years can.
 
     Answers (occurrence, sure) for each row, in order.
     """
@@ -293,19 +294,8 @@ def told_apart(rows, existing=None, fields=("title", "date"), id_field="document
     records = {key: record for key, record in (existing or {}).items()
                if isinstance(record, dict)}
     saved = saved or {}
-    moved = {}
     if key_of is not None:
-        moved = _saved_alone(rows, records, saved, fields, key_of)
-        records.update(moved)
-
-    # A minimal history can have only the key. Keep the old matching for
-    # its group when it cannot say which year belongs to which number.
-    by_key_only = {_what_it_is(record, fields) for record in moved.values()
-                   if any(field not in record for field in distinguish_by)}
-
-    def identify(record):
-        what = _what_it_is(record, fields)
-        return what if what in by_key_only else what + _group_of(record, distinguish_by)
+        records.update(_saved_alone(rows, records, saved, fields, key_of))
 
     reserved = {}
     if distinguish_by:
@@ -324,11 +314,12 @@ def told_apart(rows, existing=None, fields=("title", "date"), id_field="document
 
     alike = {}
     for key, record in records.items():
-        alike.setdefault(identify(record), []).append(key)
+        alike.setdefault(_what_it_is(record, fields), []).append(key)
 
     out = [None] * len(rows)
     taken = {}
     matched = set()
+    answered = set()
     # The id a record was saved under first, then the one a listing that
     # surely named it gave it, which is the one this session knows it by
     # when the provider's ids change from one session to the next.
@@ -338,21 +329,44 @@ def told_apart(rows, existing=None, fields=("title", "date"), id_field="document
             if out[i] is not None or not ident:
                 continue
             group = _group_of(row, fields)
-            for key in alike.get(identify(row), ()):
+            what = _what_it_is(row, fields)
+            for key in alike.get(what, ()):
                 occurrence = records[key].get("occurrence", 0) or 0
                 if (key in matched or id_of(key) != ident
                         or occurrence in taken.setdefault(group, set())):
                     continue
+                now = _group_of(row, distinguish_by)
+                then = _group_of(records[key], distinguish_by)
+                if any(a and b and a != b for a, b in zip(now, then)):
+                    continue
+                # Only an exact match says the ids of others like it held.
+                if now == then:
+                    answered.add(what + now)
                 taken[group].add(occurrence)
                 matched.add(key)
                 out[i] = occurrence
                 break
-    answered = {identify(rows[i]) for i in range(len(rows))
-                if out[i] is not None}
-
     rest = [i for i in range(len(rows)) if out[i] is None]
-    left = {what: [key for key in keys if key not in matched]
-            for what, keys in alike.items()}
+    # Among those still to place, mixed known and missing years cannot
+    # be divided by year. Keep them together for the ambiguity check.
+    # An id that held for another year says nothing about this group.
+    mixed = set()
+    if distinguish_by:
+        remaining = [rows[i] for i in rest] + [r for k, r in records.items() if k not in matched]
+        known, missing = set(), set()
+        for record in remaining:
+            group = known if all(_group_of(record, distinguish_by)) else missing
+            group.add(_what_it_is(record, fields))
+        mixed = known & missing
+
+    def identify(record):
+        what = _what_it_is(record, fields)
+        return what if what in mixed else what + _group_of(record, distinguish_by)
+
+    left = {}
+    for key, record in records.items():
+        if key not in matched:
+            left.setdefault(identify(record), []).append(key)
     new = [i for i in rest if left.get(identify(rows[i])) and identify(rows[i]) in answered]
     placed = [i for i in rest if i not in new]
     news = {identify(rows[i]) for i in new}

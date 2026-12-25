@@ -2,6 +2,8 @@
 import csv
 import json
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +20,24 @@ PAGE = SimpleNamespace(url="https://client.schwab.com/retail/accounts/statements
 CHECKING = "1111222233"
 SAVINGS = "4444555566"
 BROKERAGE = "77778888"
+
+
+def move_minimal(cfg, out):
+    """Move only the history to a fresh install, without discovery or PDFs."""
+    app = Path(docs.__file__).parent
+    migrate = [sys.executable, app.parents[1] / "tools" / "migrate.py"]
+    shutil.copy(app / "storage.py", out)
+    archive = out.parent / "history.ppz"
+    subprocess.run([*migrate, "--root", out.parent, "--export", archive, "--minimal"], check=True)
+    new = out.parent / "new" / out.name
+    new.mkdir(parents=True)
+    shutil.copy(app / "storage.py", new)
+    (new / "progress.json").write_text("{}", encoding="utf-8")
+    subprocess.run([*migrate, "--root", new.parent, "--import", archive, "--yes"], check=True)
+    config = json.loads(cfg.read_text(encoding="utf-8"))
+    config["output_dir"] = str(new)
+    cfg.write_text(json.dumps(config), encoding="utf-8")
+    return new
 
 
 def bank_account(account_id, nickname):
@@ -232,14 +252,17 @@ def test_a_failed_bank_request_leaves_discovery_incomplete(schwab_app, monkeypat
     assert json.loads((out / "last-listing.json").read_text(encoding="utf-8"))["complete"] is False
 
 
+@pytest.mark.parametrize("names", [
+    ("", ""), ("Joint Checking", "Joint / Checking"), ("A" * 41, "A" * 42),
+], ids=["unnamed", "slash", "cut to forty"])
 def test_checking_accounts_with_the_same_last_four_keep_separate_history(
-        schwab_app, blank_pdf, monkeypatch):
+        schwab_app, blank_pdf, monkeypatch, names):
     cfg, out = schwab_app
     answer = accounts_answer(brokerage=False, savings=False)
     checking = answer["body"]["accountSelectorData"]["bankingAccountList"]["checkingAccounts"]
-    checking[0]["nickName"] = ""
+    checking[0]["nickName"] = names[0]
     second = "9999222233"
-    checking.append(bank_account(second, ""))
+    checking.append(bank_account(second, names[1]))
     listed = {CHECKING}
 
     def gateway(_page, url, headers):
@@ -281,6 +304,32 @@ def test_checking_accounts_with_the_same_last_four_keep_separate_history(
     assert len(list(out.rglob("*.pdf"))) == 2
 
 
+def test_a_minimal_move_keeps_a_bank_label_with_its_account(
+        schwab_app, blank_pdf, monkeypatch):
+    cfg, out = schwab_app
+    answer = accounts_answer(brokerage=False, savings=False)
+    checking, = answer["body"]["accountSelectorData"]["bankingAccountList"]["checkingAccounts"]
+    taken = []
+
+    def gateway(_page, url, headers):
+        if url == site.API["accounts"]:
+            return answer
+        return {"status": 200, "body": {"documents": [statement(headers["schwab-client-ids"])]}}
+
+    monkeypatch.setattr(site, "_gateway_call", gateway)
+    monkeypatch.setattr(site, "fetch_pdf", lambda _p, row: (
+        taken.append(row["documentId"]) or (200, blank_pdf)))
+    args = ["--config", str(cfg), "--all", "--yes"]
+    docs.main(args)
+    out = move_minimal(cfg, out)
+    moved = (out / "progress.json").read_text(encoding="utf-8")
+    assert CHECKING not in moved
+    checking["id"] = "9999222233"
+    docs.main(args)
+    docs.main(args)
+    assert taken == ["DOC-" + CHECKING, "DOC-" + checking["id"]]
+
+
 @pytest.mark.parametrize("years", [(2024, 2023), (2024, 2022)],
                          ids=["reordered years", "missing year"])
 def test_refreshed_bank_tax_forms_follow_their_tax_year(
@@ -316,9 +365,8 @@ def test_refreshed_bank_tax_forms_follow_their_tax_year(
         assert "Tax Forms" not in caplog.text
 
 
-def test_rediscovery_keeps_the_saved_tax_year_when_a_new_year_is_listed_first(
-        schwab_app, blank_pdf, monkeypatch):
-    cfg, out = schwab_app
+@pytest.fixture
+def bank_forms(blank_pdf, monkeypatch):
     listed = [dict(tax_form(CHECKING), documentId="OLD-2023", taxYear=2023)]
     taken = []
 
@@ -333,10 +381,22 @@ def test_rediscovery_keeps_the_saved_tax_year_when_a_new_year_is_listed_first(
 
     monkeypatch.setattr(site, "_gateway_call", gateway)
     monkeypatch.setattr(site, "fetch_pdf", fetch)
+    return listed, taken
+
+
+@pytest.mark.parametrize("move", [False, True], ids=["local", "minimal move"])
+def test_rediscovery_keeps_the_saved_tax_year_when_a_new_year_is_listed_first(
+        schwab_app, bank_forms, move):
+    cfg, out = schwab_app
+    listed, taken = bank_forms
     args = ["--config", str(cfg), "--all", "--yes"]
     docs.main(args)
     history = out / "progress.json"
     old_key, = json.loads(history.read_text(encoding="utf-8"))
+    if move:
+        out = move_minimal(cfg, out)
+        history = out / "progress.json"
+        assert "OLD-2023" not in history.read_text(encoding="utf-8")
 
     listed[:] = [dict(tax_form(CHECKING), documentId=f"NEW-{year}", taxYear=year)
                  for year in (2024, 2023)]
@@ -347,13 +407,76 @@ def test_rediscovery_keeps_the_saved_tax_year_when_a_new_year_is_listed_first(
     assert {row["period"]: row["document_id"] for row in found.values()} == {
         "2023": "NEW-2023", "2024": "NEW-2024",
     }
-    assert len(list(out.rglob("*.pdf"))) == 2
+    assert len(list(out.rglob("*.pdf"))) == (1 if move else 2)
 
     listed[:] = [dict(tax_form(CHECKING), documentId="NEW-2022", taxYear=2022)]
     docs.main(args)
     assert taken == ["OLD-2023", "NEW-2024", "NEW-2022"]
     saved = json.loads(history.read_text(encoding="utf-8"))
     assert {row["period"] for row in saved.values()} == {"2022", "2023", "2024"}
+
+
+@pytest.mark.parametrize("first, second", [(None, 2023), (2023, None)])
+def test_a_tax_form_keeps_its_key_and_year_when_one_list_omits_the_year(
+        schwab_app, bank_forms, first, second):
+    cfg, out = schwab_app
+    listed, taken = bank_forms
+    form, = listed
+    form["taxYear"] = first
+    args = ["--config", str(cfg), "--all", "--yes"]
+    docs.main(args)
+    key, = json.loads((out / "progress.json").read_text(encoding="utf-8"))
+    form["taxYear"] = second
+    docs.main(args)
+    assert taken == [form["documentId"]]
+    for name in ("discovery.json", "progress.json"):
+        records = json.loads((out / name).read_text(encoding="utf-8"))
+        assert list(records) == [key]
+        assert records[key]["period"] == "2023"
+    # A change of ids can no longer put another year in its place.
+    form.update(taxYear=2023, documentId="NEW-2023")
+    listed.insert(0, dict(form, taxYear=2024, documentId="OLD-2023"))
+    docs.main(args)
+    assert taken == ["OLD-2023", "OLD-2023"]
+    saved = json.loads((out / "progress.json").read_text(encoding="utf-8"))
+    assert {r["period"] for r in saved.values()} == {"2023", "2024"}
+
+
+def test_a_move_without_the_tax_year_leaves_two_possible_years_for_review(
+        schwab_app, bank_forms):
+    cfg, out = schwab_app
+    forms, taken = bank_forms
+    args = ["--config", str(cfg), "--all", "--yes"]
+    docs.main(args)
+    # An older minimal export carried neither the year nor the id.
+    history = out / "progress.json"
+    key, = json.loads(history.read_text(encoding="utf-8"))
+    history.write_text(json.dumps({key: {"downloaded_ok": True}}), encoding="utf-8")
+    (out / "discovery.json").unlink()
+    forms[:] = [dict(tax_form(CHECKING), documentId=f"NEW-{year}", taxYear=year)
+                for year in (2024, 2023)]
+    docs.main(args)
+    docs.main(args)
+    docs.main(["--config", str(cfg), "--resume"])
+    assert taken == ["OLD-2023"]
+    saved = json.loads(history.read_text(encoding="utf-8"))
+    assert saved[key]["downloaded_ok"]
+    assert any(row.get("state") == "Needs Manual Review" for row in saved.values())
+
+
+def test_one_year_keeping_its_id_says_nothing_about_another_year(
+        schwab_app, bank_forms):
+    cfg, out = schwab_app
+    forms, taken = bank_forms
+    forms.append(dict(tax_form(CHECKING), documentId="OLD-2022", taxYear=2022))
+    args = ["--config", str(cfg), "--all", "--yes"]
+    docs.main(args)
+    forms[0]["documentId"] = "NEW-2023"
+    forms.append(dict(tax_form(CHECKING), documentId="NEW", taxYear=None))
+    docs.main(args)
+    assert taken == ["OLD-2023", "OLD-2022"]
+    saved = json.loads((out / "progress.json").read_text(encoding="utf-8"))
+    assert any(row["state"] == "Needs Manual Review" for row in saved.values())
 
 
 def test_bank_account_name_is_kept_out_of_the_index(schwab_app, blank_pdf, monkeypatch):
@@ -423,7 +546,7 @@ def test_a_letter_run_does_not_ask_the_bank_for_documents(
     assert saved["category"] == "Letter" and saved["downloaded_ok"]
     note = out / "last-listing.json"
     if type_flag:
-        assert not note.exists()
+        assert json.loads(note.read_text(encoding="utf-8"))["complete"] is False
     else:
         assert json.loads(note.read_text(encoding="utf-8"))["complete"] is True
 
@@ -471,7 +594,36 @@ def test_an_account_run_only_requests_documents_for_the_selected_account(
     assert calls == [(site.API["brokerage_documents"], BROKERAGE)]
     found, = json.loads((out / "discovery.json").read_text(encoding="utf-8")).values()
     assert found["account_id"] == BROKERAGE
-    assert not (out / "last-listing.json").exists()
+    assert json.loads((out / "last-listing.json").read_text(encoding="utf-8"))["complete"] is False
+
+
+@pytest.mark.parametrize("scope", [["--account", "8888"], ["--type", "Letter"]])
+def test_a_first_filtered_listing_only_finishes_resume_for_its_scope(
+        schwab_app, blank_pdf, monkeypatch, scope, capsys):
+    cfg, out = schwab_app
+    gateway = Gateway(monkeypatch)
+    letter = dict(statement(BROKERAGE, banking=False), type="Letters",
+                  documentName="Account Letter", onDemandDocumentType="Letters")
+
+    def answer(page, url, headers):
+        if url.startswith(site.API["brokerage_documents"] + "?"):
+            return {"status": 200, "body": {"documents": [letter]}}
+        return gateway.call(page, url, headers)
+
+    monkeypatch.setattr(site, "_gateway_call", answer)
+    monkeypatch.setattr(site, "fetch_pdf", lambda *_: (200, blank_pdf))
+    args = ["--config", str(cfg)]
+    docs.main(args + ["--all", "--yes"] + scope)
+    docs.main(args + ["--resume"] + scope)
+    capsys.readouterr()
+    for other in ([], ["--account", "2233"]):
+        with pytest.raises(docs.listing.ListNotRead):
+            docs.main(args + ["--resume"] + other)
+        assert "everything in scope is complete" not in capsys.readouterr().out
+    docs.main(args + ["--all", "--yes"])
+    docs.main(args + ["--discover"] + scope)
+    docs.main(args + ["--resume"])
+    assert "everything in scope is complete" in capsys.readouterr().out
 
 
 def test_the_gateway_fetch_has_a_deadline_for_reading_the_body(monkeypatch):

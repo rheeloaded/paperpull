@@ -146,6 +146,15 @@ def _listing_scoped(app) -> bool:
                               for flag in getattr(app, "listing_scope_flags", ()))
 
 
+def _scope_digest(app) -> str:
+    # Recognize the same request on Resume without writing an account
+    # number into the note.
+    args = getattr(app, "args", None)
+    flags = SCOPE_FLAGS + app.listing_scope_flags
+    values = [str(getattr(args, flag, None) or "").strip().lower() for flag in flags]
+    return hashlib.sha256(json.dumps(values).encode("utf-8")).hexdigest()
+
+
 _NOT_STARTED = object()
 
 
@@ -205,7 +214,9 @@ def read_whole(app) -> None:
     """The app has the whole list, everything the provider listed, or for a
     scoped run everything in its part of the history. That part says
     nothing about the rest, so a scoped listing puts back what the note
-    said before it began, and no note when there was none."""
+    said before it began. For an app that can leave out whole accounts,
+    keep a first scoped success distinct from an install with no note.
+    Only a Resume with the same scope can call that listing complete."""
     _say_unmatched_folders(app)
     _say_unmatched_aliases(app)
     unmapped, unaliased = _new_unnamed(app, _new_account_names(app))
@@ -221,6 +232,9 @@ def read_whole(app) -> None:
     app._listing_before = _NOT_STARTED
     if isinstance(before, bool):
         _note(app, before, **{WHOLE_AT: _whole_at(app)})
+        return
+    if getattr(app, "listing_scope_flags", ()):
+        _note(app, False, scoped=True, before=None, scope_digest=_scope_digest(app))
         return
     try:
         app.paths.last_listing.unlink(missing_ok=True)
@@ -455,6 +469,9 @@ def last(app) -> str:
     except (OSError, ValueError):
         got = None
     if isinstance(got, dict) and isinstance(got.get("complete"), bool):
+        if (got.get("scope_digest") and getattr(app, "listing_scope_flags", ())
+                and got["scope_digest"] == _scope_digest(app)):
+            return COMPLETE
         return COMPLETE if got["complete"] else STOPPED
     try:
         if _old_mark(app).exists():

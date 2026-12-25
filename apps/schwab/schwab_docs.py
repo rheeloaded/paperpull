@@ -25,6 +25,7 @@ from paperpull_core import failure
 from paperpull_core import listing
 from paperpull_core import renaming
 from paperpull_core import saved_copy
+from paperpull_core.storage import document_digest
 from paperpull_core import tabs
 from paperpull_core.journal import Journal
 from paperpull_core.api_census import Requests
@@ -51,6 +52,10 @@ def ask(prompt: str) -> str:
         print("\nNo interactive console available to answer a required prompt.")
         print("Run this from a real console window (use the .bat files).")
         raise SystemExit(3)
+
+
+def account_key(label: str) -> str:
+    return _account_component(sanitize_component(label or ""))
 
 
 class Document:
@@ -101,7 +106,7 @@ class Document:
         # of the same product collide, because the masked digits that say
         # which one it is sit at the end, and the second card's whole
         # history was then read as already downloaded and dropped.
-        acct = _account_component(sanitize_component(self.account or ""))
+        acct = account_key(self.account)
         base = (f"{acct}:{self.doc_type}:{self.date}:"
                 f"{sanitize_component(self.title)[:60]}")
         return base if not self.occurrence else f"{base}#{self.occurrence}"
@@ -344,28 +349,34 @@ class App:
         banking = sorted((a for a in accounts if a["banking"]), key=lambda a: a["account_id"])
         if not banking:
             return
+        # Compare the account part of the key. Two labels can be the same
+        # once punctuation is taken out or a long name is cut to forty.
         owners, previous = {}, {}
         for store in (self.progress, self.discovery):
-            for row in store.data.values():
+            for key, row in store.data.items():
                 if not isinstance(row, dict):
                     continue
-                account_id, label = row.get("account_id"), row.get("account")
-                if account_id and isinstance(label, str) and label:
-                    owners.setdefault(label, account_id)
-                    base = re.sub(r"^\(\d+\) ", "", label)
-                    previous.setdefault((account_id, base), label)
+                owner = row.get("account_digest") or document_digest(row.get("account_id"))
+                if owner:
+                    part = key.partition(":")[0]
+                    owners.setdefault(part, owner)
+                    prefix = re.match(r"^\(\d+\) ", part)
+                    if prefix:
+                        previous[owner] = prefix.group()
         for account in accounts:
             if not account["banking"]:
-                owners[account["label"]] = account["account_id"]
+                owners[account_key(account["label"])] = document_digest(account["account_id"])
         for account in banking:
-            account_id, base = account["account_id"], account["label"]
-            label = previous.get((account_id, base), base)
+            owner, base = document_digest(account["account_id"]), account["label"]
+            label = previous.get(owner, "") + base
+            if owners.get(account_key(label)) != owner:
+                label = base
             number = 1
-            while owners.get(label, account_id) != account_id:
+            while owners.get(account_key(label), owner) != owner:
                 number += 1
                 label = f"({number}) {base}"
             account["label"] = label
-            owners[label] = account_id
+            owners[account_key(label)] = owner
 
     def _record_schwab_doc(self, d: dict, charitable_ids: set, sure: bool = True) -> int:
         title = re.sub(r"\s+", " ", (d.get("title") or "")).strip()
@@ -419,16 +430,24 @@ class App:
                        occurrence=int(d.get("occurrence", 0) or 0),
                        href=site.URLS["documents"])
         if not sure:
-            # Which of the documents alike this row is cannot be told, so
-            # its id is kept for no record, and a new record has none to
-            # download by (paperpull_core.keys.told_apart).
+            # Neither the id nor the year may name a download when the
+            # list could not tell this row from a saved document.
             doc.document_id = ""
+            doc.period = ""
         if sure and d.get("place") and isinstance(getattr(self, "_placed", None), dict):
             # Where this run's own list put it among documents alike, which a
             # download in this same run may go by when the provider's ids
             # change with every list it gives (site.download_document).
             self._placed[doc.key] = tuple(d["place"])
         existing = self.discovery.get(doc.key)
+        if category == CAT_TAX:
+            # Keep a year learned on a later list in both stores. Resume
+            # reads discovery and a move to another computer takes progress.
+            saved = self.progress.data.get(doc.key)
+            doc.period = doc.period or (saved or {}).get("period", "")
+            for record in (existing, saved):
+                if record is not None and doc.period and not record.get("period"):
+                    record["period"] = doc.period
         if existing is None:
             rec = doc.to_dict()
             rec["state"] = State.DISCOVERED.value

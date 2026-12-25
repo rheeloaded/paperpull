@@ -119,6 +119,9 @@ invoice id, never either id, so it is taken only under its own account.
 A Bank of America statement keeps its day and a digest of the bank's id
 for it, never the id, so a combined statement a 0.74.0 run saved under one
 account is not saved again under the other.
+A Charles Schwab document keeps its tax year when known and a digest of
+the account id. These tell same-day forms apart and keep a numbered
+account label with its account without carrying the account number.
 A Meijer purchase keeps whether its row printed a time, the number it had
 before it moved off Meijer's earlier orders page and whether it is held. Its
 date, total and store stay out, so a receipt saved from the earlier page and
@@ -257,6 +260,7 @@ PROVIDER_SKIP_FIELDS = {"Robinhood": ("undated_key", "source_url", "category", "
                         # PR #288). The id itself is never carried
                         # (PROVIDER_DIGESTED_IDS).
                         "Bank of America": ("document_digest", "date"),
+                        "Charles Schwab": ("period", "account_digest"),
                         # A download that is byte for byte the previous
                         # run's last saved file is set aside, unless the
                         # document was set aside for that same other
@@ -791,6 +795,8 @@ def _skip_fields(rec: dict, provider: str = "") -> dict:
         digest = document_digest(rec.get("document_id"))
         if digest:
             out[DOCUMENT_DIGEST] = digest
+    if provider == "Charles Schwab" and rec.get("account_id"):
+        out["account_digest"] = document_digest(rec["account_id"])
     if asked_again(rec):
         out["notes"] = str(rec.get("notes") or "").rsplit("; ", 1)[-1].strip()
     return out
