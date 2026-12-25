@@ -104,7 +104,7 @@ FORBIDDEN_CONTROL_RE = re.compile(
     r"(transfer|\bwire\b|\bpays?\b|payment|\bauto[ -]?pay|\bpayoff\b|"
     r"\bsend\b|\bdeposit|withdraw|\brefund|\breschedule|"
     # Paying, German.
-    r"einreich|hochlad|bezahl|begleich(?!ung)|\bzahlen\b|\bzahlung(?!s?beleg)|\büberweis|\bueberweis|lastschrift|"
+    r"einreich|hochlad|freigeb|bezahl|begleich(?!ung)|\bzahlen\b|\bzahlung(?!s?beleg)|\büberweis|\bueberweis|lastschrift|"
     # Canceling, ending or changing a contract, German.
     r"k(ue|ü)ndig|widerruf|widersprech|widerspruch|stornier|\bstorno\b|"
     r"\babbrech|\babbruch|beend|vertragsende|aufl(oe|ö)s|schlie(ss|ß)en\b|"
