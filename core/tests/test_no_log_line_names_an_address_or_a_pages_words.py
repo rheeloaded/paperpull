@@ -300,7 +300,7 @@ LEFT = {
     "apps/redcard/redcard_site.py": 1,
     "apps/robinhood/robinhood_docs.py": 2,
     "apps/sba/sba_site.py": 1,
-    "apps/schwab/schwab_site.py": 3,
+    "apps/schwab/schwab_site.py": 1,
     "apps/smud/smud_site.py": 1,
     "apps/target/target_receipts.py": 2,
     "apps/target/target_site.py": 2,
