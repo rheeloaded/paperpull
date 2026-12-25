@@ -1,10 +1,12 @@
 """Optional actual Chromium evaluation. No real bank data/network."""
 import pytest
 from playwright.sync_api import sync_playwright
+from paperpull_core.testkit import sample_pdf
 from atruvia_mailbox import Mailbox
 import atruvia_site as site
 
 def test_chromium_discovery_and_download(tmp_path):
+    pdf = sample_pdf()
     with sync_playwright() as pw:
         try:
             browser=pw.chromium.launch(headless=True)
@@ -25,7 +27,7 @@ def test_chromium_discovery_and_download(tmp_path):
                 elif "documentUpload" in u:
                     r.fulfill(json={"uploadId":"file","downloadTicketId":"synthetic"})
                 elif "/ticket/download/" in u:
-                    r.fulfill(body=b"%PDF-1.7\nSynthetic",content_type="application/pdf")
+                    r.fulfill(body=pdf,content_type="application/pdf")
                 elif u == site.BASE+site.PORTAL_PATH+"/webcomp/epostfach/postfach":
                     r.fulfill(content_type="text/html",body="<html><title>Postfach</title><body>Postfach<script>window.okpGlobal={portalContext:{getSecurityService:()=>({ensureTokenForApiCall:()=>Promise.resolve()})}}</script></body></html>")
                 else:
@@ -38,6 +40,6 @@ def test_chromium_discovery_and_download(tmp_path):
             assert len(docs)==1
             path=tmp_path/"download.pdf"
             assert m.download(Document(**docs[0]),path)
-            assert path.read_bytes().startswith(b"%PDF-")
+            assert path.read_bytes() == pdf
         finally:
             browser.close()

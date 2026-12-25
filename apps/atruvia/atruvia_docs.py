@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from paperpull_core import failure, pressing
 from paperpull_core.storage import account_folder_name
-from atruvia_mailbox import digest, selector_diagnostics
+from atruvia_mailbox import digest, holder_aliases, selector_diagnostics
 from paperpull_core import listing
 from paperpull_core import renaming
 from paperpull_core import saved_copy
@@ -35,7 +35,7 @@ from paperpull_core.models import State
 from paperpull_core.characters import whole_json
 from paperpull_core.keys import account_component as _account_component
 from paperpull_core.words import shape_tree, words_for, write_shaped
-from storage import atomic_write_json
+from storage import ALL_CATEGORIES, FALLBACK_SUMMARY
 from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, JsonStore, Paths,
                      atomic_write_text, build_pdf_filename, load_config,
                      now_iso, sanitize_component, unique_path)
@@ -113,28 +113,43 @@ class Document:
 def check_history_bank(records: dict, host: str) -> None:
     """Refuse a different bank in this account's existing native history.
 
-    The native document key already contains the exact bank host. Reuse
-    that identity and the record's bank field; do not bind a new ID, rewrite
-    records, or keep a separate mapping. Legacy records without a bank
-    cannot prove that they belong here, so require a separate clean setup.
+    Minimal imports retain the native key, not the redundant bank or ID
+    fields. Verify that key without creating a new identity. A conflicting
+    stored field or a legacy key without its bank still fails closed.
     """
     for key, record in records.items():
-        if not isinstance(record, dict) or record.get("bank") != host:
+        if not isinstance(record, dict) or (
+                "bank" in record and record["bank"] != host):
             raise SystemExit(
                 "Existing Atruvia history is from another or unconfirmed bank. "
                 "Keep its configuration unchanged and use More > Add another person "
                 "for a separate bank connection. No history was converted.")
-        if record.get("api_identity"):
-            document_id = record.get("document_id")
+        minimal = "bank" not in record
+        if minimal and (not isinstance(key, str) or not key.startswith("atruvia:")):
+            raise SystemExit(
+                "Existing Atruvia history is from another or unconfirmed bank. "
+                "Use a separate clean setup; no history was converted.")
+        if minimal or record.get("api_identity"):
+            document_id = key[len("atruvia:"):] if minimal else record.get("document_id")
             try:
                 identity = whole_json(json.loads(document_id))
                 if (not isinstance(identity, list) or len(identity) != 2
                         or identity[0] != host or not isinstance(identity[1], str)
-                        or key != "atruvia:" + document_id):
+                        or key != "atruvia:" + document_id
+                        or ("document_id" in record and record["document_id"] != document_id)):
                     raise ValueError
+                if minimal:
+                    # An unlabelled record must have a native document or
+                    # attachment key, not just some text under this host.
+                    native = whole_json(json.loads(identity[1]))
+                    if (not isinstance(native, list) or not native
+                            or (native[0], len(native)) not in (("document", 3), ("attachment", 4))
+                            or not all(isinstance(part, str) and part for part in native)):
+                        raise ValueError
             except (TypeError, ValueError):
                 raise SystemExit(
-                    "Existing Atruvia history has an inconsistent bank identity. "
+                    "Existing Atruvia history is from another or unconfirmed bank "
+                    "or has an inconsistent bank identity. "
                     "Use a separate clean setup; no history was converted.") from None
 
 
@@ -179,6 +194,15 @@ class App:
                 print(message, flush=True)
                 raise SystemExit(NOTHING_OPENED) from None
             raise SystemExit(message) from None
+        try:
+            holder_aliases(self.config)
+        except site.MailboxError:
+            message = ("Invalid mailbox_names in the selected account config. "
+                       "Use a mapping of 16-character lowercase hexadecimal mailbox tags to names.")
+            if getattr(args, "open_browser", False):
+                print(message, flush=True)
+                raise SystemExit(NOTHING_OPENED) from None
+            raise SystemExit(message) from None
         self.paths = Paths(Path(self.config["output_dir"]))
         self.progress = JsonStore(self.paths.progress_json, self.paths.backups)
         self.discovery = JsonStore(self.paths.discovery_json, self.paths.backups)
@@ -187,6 +211,7 @@ class App:
         # attaching to a browser, or changing any records.
         check_history_bank(self.progress.load(), site.ALLOWED_HOSTS[0])
         check_history_bank(self.discovery.load(), site.ALLOWED_HOSTS[0])
+        self._clear_legacy_duplicate_records()
         ensure_owner(self.config, cfg_path)
         set_filename_owner(self.config.get("owner", "") if self.config.get("owner_in_filename") else "")
         self.paths.ensure()
@@ -364,21 +389,14 @@ class App:
             self.stats["skipped_out_of_scope"] += 1
             return 0
         category, summary, confidence = doc_types.classify_document(title, self.rules)
-        if category == doc_types.STATEMENT:
-            if re.search(r"kreditkarte", title, re.I):
-                category = "Credit Card Statement"
-            elif re.search(r"depot|wertpapier|dividende|sparplan|wkn|kapitalmaßnahme", title, re.I):
-                category = "Securities Document"
-            elif re.search(r"vertrag|vollmacht|bedingungen|einlagensicherung", title, re.I):
-                category = "Contract Information"
-            elif re.search(r"mitteilung|information|schreiben", title, re.I):
-                category = "Message"
-        if category == doc_types.OTHER and d.get("api_category") not in (None, "Other Document"):
+        # As in Renault Bank, the bank's category decides the folder.
+        # Title rules only supply fixed wording for a known document kind.
+        if d.get("api_category") in ALL_CATEGORIES:
             category = d["api_category"]
-            summary = title[:80]
-        if category not in ("Statement","Credit Card Statement","Securities Document","Tax Document",
-                            "Contract Information","Message","Other Document"):
-            category = "Other Document"
+        elif category not in ALL_CATEGORIES:
+            category = doc_types.OTHER
+        if confidence != doc_types.HIGH:
+            summary = FALLBACK_SUMMARY.get(category, "Dokument")
         if not doc_types.wanted(category, self.config):
             self.stats["skipped_out_of_scope"] += 1
             return 0
@@ -409,7 +427,6 @@ class App:
             n_new += self._record_document(d)
             self._current_keys.add("atruvia:" + d["document_id"])
         self.discovery.save()
-        atomic_write_json(self.paths.backups / "atruvia-last-scan.json", {"api_version": 1, "keys": sorted(self._current_keys)})
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
         listing.read_whole(self)
@@ -419,12 +436,25 @@ class App:
     def _select(self, limit: Optional[int] = None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]
         docs = [d for d in docs if d.api_identity and self._in_scope(d) and d.bank == site.ALLOWED_HOSTS[0]]
-        current = getattr(self, "_current_keys", getattr(self, "_resume_keys", None))
+        current = getattr(self, "_current_keys", None)
         if current is not None:
             docs = [d for d in docs if d.key in current]
         docs.sort(key=lambda d: (d.date or "0000", d.key), reverse=True)
         limit = limit if limit is not None else self.args.max_docs
         return docs[:limit] if limit else docs
+
+    def _clear_legacy_duplicate_records(self):
+        # Pre-release 0.3 could call a discarded duplicate downloaded,
+        # without saving its own file. Correct only that explicit legacy
+        # marker; normal saved/deleted/imported documents stay completed.
+        for key, record in self.progress.data.items():
+            notes = str(record.get("notes", "")).split("; ")
+            if (not record.get("pdf_path") and record.get("downloaded_ok") is True
+                    and any(note == "Verified duplicate PDF" for note in notes)):
+                self.progress.update(key, {"downloaded_ok": False,
+                                           "state": State.DISCOVERED.value,
+                                           "notes": "; ".join(n for n in notes if n != "Verified duplicate PDF")},
+                                     save=False)
 
     def _already_done(self, doc: Document) -> bool:
         """Skip documents already handled. A document that was successfully
@@ -463,6 +493,10 @@ class App:
 
     def process(self, docs: List[Document], dry_run: bool = False):
         for i, doc in enumerate(docs, 1):
+            # Resume may load a discovery row saved with an old raw title
+            # as its summary. Use fixed rule wording for this attempt too.
+            _, summary, confidence = doc_types.classify_document(doc.title, self.rules)
+            doc.summary = summary if confidence == doc_types.HIGH else FALLBACK_SUMMARY.get(doc.category, "Dokument")
             print(f"\n[{i}/{len(docs)}] {doc.date or '(no date)'}  "
                   f"{doc.category}  {doc.summary}")
             if self._already_done(doc):
@@ -547,11 +581,15 @@ class App:
                 review_folder.mkdir(parents=True, exist_ok=True)
                 target = unique_path(review_folder, out_path.name,
                                      self.config["max_path_length"])
+                if not hasattr(shared_folder, "move_to_review"):
+                    # Older cores cannot make this move safely on every
+                    # filesystem. Keep and flag the file rather than fail.
+                    raise OSError("Safe review move unavailable")
                 quarantine = shared_folder.move_to_review(
                     out_path, target, self.config["max_path_length"], filename=out_path.name)
-            except shared_folder.ReviewSourceChanged:
-                raise site.MailboxError("Review source changed; stopped before moving it.") from None
-            except OSError:
+            except OSError as exc:
+                if isinstance(exc, getattr(shared_folder, "ReviewSourceChanged", ())):
+                    raise site.MailboxError("Review source changed; stopped before moving it.") from None
                 quarantine = out_path
             doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
             self._record(doc, State.NEEDS_MANUAL_REVIEW,
@@ -670,16 +708,15 @@ class App:
             rec = self.progress.get(d.key) or {}
             state = rec.get("state", "?")
             print(f"\n  {rec.get('date', d.date)}  {rec.get('category', d.category)}")
-            print(f"    Title:  {rec.get('title', d.title)[:70]}")
+            print(f"    Type:   {d.summary}")
             print(f"    State:  {state}   [{rec.get('confidence', '')}]")
-            print(f"    PDF:    {rec.get('pdf_filename', '(none)')}"
-                  f"  ({rec.get('pdf_size', '?')} bytes, {rec.get('pdf_pages', '?')} pages)")
+            print(f"    PDF:    {rec.get('pdf_size', '?')} bytes, {rec.get('pdf_pages', '?')} pages")
             # A Download again that saved nothing kept the saved copy's
             # record as it was, so it is said here (paperpull_core.saved_copy).
             if saved_copy.tried(self, d.key):
                 problems.append(f"{d.date}: {saved_copy.tried(self, d.key)}")
             if state != State.COMPLETED.value:
-                problems.append(f"{d.date}: {state} - {rec.get('notes', '')}")
+                problems.append(f"{d.date}: {state}")
         print("\n" + "-" * 70)
         if problems:
             print("Needs attention:")
@@ -699,21 +736,9 @@ class App:
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
-        # Resume uses the last complete scan and re-locates each pending row.
-        scan = self.paths.backups / "atruvia-last-scan.json"
-        try:
-            previous = whole_json(json.loads(scan.read_text(encoding="utf-8")))
-            if (previous.get("api_version") != 1 or not isinstance(previous.get("keys"), list)
-                    or not all(isinstance(key, str) and key.startswith("atruvia:")
-                               for key in previous["keys"])):
-                raise ValueError
-            self._resume_keys = set(previous["keys"])
-        except (OSError, ValueError, TypeError, KeyError, AttributeError):
-            # A missing snapshot must not turn stale discovery into a finished
-            # run. Use the core's normal list-not-read result without downloads.
-            listing.started(self)
-            listing.resume(self, [], lambda left: None)
-            return
+        # Resume takes pending identities across all previously discovered
+        # scopes. A fresh API lookup verifies each identity before download.
+        self._current_keys = None
         docs, waiting = listing.resume_batch(self)
         listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting)
 

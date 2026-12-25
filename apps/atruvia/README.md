@@ -49,8 +49,10 @@ Clear inherited `mailbox_names` in that new file. PaperPull assigns a separate
 output folder, browser profile and CDP port. Keep the original account's
 configuration and history unchanged; the app refuses histories belonging
 to a different or unconfirmed bank. History import is not a way to switch
-banks. Start with a clean archive if upgrading an experimental adapter;
-migration of its old records is not supported.
+banks. Start with a clean archive for experimental histories that cannot
+prove their bank identity. A native history moved with PaperPull's minimal
+export is checked against its original bank key. The explicitly marked
+pre-release false-success records are retried; no saved PDF is moved.
 
 On PaperPull Server, the reviewed domain allowlist in the AppSpec currently
 permits only the single bank domain listed in [storage.py](storage.py).
@@ -109,10 +111,14 @@ When one PDF cannot be fetched, the list is checked again. If the list is
 complete and the session still valid, the single document fails; a session
 failure or unreadable list stops further requests. A completed document is
 remembered even if the PDF is later removed, unless explicitly downloading
-again. Date filtering is local. A PDF that fails validation is put aside
-using the core's safe Manual Review move. If the move fails, the file is
-left in place and still marked for manual review. The current PaperPull core
-provides the safe move; this upstream adapter requires that core.
+again. Date filtering is local. Resume uses PaperPull's discovery history,
+not a separate scan snapshot. The bank's category decides the document
+folder; names use fixed wording from the document rules or category.
+The core's delivery helper refuses a file that takes the chosen name
+before delivery. A saved PDF that fails further validation is put aside
+using the core's safe Manual Review move. If that move fails or is not
+available on an older core, the file is flagged for manual review in place.
+Use the current PaperPull core for the safe move.
 
 ## Help test it
 

@@ -9,9 +9,8 @@ import re
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from urllib.parse import urlsplit
-from paperpull_core import intake, shared_folder
+from paperpull_core import delivery, intake
 from paperpull_core.storage import account_folder_name
 
 class MailboxError(RuntimeError):
@@ -273,18 +272,34 @@ async (args) => {
         if (!finished) fail("document history reached the page limit");
       }
       if (!customer.nachrichtenBerechtigt) continue;
-      const visitedMessages = new Set();
+      const visitedMessages = new Map();
       const addMessage = (m, jwt) => {
         if (!idValid(m?.docId) || typeof m.receivedTimestamp !== "string" || !m.receivedTimestamp.trim()) fail("incomplete message metadata");
         const id = String(m.docId);
-        if (visitedMessages.has(id)) return;
-        visitedMessages.add(id); summary.messages++;
         const attachments = array(m.attachments, "message attachments");
         if (m.attachmentCount !== undefined && m.attachmentCount !== attachments.length) fail("message attachment list is incomplete");
-        if (!attachments.length) summary.text_only_messages++;
+        // A list entry and its thread can each carry attachments the other
+        // does not. Count messages once, but read every copy's attachments.
+        let seen = visitedMessages.get(id);
+        if (!seen) {
+          seen = {hasAttachments: false, other: new Set()};
+          visitedMessages.set(id, seen);
+          summary.messages++;
+          summary.text_only_messages++;
+        }
+        if (attachments.length && !seen.hasAttachments) {
+          seen.hasAttachments = true;
+          summary.text_only_messages--;
+        }
         for (const file of attachments) {
           if (typeof file?.filename !== "string" || !file.filename.trim()) fail("incomplete attachment metadata");
-          if (!isPdf(file)) { summary.other_attachments++; continue; }
+          if (!isPdf(file)) {
+            const other = idValid(file.binaryDataId) ? String(file.binaryDataId) : file.filename;
+            if (!seen.other.has(other)) {
+              seen.other.add(other); summary.other_attachments++;
+            }
+            continue;
+          }
           if (!idValid(file.binaryDataId) || !token(jwt)) fail("incomplete attachment metadata");
           const binaryId = String(file.binaryDataId);
           if (add(JSON.stringify(["attachment",customerId,id,binaryId]), {holder: customerId, holder_name: ownerName,
@@ -343,17 +358,20 @@ async (args) => {
 """
 
 def classify(kind, title=""):
-    text = str(kind or "") + " " + str(title or "")
-    for category, pattern in (
+    patterns = (
         ("Tax Document", r"steuer|tax|freistellung|verlustbescheinigung|ertr[aä]gnis"),
         ("Credit Card Statement", r"kreditkarte|credit.?card|\bvisa\b"),
         ("Securities Document", r"depot|wertpapier|dividend|fonds|securit"),
         ("Statement", r"kontoausz|statement|tagesgeld|festgeld|zinsabrechnung|rechnungsabschluss"),
         ("Contract Information", r"vertrag|bedingung|vereinbarung|kontoer[öo]ffnung|contract"),
         ("Message", r"mitteilung|nachricht|information|message"),
-    ):
-        if re.search(pattern, text, re.I):
-            return category
+    )
+    # A recognized bank category is authoritative; only an unknown kind
+    # falls back to the title.
+    for text in (kind, title):
+        for category, pattern in patterns:
+            if re.search(pattern, str(text or ""), re.I):
+                return category
     return "Other Document"
 
 
@@ -546,7 +564,7 @@ class Mailbox:
             self.fresh()
         def match():
             row=self.rows.get(doc.document_id)
-            if row is not None and any(row[k]!=getattr(doc,k) for k in ("title","date","mailbox","document_account","account_folder")):
+            if row is not None and any(row[k]!=getattr(doc,k) for k in ("title","date","mailbox","document_account")):
                 raise MailboxError("Document or holder changed; run Discover again.")
             return row
         row=match()
@@ -564,7 +582,6 @@ class Mailbox:
             self.fresh()
             match()
             return False
-        path=Path(path)
-        path.parent.mkdir(parents=True,exist_ok=True)
-        shared_folder.write_bytes(path,data)
-        return True
+        # Delivery holds and creates the parent itself, then places the
+        # checked PDF without replacing a file that arrived meanwhile.
+        return delivery.place(data, path).ok

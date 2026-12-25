@@ -89,8 +89,8 @@ def test_bad_configuration_fails_closed(address):
 def test_server_config_accepts_only_reviewed_bank_domain():
     from paperpull_core.storage import on_provider_site
     domains = storage.SPEC.url_settings["base_url"]
-    assert len(domains) == 1
-    reviewed = "https://www." + domains[0]
+    assert domains == ("rb-kirchweihtal.de",)
+    reviewed = "https://www.rb-kirchweihtal.de"
     assert on_provider_site(reviewed, domains)
     assert not on_provider_site("https://www.bank.example", domains)
     assert not on_provider_site("https://www.example-bank.de", domains)

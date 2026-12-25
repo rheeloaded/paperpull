@@ -119,22 +119,47 @@ def test_resume_requires_api_scan(tmp_path,monkeypatch):
     with pytest.raises(ListNotRead):
         app.cmd_resume()
 
-@pytest.mark.parametrize("snapshot", [None, {"api_version": 1, "keys": [123]}])
-def test_resume_missing_or_invalid_scan_never_takes_stale_discovery(tmp_path, monkeypatch, snapshot):
-    from paperpull_core.run_reporting import ListNotRead
+@pytest.mark.parametrize("snapshot", ["missing", "damaged", "pipe"])
+def test_resume_does_not_depend_on_obsolete_scan(tmp_path, monkeypatch, snapshot):
+    import os
     app = make_app(tmp_path, monkeypatch, "--resume")
-    _listed_docs(app, monkeypatch, [row()])
+    docs = _listed_docs(app, monkeypatch, [row()])
     scan = app.paths.backups / "atruvia-last-scan.json"
-    if snapshot is None:
-        scan.unlink()
-    else:
-        scan.write_text(json.dumps(snapshot), encoding="utf-8")
+    assert not scan.exists()
+    if snapshot == "damaged":
+        scan.write_text("invalid json", encoding="utf-8")
+    elif snapshot == "pipe":
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("FIFO is POSIX only")
+        os.mkfifo(scan)
     restarted = make_app(tmp_path, monkeypatch, "--resume")
-    monkeypatch.setattr(restarted, "process", lambda *a, **k: pytest.fail("stale batch used"))
-    with pytest.raises(ListNotRead):
-        restarted.cmd_resume()
-    assert json.loads(restarted.paths.last_listing.read_text())["complete"] is False
+    # The obsolete file must not even be opened; fail fast if a regression
+    # would block at the FIFO. A stale complete marker cannot be rewritten.
+    read_text = Path.read_text
+    def read_regular(path, *args, **kwargs):
+        assert path != scan, "Resume attempted to read the obsolete scan"
+        return read_text(path, *args, **kwargs)
+    monkeypatch.setattr(Path, "read_text", read_regular)
+    from paperpull_core import listing
+    monkeypatch.setattr(listing, "_write", lambda *args, **kwargs: False)
+    pending = []
+    monkeypatch.setattr(restarted, "process", lambda batch, **kw: pending.extend(batch))
+    restarted.cmd_resume()
+    assert [doc.key for doc in pending] == [docs[0].key]
     assert not restarted.progress.data
+
+
+def test_all_dates_resume_after_scoped_discover(tmp_path, monkeypatch):
+    app = make_app(tmp_path, monkeypatch)
+    raw = [row(native="recent"), row(native="old", day="2015-04-01")]
+    all_docs = _listed_docs(app, monkeypatch, raw)
+    scoped = make_app(tmp_path, monkeypatch, "--year", "2024")
+    assert len(_listed_docs(scoped, monkeypatch, raw)) == 1
+    resumed = make_app(tmp_path, monkeypatch, "--resume")
+    pending = []
+    monkeypatch.setattr(resumed, "process", lambda docs, **kw: pending.extend(docs))
+    resumed.cmd_resume()
+    assert {d.key for d in pending} == {d.key for d in all_docs}
 
 
 def test_test_path_guard(tmp_path,monkeypatch):
@@ -466,3 +491,155 @@ def test_manual_review_server_link_out_stops_before_writing(tmp_path, monkeypatc
     rec = app.progress.get(doc.key)
     assert rec["state"] == State.PDF_SAVED.value and not rec["downloaded_ok"]
     assert app.paths.manual_review not in Path(rec["pdf_path"]).parents
+
+
+def test_collision_after_fetch_keeps_existing_pdf(tmp_path, monkeypatch):
+    m = setup_mailbox(monkeypatch, [row()])
+    doc = Document(**m.collect()[0])
+    destination = tmp_path / "chosen.pdf"
+    original = _fixture_pdf(200)
+    replacement = _fixture_pdf(300)
+    def fetch(op, **kwargs):
+        assert op == "download"
+        destination.write_bytes(original)
+        return {"ok": True, "data": base64.b64encode(replacement).decode()}
+    monkeypatch.setattr(m, "execute", fetch)
+    assert not m.download(doc, destination)
+    assert destination.read_bytes() == original
+    assert list(tmp_path.iterdir()) == [destination]
+
+
+@pytest.mark.parametrize("name", ["", "Changed test name"])
+def test_resume_uses_identity_not_holder_folder(tmp_path, monkeypatch, name):
+    m = setup_mailbox(monkeypatch, [row()])
+    doc = Document(**m.collect()[0])
+    raw = dict(row(), holder_name=name)
+    pdf = _fixture_pdf(200)
+    monkeypatch.setattr(m, "execute", lambda op, **kw: response([raw]) if op == "collect"
+                        else {"ok": True, "data": base64.b64encode(pdf).decode()})
+    m.fresh()
+    assert m.rows[doc.document_id]["account_folder"] != doc.account_folder
+    path = tmp_path / doc.account_folder / "saved.pdf"
+    assert m.download(doc, path)
+    assert path.read_bytes() == pdf
+
+
+@pytest.mark.parametrize("title,kind,category", [
+    ("Abrechnung Kauf", "Wertpapierdokument", "Securities Document"),
+    ("Kosteninformation", "Wertpapierdokument", "Securities Document"),
+    ("Kosteninformation", "unknown", "Message"),
+    ("Freistellungsauftrag", "Steuerdokument", "Tax Document"),
+    ("Kreditkartenabrechnung", "Kreditkarte", "Credit Card Statement"),
+])
+def test_bank_category_wins(tmp_path, monkeypatch, title, kind, category):
+    app = make_app(tmp_path, monkeypatch)
+    docs = _listed_docs(app, monkeypatch, [dict(row(), title=title, kind=kind)])
+    assert len(docs) == 1 and docs[0].category == category
+
+
+def test_unmatched_private_title_not_in_filename_or_output(tmp_path, monkeypatch, capsys):
+    app = make_app(tmp_path, monkeypatch)
+    title = "Tagesgeld PRIVATE-NAME DE00000000000000000000 12345 EUR"
+    docs = _listed_docs(app, monkeypatch, [dict(row(), title=title, kind="Mitteilung")])
+    doc = docs[0]
+    assert app.discovery.get(doc.key)["title"] == title
+    assert doc.summary == "Mitteilung"
+    # A previous release may have put the original title into discovery.
+    doc.summary = title
+    monkeypatch.setattr(site, "download_document", lambda page, d, p: (p.write_bytes(_fixture_pdf(200)) > 0))
+    app.process([doc])
+    app._pilot_report([doc])
+    assert Path(doc.pdf_path).name == "2024-01-02 Mitteilung.pdf"
+    assert app.progress.get(doc.key)["title"] == title
+    said = capsys.readouterr().out
+    assert "PRIVATE-NAME" not in said and "DE000000" not in said and "12345 EUR" not in said
+
+
+def test_legacy_never_saved_marker_retries_after_restart(tmp_path, monkeypatch):
+    app = make_app(tmp_path, monkeypatch)
+    docs = _listed_docs(app, monkeypatch, [row(native="legacy"), row(native="completed")])
+    old = next(d for d in docs if "legacy" in d.document_id)
+    good = next(d for d in docs if "completed" in d.document_id)
+    app.progress.update(old.key, dict(old.to_dict(), state=State.COMPLETED.value,
+                        downloaded_ok=True, notes="Verified duplicate PDF"))
+    app.progress.update(good.key, dict(good.to_dict(), state=State.COMPLETED.value,
+                        downloaded_ok=True, notes="Downloaded"))
+    resumed = make_app(tmp_path, monkeypatch, "--resume")
+    assert not resumed._already_done(old)
+    assert resumed._already_done(good)
+    # A failed retry must not be held as a previously saved copy.
+    resumed._record(old, State.FAILED)
+    assert not resumed.progress.get(old.key)["downloaded_ok"]
+    assert resumed.progress.get(old.key)["state"] == State.FAILED.value
+
+
+def test_invalid_alias_has_own_setup_error(tmp_path, monkeypatch, capsys):
+    from atruvia_docs import main
+    app = make_app(tmp_path, monkeypatch)
+    cfg = tmp_path / "config.json"
+    config = json.loads(cfg.read_text())
+    config["mailbox_names"] = {"private-invalid-tag": "PRIVATE-NAME"}
+    cfg.write_text(json.dumps(config))
+    with pytest.raises(SystemExit) as exc:
+        main(["--config", str(cfg), "--open-browser"])
+    from paperpull_core.run_reporting import NOTHING_OPENED
+    assert exc.value.code == NOTHING_OPENED
+    said = capsys.readouterr().out
+    assert "mailbox_names" in said
+    assert "PRIVATE-NAME" not in said and "private-invalid-tag" not in said
+
+
+def test_manual_review_without_new_core_helper_keeps_and_flags(tmp_path, monkeypatch):
+    from paperpull_core import shared_folder
+    app = make_app(tmp_path, monkeypatch)
+    doc = _listed_docs(app, monkeypatch, [row()])[0]
+    monkeypatch.delattr(shared_folder, "move_to_review", raising=False)
+    monkeypatch.delattr(shared_folder, "ReviewSourceChanged", raising=False)
+    saved = _download_fixture(app, doc, monkeypatch, b"not a valid PDF")
+    assert saved.read_bytes() == b"not a valid PDF"
+    assert app.progress.get(doc.key)["state"] == State.NEEDS_MANUAL_REVIEW.value
+    assert not app.progress.get(doc.key)["downloaded_ok"]
+
+
+@pytest.mark.parametrize("outcome", ["saved", "not_placed"])
+def test_native_delivery_contract(tmp_path, monkeypatch, outcome):
+    from paperpull_core import delivery, testkit
+    app = make_app(tmp_path, monkeypatch)
+    m = setup_mailbox(monkeypatch, [row()])
+    monkeypatch.setattr(site, "collect_documents", lambda page, keep, config: m.collect(keep))
+    app.cmd_discover()
+    pdf = _fixture_pdf(200)
+    monkeypatch.setattr(m, "execute", lambda op, **kw: {"ok": True, "data": base64.b64encode(pdf).decode()})
+    monkeypatch.setattr(site, "download_document", lambda p, d, f: m.download(d, f))
+    saved = outcome == "saved"
+    strict = testkit.StrictDelivery(delivery.SAVED if saved else delivery.NOT_PLACED).install(monkeypatch)
+    doc = app._select()[0]
+    app.process([doc])
+    assert [call.name for call in strict.calls] == ["place"]
+    assert strict.calls[0].arguments["data"] == pdf
+    assert len(list(app.paths.root.rglob("*.pdf"))) == int(saved)
+    assert app._already_done(doc) is saved
+    assert app.progress.get(doc.key)["state"] == (State.COMPLETED.value if saved else State.FAILED.value)
+
+
+def test_delivery_server_link_out_cannot_create_a_child_directory(tmp_path, monkeypatch):
+    from paperpull_core import shared_folder
+    m = setup_mailbox(monkeypatch, [row()])
+    doc = Document(**m.collect()[0])
+    root = tmp_path / "out"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link = root / "link"
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("Directory symlinks are unavailable")
+    pdf = _fixture_pdf(200)
+    monkeypatch.setattr(m, "execute", lambda op, **kw: {
+        "ok": True, "data": base64.b64encode(pdf).decode()})
+    monkeypatch.setenv("PAPERPULL_SERVER", "1")
+    monkeypatch.setenv("APPS_ROOT", str(root))
+    with pytest.raises(shared_folder.LeadsOut):
+        m.download(doc, link / "child" / "file.pdf")
+    assert not list(outside.iterdir())

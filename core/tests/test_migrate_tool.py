@@ -1013,3 +1013,65 @@ def test_no_other_provider_gets_a_digest_of_its_id():
     rec = dict(_rec(), document_id="DOCIDQX5550123")
     assert "document_digest" not in migrate._skip_fields(rec, "Marin Water")
     assert "document_digest" not in migrate._skip_fields(rec, "Citi")
+
+
+@pytest.mark.parametrize("minimal", [True, False])
+def test_atruvia_legacy_false_success_is_pending_after_export_and_import(tmp_path, minimal):
+    old = tmp_path / "old"
+    marker = "Verified duplicate PDF"
+    private_note = "Invented private bank note"
+    legacy = dict(_rec(), notes=private_note + "; " + marker)
+    done = dict(_rec(), notes=private_note)
+    # A previous real save stays done, even when its old path is cleared.
+    saved = dict(_rec(path=str(tmp_path / "elsewhere" / "saved.pdf")), notes=marker)
+    source = _install(old, "Atruvia Statements", "Atruvia",
+                      {"legacy": legacy, "done": done, "saved": saved})
+    history = source / "progress.json"
+    before = history.read_bytes()
+    archive = tmp_path / "atruvia.ppz"
+    assert migrate.export(old, archive, minimal=minimal) == 0
+    assert history.read_bytes() == before
+    with zipfile.ZipFile(archive) as z:
+        manifest = json.loads(z.read("manifest.json"))
+        entry = manifest["apps"][0]
+        assert entry["already_downloaded"] == 2
+        blob = z.read(entry["file"]).decode("utf-8")
+    assert marker not in blob
+    if minimal:
+        assert private_note not in blob
+    records = json.loads(blob)
+    assert records["legacy"]["downloaded_ok"] is False
+    assert records["legacy"]["state"] == "Discovered"
+    assert records["done"]["downloaded_ok"] and records["saved"]["downloaded_ok"]
+
+    new = tmp_path / "new"
+    target = _install(new, "Atruvia Statements", "Atruvia", {})
+    assert migrate.do_import(archive, new, assume_yes=True) == 0
+    got = json.loads((target / "progress.json").read_text(encoding="utf-8"))
+    assert not got["legacy"]["downloaded_ok"]
+    assert got["legacy"]["state"] == "Discovered"
+    assert got["done"]["downloaded_ok"] and got["saved"]["downloaded_ok"]
+
+
+def test_atruvia_old_archive_cannot_finish_a_pending_or_reset_a_real_save(tmp_path):
+    pending = _rec(state="Discovered", ok=False)
+    legit = _rec()
+    legacy = dict(_rec(), notes="Verified duplicate PDF; Invented private note")
+    target = {"pending": dict(pending), "done": dict(legit), "old": dict(legacy)}
+    incoming = {"pending": legacy, "done": legacy, "old": legit}
+    original = json.loads(json.dumps(incoming))
+    migrate._merge(target, incoming, [], tmp_path, provider="Atruvia")
+    assert incoming == original
+    assert not target["pending"]["downloaded_ok"]
+    assert target["pending"]["state"] == "Discovered"
+    assert target["done"]["downloaded_ok"] and target["done"]["state"] == TERMINAL
+    assert "notes" not in target["done"]
+    assert target["old"]["downloaded_ok"] and target["old"]["state"] == TERMINAL
+    assert "Verified duplicate PDF" not in target["old"]["notes"]
+
+
+def test_atruvia_legacy_marker_does_not_change_other_providers():
+    record = dict(_rec(), notes="Verified duplicate PDF")
+    assert migrate._skip_fields(record, "Bank")["downloaded_ok"]
+    assert migrate._skip_fields(record, "Bank")["state"] == TERMINAL
+    assert "notes" not in migrate._skip_fields(record, "Bank")

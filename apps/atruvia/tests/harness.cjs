@@ -65,19 +65,23 @@ global.fetch=async (path,opts)=>{
       aufsetzpunkt:scenario==="cursor_missing"?"":String(offset+100)});
   }
   if(url.pathname.includes("/messageCount/")){
-    return json({count:scenario==="messages"&&suffix==="holder0"&&body.nachrichtenFilter==="EINGANG"?1:0});
+    return json({count:["messages","thread_attachment","thread_union","thread_conflict"].includes(scenario)&&suffix==="holder0"&&body.nachrichtenFilter==="EINGANG"?1:0});
   }
   if(url.pathname.includes("/messages/")){
-    return json({jwt:"PRIVATE-MESSAGE",korrespondenznachrichten:[msg("m1",[{filename:"file.pdf",binaryDataId:"attachment1",extension:"application/pdf"},{filename:"photo.jpg",extension:"jpg"}],2)]});
+    const attachments = scenario === "thread_attachment" ? [] : [{filename:"file.pdf",binaryDataId:"attachment1",extension:"application/pdf"},{filename:"photo.jpg",extension:"jpg"}];
+    return json({jwt:"PRIVATE-MESSAGE",korrespondenznachrichten:[msg("m1",attachments,2)]});
   }
   if(url.pathname.includes("/messageThread/")){
-    return json({jwt:"PRIVATE-THREAD",korrespondenznachrichten:[msg("m1",[{filename:"file.pdf",binaryDataId:"attachment1"}],2),msg("m2")]});
+    const first = {filename:scenario==="thread_conflict"?"wrong.pdf":"file.pdf",binaryDataId:"attachment1"};
+    const attachments = ["thread_attachment","thread_union"].includes(scenario) ? [first,{filename:"second.pdf",binaryDataId:"attachment2"}] : [first,{filename:"photo.jpg",extension:"jpg"}];
+    return json({jwt:"PRIVATE-THREAD",korrespondenznachrichten:[msg("m1",attachments,2),msg("m2")]});
   }
   if(suffix==="documentUpload"){
     downloaded=body;return json({uploadId:"file-1",downloadTicketId:"PRIVATE-TICKET"});
   }
   if(url.pathname.includes("/messageAttachmentDownload/")){
-    assert.equal(opts.headers.jwtDocId,"PRIVATE-MESSAGE");return json({uploadId:"file-2"});
+    const expected = scenario==="thread_attachment" || decodeURIComponent(suffix)===btoa("attachment2") ? "PRIVATE-THREAD" : "PRIVATE-MESSAGE";
+    assert.equal(opts.headers.jwtDocId,expected);return json({uploadId:"file-2"});
   }
   if(suffix==="downloadTicket")return json({ticketId:"PRIVATE-TICKET"});
   if(url.pathname.includes("/ticket/download/")){
@@ -91,7 +95,7 @@ global.fetch=async (path,opts)=>{
   if(scenario==="wrong_route")location.pathname="/services_auth/login";
   const args={origin,nonce:"test-nonce",op:"collect"};
   const r=await bridge(args);
-  if(["duplicate","missing_title","cursor_missing","count_changed","missing_permission","rate","unauthorized","cross_origin","prompt","wrong_route"].includes(scenario)){
+  if(["thread_conflict","duplicate","missing_title","cursor_missing","count_changed","missing_permission","rate","unauthorized","cross_origin","prompt","wrong_route"].includes(scenario)){
     assert.equal(r.ok,false);assert(!JSON.stringify(r).includes("PRIVATE"));
     assert(!window.__paperpullAtruviaDocumentsV040);
     if(["prompt","wrong_route"].includes(scenario))assert.equal(calls.length,0);
@@ -101,13 +105,17 @@ global.fetch=async (path,opts)=>{
   }
   assert.equal(r.ok,true,JSON.stringify(r));assert.equal(r.summary.customers,4);
   assert.equal(calls.filter(c=>c.path.includes("liefereBerechtigteKunden")||c.path.includes("liefereDokumenteZuKunden")).length,14);
-  assert.equal(r.summary.documents,600);assert.equal(r.rows.length,scenario==="messages"?601:600);
+  assert.equal(r.summary.documents,600);assert.equal(r.rows.length,["thread_attachment","thread_union"].includes(scenario)?602:scenario==="messages"?601:600);
   assert.equal(new Set(r.rows.map(x=>x.item_id)).size,r.rows.length);
   assert(!JSON.stringify(r).includes("PRIVATE"));
-  if(scenario==="messages"){
-    assert.equal(r.summary.attachments,1);assert.equal(r.summary.other_attachments,1);assert.equal(r.summary.text_only_messages,1);
-    const att=r.rows.find(x=>x.source==="Nachrichten");
-    const a=await bridge({...args,op:"download",id:att.item_id});assert(a.ok);
+  if(["messages","thread_attachment","thread_union"].includes(scenario)){
+    assert.equal(r.summary.messages,2);
+    assert.equal(r.summary.attachments,["thread_attachment","thread_union"].includes(scenario)?2:1);
+    assert.equal(r.summary.other_attachments,scenario==="thread_attachment"?0:1);
+    assert.equal(r.summary.text_only_messages,1);
+    for (const att of r.rows.filter(x=>x.source==="Nachrichten")) {
+      const a=await bridge({...args,op:"download",id:att.item_id});assert(a.ok);
+    }
   }
   if(domScenario){
     const expected=scenario==="dom_exact";

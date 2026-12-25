@@ -277,14 +277,6 @@ class Home:
             doc.document_id = "bill-1111-00001-" + date
         return doc
 
-    def scan_keys(self, docs):
-        if self.app.name == "atruvia":
-            # A complete Atruvia API scan records the exact current batch.
-            app = self.mod.App(self.mod.build_parser().parse_args(["--config", str(self.cfg)]))
-            scan = app.paths.backups / "atruvia-last-scan.json"
-            scan.parent.mkdir(parents=True, exist_ok=True)
-            scan.write_text(json.dumps({"api_version": 1, "keys": list(docs)}), encoding="utf-8")
-
     def listed_before(self, done: bool, whole: bool = True):
         """What an earlier listing left, one document in discovery.json, done
         or not in progress.json, and how that listing ended."""
@@ -299,7 +291,6 @@ class Home:
                                                     encoding="utf-8")
         (self.out / "last-listing.json").write_text(
             json.dumps({"complete": whole, "at": "2026-01-20T10:00:00"}), encoding="utf-8")
-        self.scan_keys([doc.key])
         return doc
 
     def run_all_stopped(self):
@@ -469,7 +460,6 @@ def test_resume_limits_the_documents_still_to_do(home, monkeypatch):
     docs = {doc.key: doc.to_dict() for doc in (done, next_doc, older)}
     assert len(docs) == 3
     (home.out / "discovery.json").write_text(json.dumps(docs), encoding="utf-8")
-    home.scan_keys(docs)
     app = home.mod.App
     processed = []
     monkeypatch.setattr(app, "process",

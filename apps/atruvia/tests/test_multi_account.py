@@ -112,8 +112,8 @@ def test_empty_example_refuses_before_creating_output(tmp_path):
 def test_workspace_bank_address_unchanged_under_server():
     assert SPEC.slug == "atruvia" and SPEC.provider == "Atruvia"
     domains = SPEC.url_settings["base_url"]
-    assert len(domains) == 1
-    assert on_provider_site("https://www." + domains[0], domains)
+    assert domains == ("rb-kirchweihtal.de",)
+    assert on_provider_site("https://www.rb-kirchweihtal.de", domains)
     assert not on_provider_site(BANK_A, domains)
     assert not on_provider_site(BANK_B, domains)
 
@@ -172,3 +172,38 @@ def test_rename_refuses_damaged_identity_without_moving_pdf(tmp_path, monkeypatc
     assert (history.read_bytes(), index.read_bytes()) == before
     assert list(folder.iterdir()) == [pdf]
     assert pdf.read_bytes() == contents
+
+
+def test_minimal_native_history_reopens_only_under_its_bank(tmp_path, monkeypatch):
+    # The export already carries the exact key; no extra native/customer ID
+    # or bank fields are needed in the record itself.
+    doc = record_for(BANK_A, monkeypatch)
+    cfg = cfg_for(tmp_path)
+    out = tmp_path / "out"
+    out.mkdir()
+    history = out / "progress.json"
+    cut = {"state": State.COMPLETED.value, "downloaded_ok": True,
+           "pdf_path": "", "notes": ""}
+    history.write_text(json.dumps({doc.key: cut}), encoding="utf-8")
+    before = history.read_bytes()
+    app = run_app(cfg)
+    assert app._already_done(doc)
+    assert app.progress.get(doc.key) == cut
+    cfg_for(tmp_path, BANK_B)
+    with pytest.raises(SystemExit, match="another or unconfirmed bank"):
+        run_app(cfg)
+    assert history.read_bytes() == before
+
+
+@pytest.mark.parametrize("key,extra", [
+    ('atruvia:["www.bank.example",42]', {}),
+    ('atruvia:broken', {}),
+    ('atruvia:["www.bank.example","not-a-native-id"]', {}),
+    ('atruvia:["foreign.example","id"]', {}),
+    ('atruvia:["www.bank.example","id"]', {"document_id": '["foreign.example","id"]'}),
+    ('atruvia:["www.bank.example","id"]', {"bank": ""}),
+])
+def test_minimal_history_still_refuses_inconsistent_or_unconfirmed_bank(key, extra):
+    record = dict({"state": State.COMPLETED.value, "downloaded_ok": True}, **extra)
+    with pytest.raises(SystemExit, match="another or unconfirmed bank|inconsistent bank identity"):
+        check_history_bank({key: record}, "www.bank.example")
