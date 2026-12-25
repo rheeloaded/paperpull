@@ -394,6 +394,8 @@ def test_sign_in_reports_a_refused_redirect(sign_in_page, redirects, when, caplo
         assert redirects.open_sign_in(page, page.url, lambda url: url == page.url) is False
     session.send.assert_any_call("Fetch.failRequest", {
         "requestId": "held", "errorReason": "BlockedByClient"})
+    # A failed load is stopped, refused or not, before the guard lets go.
+    assert (call("Page.stopLoading") in session.send.call_args_list) is (when == "goto")
     assert caplog.messages == ["a sign-in redirect off the provider's site was refused"]
 
 
@@ -401,11 +403,24 @@ def test_sign_in_waits_for_a_slow_on_host_load(sign_in_page, redirects):
     page, _ = sign_in_page
 
     def slow_load(url, *, wait_until, timeout):
-        if timeout and timeout < 36000:
+        if timeout < 36000:
             raise TimeoutError
 
     page.goto.side_effect = slow_load
     assert redirects.open_sign_in(page, page.url, lambda url: url == page.url) is True
+    # Playwright reads 0 as no limit at all.
+    assert 0 < page.goto.call_args.kwargs["timeout"] <= 600000
+
+
+def test_sign_in_gives_up_on_a_stalled_load(sign_in_page, redirects, caplog):
+    page, session = sign_in_page
+    page.goto.side_effect = TimeoutError
+
+    with caplog.at_level("INFO", logger="paperpull.redirects"):
+        assert redirects.open_sign_in(page, page.url, lambda url: url == page.url) is False
+    assert session.send.call_args_list[-1] == call("Page.stopLoading")
+    session.detach.assert_called_once_with()
+    assert caplog.messages == ["the sign-in page did not finish loading (TimeoutError)"]
 
 
 def test_a_redirect_on_the_providers_own_host_is_followed(page, server, redirects):

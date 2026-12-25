@@ -41,6 +41,10 @@ REDIRECTS = (301, 302, 303, 307, 308)
 # and Stripe kept caps of three or five of their own, and still do.
 HOPS = 20
 
+# How long a sign-in page has to load its content, in milliseconds. Generous,
+# since giving up also ends the redirect checks, but never without an end.
+SIGN_IN_TIMEOUT = 300_000
+
 
 class TooManyRedirects(Exception):
     """More redirects than the caller allows, every one of them to an
@@ -126,20 +130,21 @@ def open_sign_in(page, url: str, is_safe_url) -> bool:
         # it resolved. A Playwright route sees only the first request.
         session.send("Fetch.enable", {"patterns": [
             {"urlPattern": "*", "resourceType": "Document", "requestStage": "Request"}]})
-        # Keep checking redirects through the load even on a slow page.
-        page.goto(url, wait_until="domcontentloaded", timeout=0)
-        # Give pauses from the page's load handlers a reply before detaching.
+        # Redirects are checked until the page's content has loaded, and a
+        # slow page is given time to get there.
+        page.goto(url, wait_until="domcontentloaded", timeout=SIGN_IN_TIMEOUT)
+        # Answer any pause already raised before detaching.
         session.send("Page.getFrameTree")
         loaded = is_safe_url(page.url or "")
     except Exception as exc:
         if not refused:
             log.info("the sign-in page did not finish loading (%s)", type(exc).__name__)
-            if session is not None:
-                try:
-                    # End a failed navigation before releasing any held request.
-                    session.send("Page.stopLoading")
-                except Exception:
-                    log.info("the sign-in load could not be stopped")
+        if session is not None:
+            try:
+                # End a failed navigation before releasing any held request.
+                session.send("Page.stopLoading")
+            except Exception:
+                log.info("the sign-in load could not be stopped")
     finally:
         if session is not None:
             try:
