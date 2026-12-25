@@ -286,7 +286,7 @@ LEFT = {
     "apps/adp/adp_site.py": 1,
     "apps/affirm/affirm_site.py": 1,
     "apps/anthem/anthem_site.py": 1,
-    "apps/capitalone/capitalone_site.py": 4,
+    "apps/capitalone/capitalone_site.py": 3,
     "apps/coinbase/coinbase_site.py": 2,
     "apps/ezpassva/ezpassva_site.py": 2,
     "apps/fairfaxwater/fairfaxwater_site.py": 1,

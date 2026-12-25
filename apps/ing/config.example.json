@@ -22,5 +22,6 @@
   "include_unread": true,
   "read_archive": true,
   "read_marked_account_row": false,
+  "home_account_folder": "",
   "browser": "auto"
 }

@@ -22,7 +22,10 @@ went out without one would point people at a file it does not have.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -32,6 +35,79 @@ REPO = Path(__file__).resolve().parents[1]
 # What the server's setup needs from the repo, all of it in server/, the
 # HTTPS setup's compose file and Caddy's settings among it.
 SERVER_FILES = ("compose.yaml", "compose.https.yaml", "Caddyfile", "seccomp-chrome.json")
+UBUNTU_ARTIFACT = "PaperPull-ubuntu-amd64"
+UBUNTU_SUMS = "SHA256SUMS-ubuntu.txt"
+UBUNTU_PLATFORM = "Ubuntu 24.04 LTS amd64"
+GITHUB = "https://github.com/rheeloaded/paperpull"
+
+
+def ubuntu_ships(version: str) -> bool:
+    return "-" not in version
+
+
+def ubuntu_name(version: str) -> str:
+    return f"paperpull_{version}_amd64.deb"
+
+
+def sha256(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def collect_ubuntu(version: str, commit: str, run: str, attempt: str, root: Path, flat: Path) -> str:
+    """Verify the exact artifact from the selected Ubuntu run before copying it."""
+    folder = root / UBUNTU_ARTIFACT
+    name = ubuntu_name(version)
+    expected = {name, "SHA256SUMS.txt", "provenance.json"}
+    entries = list(root.iterdir())
+    if entries != [folder] or not folder.is_dir() or folder.is_symlink():
+        raise ValueError("The Ubuntu run did not supply exactly the expected artifact.")
+    if {p.name for p in folder.iterdir()} != expected or any(
+            p.is_symlink() or not p.is_file() for p in folder.iterdir()):
+        raise ValueError("The Ubuntu artifact must contain one package, checksum and build record.")
+    sha = sha256(folder / name)
+    if (folder / "SHA256SUMS.txt").read_text().splitlines() != [f"{sha}  {name}"]:
+        raise ValueError("The Ubuntu package does not match its checksum.")
+    record = json.loads((folder / "provenance.json").read_text())
+    if not isinstance(record, dict) or any(record.get(k) != v for k, v in {
+            "file": name, "sha256": sha, "commit": commit, "tag": f"v{version}",
+            "workflow_run": run, "workflow_attempt": attempt}.items()):
+        raise ValueError("The Ubuntu build record does not match the package or selected tag run.")
+    control = record.get("control")
+    if not isinstance(control, dict) or any(control.get(k) != v for k, v in {
+            "Package": "paperpull", "Version": f"{version}-1", "Architecture": "amd64",
+            "Maintainer": "PaperPull <support@paperpull.net>", "Section": "utils",
+            "Priority": "optional", "Homepage": GITHUB}.items()):
+        raise ValueError("The Ubuntu build record has the wrong package control fields.")
+    if (not control.get("Depends") or not re.fullmatch(r"[1-9][0-9]*", str(control.get("Installed-Size")))
+            or not str(record.get("builder_image", "")).startswith("ubuntu24/")
+            or not str(record.get("python", ""))
+            or not str(record.get("python_archive", "")).endswith("-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz")
+            or not re.fullmatch(r"[0-9a-f]{64}", str(record.get("python_sha256")))):
+        raise ValueError("The Ubuntu build record is missing dependency or runtime metadata.")
+    lock = subprocess.check_output(["git", "show", f"{commit}:packaging/requirements-linux-x86_64.txt"])
+    if record.get("lock_sha256") != hashlib.sha256(lock).hexdigest():
+        raise ValueError("The Ubuntu build record does not match the tag's wheel lock.")
+    shutil.copyfile(folder / name, flat / name)
+    shutil.copyfile(folder / "SHA256SUMS.txt", flat / UBUNTU_SUMS)
+    return sha
+
+
+def verify_release(version: str, checksum: str, release: dict, draft: bool) -> None:
+    """Check GitHub's asset list and recorded digest before and after publication."""
+    if (release.get("tag_name") != f"v{version}" or release.get("draft") is not draft):
+        raise ValueError("GitHub returned a different release or publication state.")
+    assets = release.get("assets") or []
+    names = [a.get("name") for a in assets]
+    if sorted(names) != sorted(release_files(version)):
+        raise ValueError("GitHub's uploaded assets do not match the required release files.")
+    package = ubuntu_name(version)
+    sums = hashlib.sha256(f"{checksum}  {package}\n".encode()).hexdigest()
+    for name, sha in ((package, checksum), (UBUNTU_SUMS, sums)):
+        asset = next(a for a in assets if a["name"] == name)
+        if asset.get("digest") != f"sha256:{sha}" or asset.get("state") != "uploaded":
+            raise ValueError("GitHub's Ubuntu asset does not match the verified build.")
+
 
 
 def server_kit_name(version: str) -> str:
@@ -83,10 +159,10 @@ def release_files(version: str) -> list:
     them, which is the Downloads section's order, so the two Mac disk images
     sit together."""
     windows = ["PaperPull-%s-setup.exe" % version, "PaperPull-%s.zip" % version] if windows_ships(version) else []
+    ubuntu = [ubuntu_name(version), UBUNTU_SUMS] if ubuntu_ships(version) else []
     return windows + [
             "PaperPull-%s-arm64.dmg" % version,
-            "PaperPull-%s-x86_64.dmg" % version,
-            server_kit_name(version)]
+            "PaperPull-%s-x86_64.dmg" % version] + ubuntu + [server_kit_name(version)]
 
 
 def missing_files(version: str, folder) -> list:
@@ -102,6 +178,8 @@ def label(name: str, version: str) -> str:
             "PaperPull-%s.zip" % version: "Windows, no installer",
             "PaperPull-%s-arm64.dmg" % version: "Mac with Apple Silicon",
             "PaperPull-%s-x86_64.dmg" % version: "Mac with an Intel processor",
+            ubuntu_name(version): f"{UBUNTU_PLATFORM} (64-bit Intel or AMD)",
+            UBUNTU_SUMS: "Ubuntu SHA-256 checksum",
             server_kit_name(version): "PaperPull Server setup files"}
     use = uses.get(name)
     return "%s (%s)" % (use, name) if use else name
@@ -111,7 +189,8 @@ def downloads_section(version: str) -> str:
     text = _downloads_section(version)
     if windows_ships(version):
         return text
-    return "".join(line for line in text.splitlines(keepends=True) if not line.startswith("- **Windows"))
+    return "".join(line for line in text.splitlines(keepends=True)
+                   if not line.startswith(("- **Windows", "- **Ubuntu")))
 
 
 def _downloads_section(version: str) -> str:
@@ -125,6 +204,9 @@ def _downloads_section(version: str) -> str:
             "notarized.\n"
             "- **Intel Mac**, `PaperPull-{v}-x86_64.dmg`. The same, for Macs with an Intel "
             "processor.\n"
+            "- **Ubuntu 24.04 LTS amd64**, `paperpull_{v}_amd64.deb`. Open the package in "
+            "Ubuntu's graphical installer. Sign-in requires Google Chrome stable. "
+            "The checksum is in `SHA256SUMS-ubuntu.txt`.\n"
             "- **PaperPull Server**, `PaperPull-Server-{v}.zip`. The two setup files the "
             "guide asks for. The server itself downloads from "
             "`ghcr.io/rheeloaded/paperpull-server` when you start it.\n"
@@ -168,9 +250,18 @@ def with_downloads(notes: str, version: str) -> str:
     # The heading's own line, never "## Downloads" said in a sentence.
     heading = re.search(r"^## Downloads[ \t]*\r?$", notes, re.M)
     if heading:
+        section = notes[heading.end():]
+        section = re.split(r"^#{1,2} ", section, maxsplit=1, flags=re.M)[0]
+        ubuntu_files = set(re.findall(r"paperpull_[A-Za-z0-9.~_-]+\.deb", section))
+        if ubuntu_ships(version):
+            if (ubuntu_files != {ubuntu_name(version)} or UBUNTU_SUMS not in section
+                    or UBUNTU_PLATFORM not in section or "Google Chrome stable" not in section
+                    or "installer" not in section.lower()):
+                raise ValueError("The Downloads section must give the expected Ubuntu package, "
+                                 "checksum, installer steps and Chrome requirement")
+        elif ubuntu_files or UBUNTU_SUMS in section or UBUNTU_PLATFORM in section:
+            raise ValueError("This preview ships no Ubuntu package. Remove it from Downloads")
         if not windows_ships(version):
-            section = notes[heading.end():]
-            section = re.split(r"^#{1,2} ", section, maxsplit=1, flags=re.M)[0]
             windows = r"^- \*\*Windows|setup\.exe|\bPaperPull-%s\.(zip|msix)\b" % re.escape(version)
             if re.search(windows, section, re.M):
                 raise ValueError("%s ships no Windows files, and the notes' Downloads section names one. "
@@ -181,7 +272,23 @@ def with_downloads(notes: str, version: str) -> str:
 
 def main(argv=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    if len(args) == 3 and args[0] == "kit":
+    if len(args) == 2 and args[0] == "ubuntu-artifact":
+        if ubuntu_ships(args[1]):
+            print(UBUNTU_ARTIFACT)
+    elif len(args) == 7 and args[0] == "ubuntu":
+        _, version, commit, run, attempt, root, flat = args
+        try:
+            print(collect_ubuntu(version, commit, run, attempt, Path(root), Path(flat)))
+        except (OSError, ValueError, subprocess.CalledProcessError) as e:
+            print(e, file=sys.stderr)
+            return 1
+    elif len(args) == 4 and args[0] == "verify-release":
+        try:
+            verify_release(args[1], args[2], json.load(sys.stdin), args[3] == "draft")
+        except (OSError, ValueError, TypeError) as e:
+            print(e, file=sys.stderr)
+            return 1
+    elif len(args) == 3 and args[0] == "kit":
         print(server_kit(args[1], args[2]))
     elif len(args) == 3 and args[0] == "label":
         print(label(args[1], args[2]))

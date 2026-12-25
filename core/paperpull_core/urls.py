@@ -245,7 +245,8 @@ _SIGN_IN_WORDS = frozenset((
     "login", "logon", "signin", "signon", "oauth", "oauth2", "token", "tokens",
     "password", "passwords", "passwd", "passcode", "otp", "mfa", "2fa", "passkey",
     "passkeys", "webauthn", "credential", "credentials", "authenticate",
-    "authentication", "authorize", "saml", "saml2", "oidc", "openid", "anmelden", "anmeldung", "einloggen"))
+    "authentication", "authorize", "saml", "saml2", "oidc", "openid", "anmelden", "anmeldung", "einloggen",
+    "auth", "identity", "consent", "session", "verify", "challenge", "reauth"))
 _SIGN_IN_PAIRS = frozenset((("log", "in"), ("log", "on"), ("sign", "in"), ("sign", "on")))
 
 

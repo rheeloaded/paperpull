@@ -8,6 +8,8 @@ would pass every other test in this app.
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import tmobile_site as site
@@ -28,6 +30,9 @@ class _Btn:
 
     def inner_text(self, **kw):
         return self.label
+
+    def is_enabled(self):
+        return True
 
     def scroll_into_view_if_needed(self, **kw):
         pass
@@ -111,3 +116,115 @@ def test_a_date_that_splits_into_three_parts_but_is_not_a_date():
     assert site._btn_re_for("") is None
     assert site._btn_re_for(None) is None
     assert site._btn_re_for("2026-08-12") is not None
+
+
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
+@pytest.mark.parametrize("stalled", [True, False])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode, stalled):
+    from unittest.mock import Mock
+
+    import tmobile_docs
+    from paperpull_core import listing, testkit
+
+    pager = _Btn("View more")
+    pager.is_visible = lambda: True
+    pager.click = Mock(side_effect=None if stalled else TimeoutError)
+    page = _Page(btn=pager)
+    page.wait_for_timeout = Mock()
+    details = Mock()
+    details.count.return_value = 1
+    details.nth.return_value = _Btn("Aug 12, 2026 Download detailed bill PDF")
+    app = testkit.receipt_app(tmobile_docs, tmp_path, default_start_date="")
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "_detailed_buttons", lambda page: details)
+
+    testkit.check_partial_listing(app, mode)
+    if stalled:
+        assert pager.click.call_count == 30
+    assert len(app.discovery.data) == 1
+    assert listing.last(app) == listing.STOPPED
+
+
+@pytest.mark.parametrize("last_page", [True, False])
+def test_the_last_allowed_press_finishes_only_if_the_control_is_gone(last_page):
+    pager = _Btn("Show more")
+    pager.is_visible = lambda: len(pager.clicks) < 30 or not last_page
+    page = _Page(btn=pager)
+    page.wait_for_timeout = lambda ms: None
+    assert site.expand_all(page) is last_page
+    assert len(pager.clicks) == 30
+
+
+def test_expansion_waits_for_the_page_to_draw_after_a_press():
+    from unittest.mock import Mock
+
+    pager = _Btn("Show more")
+    page = _Page(btn=pager)
+    page.wait_for_timeout = Mock()
+    pager.is_visible = lambda: not page.wait_for_timeout.called
+    assert site.expand_all(page)
+    assert len(pager.clicks) == 1
+    page.wait_for_timeout.assert_called_once_with(1500)
+
+
+@pytest.mark.parametrize("stays_visible", [False, True])
+def test_show_more_reaches_older_bills_after_a_batch_without_detailed_bills(monkeypatch, stays_visible):
+    pager = _Btn("Show more")
+    pager.is_visible = lambda: stays_visible or len(pager.clicks) < 2
+    pager.is_enabled = lambda: len(pager.clicks) < 2
+
+    def click():
+        if not pager.is_enabled():
+            raise TimeoutError
+        pager.clicks.append(1)
+
+    pager.click = click
+    page = _Page(btn=pager)
+    page.wait_for_timeout = lambda ms: None
+    bills = [_Btn("Aug 12, 2026 Download detailed bill PDF"),
+             _Btn("Jun 12, 2026 Download detailed bill PDF")]
+    details = _Btn()
+    details.count = lambda: 1 if pager.is_enabled() else 2
+    details.nth = bills.__getitem__
+    monkeypatch.setattr(site, "_detailed_buttons", lambda page: details)
+
+    unread = []
+    docs = site.collect_download_docs(page, unread=unread)
+    assert len(pager.clicks) == 2
+    assert [doc.date_text for doc in docs] == ["2026-08-12", "2026-06-12"]
+    assert not unread
+
+
+@pytest.mark.parametrize("ready_after, complete", [(3000, True), (60_000, False)])
+def test_show_more_waits_for_a_disabled_button_during_a_batch(monkeypatch, ready_after, complete):
+    elapsed = 0
+
+    def wait(ms):
+        nonlocal elapsed
+        elapsed += ms
+
+    pager = _Btn("Show more")
+    pager.is_visible = lambda: len(pager.clicks) < 2
+    pager.is_enabled = lambda: not pager.clicks or elapsed >= ready_after
+    pager.click = lambda: pager.clicks.append(elapsed)
+    page = _Page(btn=pager)
+    page.wait_for_timeout = wait
+    bills = [_Btn("Aug 12, 2026 Download detailed bill PDF"),
+             _Btn("Jun 12, 2026 Download detailed bill PDF")]
+    details = _Btn()
+    details.count = lambda: 1 if pager.is_visible() else 2
+    details.nth = bills.__getitem__
+    monkeypatch.setattr(site, "_detailed_buttons", lambda page: details)
+
+    unread = []
+    docs = site.collect_download_docs(page, unread=unread)
+    if complete:
+        assert len(docs) == 2
+        assert pager.clicks[1] >= ready_after
+        assert not unread
+    else:
+        assert len(docs) == 1
+        assert pager.clicks == [0]
+        assert unread == ["the list could not be expanded"]

@@ -294,7 +294,7 @@ def _panel_dates(page) -> List[str]:
     return out
 
 
-def _next_page(page) -> bool:
+def _next_page(page, *, unread=None) -> bool:
     """Click 'next page' if it exists and is enabled; return whether it advanced."""
     try:
         btn = page.get_by_role("button", name=re.compile(r"^\s*next page\s*$", re.I))
@@ -306,6 +306,8 @@ def _next_page(page) -> bool:
         page.wait_for_timeout(1800)
         return True
     except Exception:
+        if unread is not None:
+            unread.append("the next bill page could not be reached")
         return False
 
 
@@ -464,7 +466,7 @@ def download_by_url(page, url: str, out_path) -> bool:
 _MAX_PAGES = 40
 
 
-def collect_download_docs(page) -> List[RawDoc]:
+def collect_download_docs(page, *, unread=None) -> List[RawDoc]:
     """Every billing statement across all pages of the billing-history table.
     Each bill's statement date comes from its accordion panel header; the PDF
     itself is fetched later by download_statement (expanding that row)."""
@@ -482,11 +484,15 @@ def collect_download_docs(page) -> List[RawDoc]:
             docs.append(RawDoc(title=f"Statement - {human}", date_text=iso,
                                href="", text=f"Dominion Energy Statement {human}",
                                kind="statement"))
-        # advance; stop when next page shows nothing new
-        if not _next_page(page):
+        if not _next_page(page, unread=unread):
             break
         if not added:
+            if unread is not None:
+                unread.append("a bill page showed no new rows")
             break
+    else:
+        if unread is not None:
+            unread.append("the bill history ran past the page limit")
     return docs
 
 

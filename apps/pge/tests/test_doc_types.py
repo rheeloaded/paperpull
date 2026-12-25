@@ -2,6 +2,8 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import storage
@@ -424,3 +426,109 @@ def test_the_capture_listens_on_the_context_and_puts_the_tab_back():
     assert "page.context.on(\"response\"" in src, "a popup's answer never reaches this tab's listener"
     assert "_pdf_from_here(page" in src
     assert "page.goto(history_url" in src, "the next bill is looked for on the history page"
+
+
+@pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
+    import pge_docs
+    from paperpull_core import listing, testkit
+
+    page = _History(PAGES, sticky=True)
+    app = testkit.receipt_app(pge_docs, tmp_path, default_start_date="")
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+    monkeypatch.setattr(site, "get_pagination_pages", lambda page: page.picker.pages)
+
+    testkit.check_partial_listing(app, mode)
+    assert len(app.discovery.data) == len(PAGES[0])
+    assert listing.last(app) == listing.STOPPED
+
+
+@pytest.mark.parametrize("can_return", [True, False])
+def test_discover_enters_a_history_left_on_page_two(tmp_path, monkeypatch, can_return):
+    from unittest.mock import Mock
+
+    import pge_docs
+    from paperpull_core import listing, testkit
+
+    page = _History([PAGES[0], PAGES[1] + PAGES[1][:1], PAGES[2]], sticky=not can_return)
+    page.picker.value = page.picker.shown = 2
+    app = testkit.receipt_app(pge_docs, tmp_path, default_start_date="")
+    app.page = lambda: page
+    app.check_session = lambda page: None
+    monkeypatch.setattr(site, "goto_documents", lambda page: True)
+
+    if not can_return:
+        testkit.check_partial_listing(app, "all")
+        records = storage.JsonStore(app.paths.discovery_json).load().values()
+        assert {r["date"] for r in records} == {site.parse_date(day) for day in PAGES[1]}
+        assert all(r.get("page_number") is None for r in records)
+        assert next(r["row_index"] for r in records if r["date"] == site.parse_date(PAGES[1][0])) == 0
+
+        doc = pge_docs.Document.from_dict(next(iter(records)))
+        pick = Mock(return_value=None)
+        jump = Mock(return_value=False)
+        monkeypatch.setattr(site, "pick_document_control", pick)
+        monkeypatch.setattr(site, "goto_page_number", jump)
+        site.download_bill(page, doc.to_dict(), tmp_path / "bill.pdf", {})
+        pick.assert_called_once()
+        assert site.parse_date(pick.call_args.kwargs["row"].inner_text()) == doc.date
+        jump.assert_not_called()
+        return
+
+    assert app.cmd_discover(quiet=True) == sum(map(len, PAGES))
+    assert listing.last(app) == listing.COMPLETE
+    assert {r["date"]: r["page_number"] for r in app.discovery.data.values()} == {
+        site.parse_date(day): number
+        for number, days in enumerate(PAGES, 1) for day in days
+    }
+
+
+@pytest.mark.parametrize("shown, failed", [(3, 1), (2, 3)])
+def test_a_failed_jump_still_keeps_every_reachable_page(monkeypatch, shown, failed):
+    page = _History(PAGES)
+    page.picker.value = page.picker.shown = shown
+    jump = site.goto_page_number
+    monkeypatch.setattr(site, "goto_page_number", lambda page, target: target != failed and jump(page, target))
+
+    unread = []
+    docs = site.collect_download_docs(page, unread=unread)
+    expected = {site.parse_date(day) for n, days in enumerate(PAGES, 1) if n != failed for day in days}
+    assert {r["date_text"] for r in docs} == expected
+    assert {r["page_number"] for r in docs if r["date_text"] == site.parse_date(PAGES[1][0])} == {2}
+    assert unread
+
+
+def test_a_page_number_in_the_picker_does_not_replace_a_visit_to_its_bills():
+    page = _History(PAGES)
+    page.picker.value = 3
+    docs = site.collect_download_docs(page)
+    assert {r["date_text"] for r in docs} == {site.parse_date(day) for days in PAGES for day in days}
+
+
+def test_a_picker_with_no_numbered_pages_finishes_with_an_empty_list():
+    page = _History([[]])
+    page.picker.pages = ["Select", "Previous", "Next"]
+
+    unread = []
+    assert site.collect_download_docs(page, unread=unread) == []
+    assert not unread
+
+
+def test_a_failed_return_to_page_one_leaves_a_list_already_read_whole(monkeypatch):
+    page = _History(PAGES)
+    page.picker.value = 3
+    jump = site.goto_page_number
+    attempted = []
+
+    def go_to(page, target):
+        attempted.append(target)
+        return target != 1 and jump(page, target)
+
+    monkeypatch.setattr(site, "goto_page_number", go_to)
+    unread = []
+    docs = site.collect_download_docs(page, unread=unread)
+    assert attempted == [2, 3, 1]
+    assert {r["date_text"] for r in docs} == {site.parse_date(day) for days in PAGES for day in days}
+    assert not unread

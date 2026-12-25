@@ -1150,3 +1150,219 @@ def test_an_account_a_combined_statement_was_also_listed_under_is_a_listed_accou
                {"account": "Card 9999", storage.SHARED_WITH: "not a list"}, "not a record"]
     assert storage.account_names(records) == {"Checking 1234", "Savings 5678", "Card 9999"}
     assert storage.unmatched_account_folders(paths, records) == (1, 2)
+
+
+# ---------------------------------------------------------------------------
+# Nested FlatRoot: per-account flat folders under an older parent FlatRoot (#426)
+# ---------------------------------------------------------------------------
+
+def test_flat_outer_does_not_escape_nested_flat_root(tmp_path):
+    """_Homes.flat_outer() must return None when `home` is already a FlatRoot
+    nested inside an older parent FlatRoot, while still resolving a non-flat
+    child kind folder inside the nested FlatRoot to the inner FlatRoot."""
+    parent = tmp_path / "CreditCards"
+    card_a = parent / "Card A"
+    card_a_year = card_a / "2025"
+    card_a_tax = card_a / "Tax Documents"
+    card_a_year.mkdir(parents=True)
+    card_a_tax.mkdir(parents=True)
+
+    stmt = card_a_year / "2025-12-11 Statement.pdf"
+    tax = card_a_tax / "2025-12-31 Tax Document.pdf"
+    stmt.write_bytes(b"%PDF-1.4\n%% stmt\n")
+    tax.write_bytes(b"%PDF-1.4\n%% tax\n")
+
+    folders = [
+        storage.flat_root(parent, lambda p: True),
+        storage.flat_root(card_a, lambda p: True),
+        parent / "Tax Documents",
+        card_a_tax,
+    ]
+    homes = renaming._Homes(folders, prefer_flat=True)
+
+    stmt_home = homes.home(stmt)
+    assert stmt_home == card_a
+    assert homes.flat_outer(stmt_home, stmt) is None
+    placed_home, _ = homes.placed(stmt, storage.FileName("2025-12-11 Statement.pdf", "2025"))
+    assert placed_home == card_a
+
+    tax_home = homes.home(tax)
+    assert tax_home == card_a_tax
+    assert homes.flat_outer(tax_home, tax) == card_a
+    placed_tax_home, _ = homes.placed(
+        tax, storage.FileName("2025-12-31 Tax Document.pdf", "Tax Documents"))
+    assert placed_tax_home == card_a
+
+
+def test_rename_keeps_files_in_nested_account_flat_folders_under_older_parent(tmp_path):
+    """With kind_folders=false and account_documents_dirs nested under an older
+    parent folder still in documents-folders-flat.json, --rename must keep every
+    file in its per-account folder instead of pulling it up to the parent (#426)."""
+    office = Office(tmp_path)
+    parent = tmp_path / "CreditCards"
+    default_docs = tmp_path / "Default"
+    card_a = parent / "Card A"
+    card_b = parent / "Card B"
+
+    # Earlier layout: parent was a flat documents folder.
+    office.paths = Paths(office.out, documents_dir=str(parent), kind_folders=False)
+    office.paths.ensure()
+    office.paths.remember_documents()
+
+    # Current layout: per-account flat folders nested inside the older parent,
+    # with a separate current documents_dir (matching load_config validation).
+    storage.set_filename_patterns({
+        "filename_pattern": "{year}/{date:yyyy-mm-dd}[ {kind}][ ({part})]",
+    })
+    office.paths = Paths(
+        office.out,
+        documents_dir=str(default_docs),
+        account_documents_dirs={ACCOUNTS[0]: str(card_a), ACCOUNTS[1]: str(card_b)},
+        kind_folders=False,
+    )
+    office.paths.ensure()
+    office.paths.remember_documents()
+
+    # Place already-filed statements inside each account's folder.
+    file_a = card_a / "2026" / "2026-09-12 Statement.pdf"
+    file_b = card_b / "2026" / "2026-09-12 Statement.pdf"
+    for account, path in ((ACCOUNTS[0], file_a), (ACCOUNTS[1], file_b)):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body_of(account))
+        office.index_csv.append_rows([{
+            "Document Date": DATE, "Document Title": "Monthly Statement",
+            "Document Summary": "Monthly Statement", "Account": account,
+            "PDF Filename": path.name, "PDF Full Path": str(path),
+            "Processing Status": "Completed", "Notes": "",
+        }])
+        office.progress.update(account, {
+            "date": DATE, "title": "Monthly Statement", "summary": "Monthly Statement",
+            "account": account, "category": "Statement", "pdf_path": str(path),
+            "pdf_filename": path.name, "downloaded_ok": True, "state": "Completed",
+        })
+    office.paths.remember_filed([file_a, file_b])
+
+    expected_before = {
+        body_of(ACCOUNTS[0]): "CreditCards/Card A/2026/2026-09-12 Statement.pdf",
+        body_of(ACCOUNTS[1]): "CreditCards/Card B/2026/2026-09-12 Statement.pdf",
+    }
+    assert office.where() == expected_before
+
+    # Preview and apply --rename: files are already named right and must not move up.
+    code, said = office.rename(apply_changes=False)
+    assert code == 0, said
+    assert "Every file is already named the way this app names them." in said, said
+
+    code, said = office.rename(apply_changes=True)
+    assert code == 0, said
+    assert office.where() == expected_before
+    office.follows()
+
+    # Changing the filename pattern must rename in place within each account folder.
+    storage.set_filename_patterns({
+        "filename_pattern": "{year}/{date:yyyy-mm-dd} {summary}[ ({part})]",
+    })
+    code, said = office.rename(apply_changes=True)
+    assert code == 0, said
+    assert "Renamed 2 file(s)." in said, said
+    assert office.where() == {
+        body_of(ACCOUNTS[0]): "CreditCards/Card A/2026/2026-09-12 Monthly Statement.pdf",
+        body_of(ACCOUNTS[1]): "CreditCards/Card B/2026/2026-09-12 Monthly Statement.pdf",
+    }
+    office.follows()
+
+
+def test_move_does_not_double_nest_nested_account_flat_folders(tmp_path, monkeypatch):
+    """Running Move with kind_folders=false and account_documents_dirs nested
+    under an older parent FlatRoot must leave files in their per-account folders
+    rather than nesting Card A/Card A/..."""
+    office = Office(tmp_path)
+    parent = tmp_path / "CreditCards"
+    default_docs = tmp_path / "Default"
+    card_a = parent / "Card A"
+    card_b = parent / "Card B"
+
+    office.paths = Paths(office.out, documents_dir=str(parent), kind_folders=False)
+    office.paths.ensure()
+    office.paths.remember_documents()
+
+    office.paths = Paths(
+        office.out,
+        documents_dir=str(default_docs),
+        account_documents_dirs={ACCOUNTS[0]: str(card_a), ACCOUNTS[1]: str(card_b)},
+        kind_folders=False,
+    )
+    office.paths.ensure()
+    office.paths.remember_documents()
+
+    file_a = card_a / "2026" / "2026-09-12 Statement.pdf"
+    file_b = card_b / "2026" / "2026-09-12 Statement.pdf"
+    for account, path in ((ACCOUNTS[0], file_a), (ACCOUNTS[1], file_b)):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body_of(account))
+        office.index_csv.append_rows([{
+            "Document Date": DATE, "Document Title": "Monthly Statement",
+            "Document Summary": "Monthly Statement", "Account": account,
+            "PDF Filename": path.name, "PDF Full Path": str(path),
+            "Processing Status": "Completed", "Notes": "",
+        }])
+        office.progress.update(account, {
+            "date": DATE, "title": "Monthly Statement", "summary": "Monthly Statement",
+            "account": account, "category": "Statement", "pdf_path": str(path),
+            "pdf_filename": path.name, "downloaded_ok": True, "state": "Completed",
+        })
+    office.paths.remember_filed([file_a, file_b])
+
+    expected = {
+        body_of(ACCOUNTS[0]): "CreditCards/Card A/2026/2026-09-12 Statement.pdf",
+        body_of(ACCOUNTS[1]): "CreditCards/Card B/2026/2026-09-12 Statement.pdf",
+    }
+
+    moving(monkeypatch)
+    code, said = office.rename(apply_changes=True)
+    assert code == 0, said
+    assert "Moved" not in said, said
+    assert office.where() == expected
+    office.follows()
+
+
+@pytest.mark.parametrize("folder,operation", [
+    ("Statements", "rename"),
+    ("Statements", "move"),
+    ("Card A", "account pattern"),
+])
+def test_a_nested_flat_account_folder_is_the_base_for_rename_and_move(
+        tmp_path, monkeypatch, folder, operation):
+    office = Office(tmp_path)
+    account = "Card A"
+    parent = tmp_path / "CreditCards"
+    office.paths = Paths(office.out, documents_dir=str(parent), kind_folders=False)
+    office.paths.remember_documents()
+
+    yearly = "{year}/{date:yyyy-mm-dd} {summary}"
+    storage.set_filename_patterns({"filename_pattern": yearly})
+    office.paths = Paths(office.out, documents_dir=str(office.docs), kind_folders=False,
+                         account_documents_dirs={account: str(parent / folder)})
+    office.saved(account)
+    moving(monkeypatch)
+    code, said = office.rename()
+    assert code == 0 and "Moved 1 file(s)" in said, said
+    base = f"CreditCards/{folder}/"
+    yearly_path = "2026/2026-09-12 Monthly Statement.pdf"
+    assert office.where() == {body_of(account): base + yearly_path}
+
+    if operation == "move":
+        storage.set_filename_patterns({})
+        expected = yearly_path
+    else:
+        monkeypatch.delenv(renaming.MOVE_DOCUMENTS_ENV)
+        pattern = yearly + " Updated"
+        expected = "2026/2026-09-12 Monthly Statement Updated.pdf"
+        if operation == "account pattern":
+            pattern = "{account}/" + pattern
+            expected = "Card A/" + expected
+        storage.set_filename_patterns({"filename_pattern": pattern})
+    code, said = office.rename()
+    assert code == 0, said
+    assert office.where() == {body_of(account): base + expected}
+    office.follows()

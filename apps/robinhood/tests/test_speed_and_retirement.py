@@ -345,7 +345,7 @@ def test_the_pilot_takes_the_newest_across_every_page(tmp_path, monkeypatch):
             (CRYPTO, "2014-03-31"), (INDIVIDUAL, "2014-01-31"))
     app.config["pilot_count"] = 3
     taken = []
-    monkeypatch.setattr(app, "cmd_discover", lambda quiet=False: 0)
+    monkeypatch.setattr(app, "cmd_discover", lambda **kwargs: 0)
     monkeypatch.setattr(app, "process", lambda docs, dry_run=False: taken.extend(docs))
     monkeypatch.setattr(app, "_pilot_report", lambda docs: None)
     app.cmd_pilot()

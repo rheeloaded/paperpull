@@ -19,12 +19,14 @@ import json
 import sys
 
 FIELDS = "databaseId,name,headSha,headBranch,event,status,conclusion"
-PACKAGES = ("Windows package", "macOS package")
+PACKAGES = ("Windows package", "macOS package", "Ubuntu package")
 TESTS = "Tests"
 
 
 def candidates(runs: list, name: str, sha: str, tag: str) -> list:
     mine = [r for r in runs if r.get("name") == name and r.get("headSha") == sha]
+    if name == "Ubuntu package":
+        return [r for r in mine if r.get("headBranch") == tag and r.get("event") == "push"]
     if name in PACKAGES:
         return [r for r in mine if r.get("headBranch") == tag]
     return [r for r in mine if r.get("event") in ("push", "workflow_dispatch")]

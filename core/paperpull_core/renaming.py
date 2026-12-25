@@ -271,7 +271,9 @@ class _Homes:
     folders of a pattern's, Manual Review, where a file that failed its
     check is put aside."""
 
-    def __init__(self, folders: Iterable[Path], flat: Iterable[Path] = ()):
+    def __init__(self, folders: Iterable[Path], flat: Iterable[Path] = (),
+                 *, prefer_flat: bool = False, flat_history: Iterable[Path] = (),
+                 flat_destinations: Iterable[Path] = ()):
         # Each folder as the app spells it, with where it really is.
         self._pairs = []
         for folder in folders:
@@ -280,7 +282,11 @@ class _Homes:
                 self._pairs.append((Path(folder), real[0]))
         self.real = [real for _folder, real in self._pairs]
         self._flat = _real(flat)
+        self._prefer_flat = prefer_flat
         self._seen = {}
+        self._flat_history = {where: (Path(folder), i) for i, folder in enumerate(flat_history)
+                              if (where := self._where(folder)) is not None}
+        self._flat_destinations = {self._where(folder) for folder in flat_destinations}
 
     def _where(self, path: Path) -> Optional[Path]:
         key = str(path)
@@ -324,6 +330,59 @@ class _Homes:
         except (OSError, RuntimeError, ValueError):
             return False
 
+    def _filed_flat(self, home: Optional[Path], real: Path) -> bool:
+        return any(where == home and _flat(where) and callable(where.holds)
+                   and where.holds(real) for _folder, where in self._pairs)
+
+    def flat_outer(self, home: Path, path: Path) -> Optional[Path]:
+        """The deepest outer FlatRoot home holding `path` when `home` is a
+        child folder inside it (for example a pattern folder named like a kind
+        folder, such as 'Tax Documents' under kind_folders: false), or None.
+
+        Returns None when `home` already holds the file as a FlatRoot, as
+        when an account's own flat folder is inside an older flat folder."""
+        real = self._where(path)
+        inner = self._where(home)
+        if real is None or inner is None:
+            return None
+        if self._filed_flat(inner, real):
+            return None
+        found = None
+        for outer, where in self._pairs:
+            if (where in inner.parents and _flat(where)
+                    and callable(getattr(where, "holds", None)) and where.holds(real)
+                    and (found is None or len(where.parts) > len(found[1].parts))):
+                found = (outer, where)
+        return found[0] if found is not None else None
+
+    def former_flat_outer(self, home: Path, path: Path, name_for) -> Optional[Path]:
+        """An old flat root may now be a folder made by a pattern under
+        another flat root. Keep configured roots and prefer the root where
+        the pattern puts the file. If just the first pattern folder changed,
+        prefer a parent recorded after the child."""
+        inner = self._where(home)
+        if inner is None or inner not in self._flat_history or inner in self._flat_destinations:
+            return None
+        parents = [where for where in inner.parents if where in self._flat_history]
+        real = self._where(path)
+        if not parents or real is None or not self._filed_flat(inner, real):
+            return None
+        name = name_for()
+        folder = getattr(name, "folder", "")
+        if name and self._where(inner / folder) == real.parent:
+            return None
+        pattern_tail = Path(*Path(folder).parts[1:])
+        _, inner_order = self._flat_history[inner]
+        fallback = None
+        for where in parents:
+            spelling, order = self._flat_history[where]
+            if folder and self._where(where / folder) == real.parent:
+                return spelling
+            existing_tail = Path(*real.parent.relative_to(where).parts[1:])
+            if fallback is None and folder and order > inner_order and existing_tail == pattern_tail:
+                fallback = spelling
+        return fallback
+
     def placed(self, path: Path, name):
         """(the folder a file at `path` is filed in, the name it takes
         there). A name a pattern gave folders keeps them, unless the file
@@ -336,16 +395,27 @@ class _Homes:
             return home, str(name)
         # A documents folder filed without kind folders (#201) is a home and
         # so is each folder of a kind in it, which a pattern's folder can be
-        # named like, {type} Online or an {account} of any name. A file the
-        # pattern's folders put just where it is, in the outer one, is filed
-        # there, or a Rename would file it a folder deeper every time.
+        # named like, {type} Online, an {account} of any name, or a fixed
+        # folder from kind_filename_patterns (#340) such as "Tax Documents".
+        # A file that the outer flat documents folder holds (filed there
+        # without kind folders), or whose pattern's folders put it just where
+        # it is in the outer one, belongs to the outer home so Rename files
+        # it at the documents root rather than nesting inside the old folder.
+        if self._prefer_flat:
+            outer = self.flat_outer(home, path)
+            if outer is not None:
+                home = outer
+            real = self._where(path)
+            if real is not None and self._filed_flat(self._where(home), real):
+                outer = self.former_flat_outer(home, path, lambda: name)
+                return outer or home, name
         folder = getattr(name, "folder", "")
         real = self._where(path)
         if folder and real is not None:
             inner = self._where(home)
             for outer, where in self._pairs:
-                if inner is not None and where in inner.parents and \
-                        self._where(where / folder) == real.parent:
+                if (inner is not None and where in inner.parents
+                        and self._where(where / folder) == real.parent):
                     return outer, name
         return home, name
 
@@ -358,7 +428,10 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
          max_path_length: int = 240,
          flat: Iterable[Path] = (),
          moved_to: Optional[Callable[[Path, dict], Optional[Path]]] = None,
-         recorded: Optional[_RecordedNames] = None) -> List[Change]:
+         recorded: Optional[_RecordedNames] = None,
+         prefer_flat: bool = False,
+         homes: Optional[_Homes] = None,
+         destination_ok: Optional[Callable[[Path, str, Path, dict], bool]] = None) -> List[Change]:
     """What every file would be called, without touching anything.
 
     `build_name` is handed a ledger row and returns the name that row
@@ -397,8 +470,10 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
 
     `recorded` gives the names held by the account's records in each
     folder (recorded_names). Without it, the rows supply those names.
+    `destination_ok` can refuse a fallback location for an app that requires
+    a particular folder, even when the generic filename rules would allow it.
     """
-    homes = _Homes(folders, flat)
+    homes = homes or _Homes(folders, flat, prefer_flat=prefer_flat)
     inside = homes.real
     changes: List[Change] = []
     wanted = []        # (slot, row, old_path, name cut to fit, whole name, home, folder)
@@ -406,6 +481,7 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
     if recorded is None:
         rows = list(rows)
         recorded = recorded_names(rows, {}, path_key=path_key)
+    on_disk_names = {}                # a folder -> the names already on disk
     for row in rows:
         raw = (row.get(path_key) or "").strip()
         old_name = (row.get(name_key) or "").strip()
@@ -459,7 +535,19 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
         # limit the download kept to.
         try:
             where = filing_folder(home, whole, max_path_length)
+            if destination_ok is not None and not destination_ok(home, whole, where, row):
+                changes.append(Change(row, old_path, old_name,
+                                      reason="its account folder could not be used"))
+                continue
+            # Test access before any name is promised in this folder.
+            folder_key = recorded.folder_key(where)
+            if folder_key not in on_disk_names:
+                on_disk_names[folder_key] = _names_on_disk(where)
             new_name = fitted_name(home, whole, max_path_length)
+        except OSError as e:
+            changes.append(Change(row, old_path, old_name,
+                                  reason="its destination could not be read (%s)" % type(e).__name__))
+            continue
         except ValueError:
             changes.append(Change(row, old_path, old_name,
                                   reason="its folder is too deep for any name to fit "
@@ -489,7 +577,6 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
         sources.add(str(source))
         owners.setdefault(_name_key(source.name), recorded.moving_owners(row, source))
     claimed = {}                      # a folder -> the names given out in it
-    on_disk_names = {}                # a folder -> the names already on disk
     planned = {}                      # a file (_file_key) -> the change planned for it
 
     for slot, row, old_path, new_name, whole, home, where in wanted:
@@ -568,9 +655,14 @@ def describe(changes: Iterable[Change], say=print, limit: int = 0,
     documents folder (#102), each with where it is and where it goes."""
     changes = list(changes)
     moving = [c for c in changes if c.renaming]
+    blocked = sum(1 for c in changes if c.reason == "its account folder could not be used"
+                  or (c.reason or "").startswith("its destination could not be read"))
     if not moving:
-        say("Every document is in the documents folder already." if documents
-            else "Every file is already named the way this app names them.")
+        if blocked:
+            say("No files would be moved." if documents else "No files would be renamed.")
+        else:
+            say("Every document is in the documents folder already." if documents
+                else "Every file is already named the way this app names them.")
     else:
         say("%d file(s) would be %s." % (len(moving), "moved" if documents else "renamed"))
         elsewhere = sum(1 for c in moving if c.moves)
@@ -594,6 +686,8 @@ def describe(changes: Iterable[Change], say=print, limit: int = 0,
     if left:
         say("%d row(s) of the index name something other than a PDF in this app's "
             "folders, so they are left alone." % left)
+    if blocked:
+        say("%d file(s) were left alone because their destination folder could not be used." % blocked)
 
 
 # A rename refused because another program has the file open, as a virus
@@ -1599,7 +1693,10 @@ _AS_SAVED = ("order_number", "document_id")
 def run_for(app, apply_changes: bool = False, say=print,
             told_apart: Optional[Callable[[dict], str]] = None,
             told_apart_before: Iterable[Callable[[dict], str]] = (),
-            as_saved: Iterable[str] = ()) -> Result:
+            as_saved: Iterable[str] = (),
+            naming_record: Optional[Callable[[dict, Optional[dict]], Optional[dict]]] = None,
+            rename_home: Optional[Callable[[Path, dict], Optional[Path]]] = None,
+            destination_ok: Optional[Callable[[Path, str, Path, dict], bool]] = None) -> Result:
     """Rename this app's files to the names it would give them today.
 
     One function rather than forty-eight, because the ledger is the same
@@ -1631,7 +1728,10 @@ def run_for(app, apply_changes: bool = False, say=print,
     wrote them, as Ally names a statement from what its PDF says. Rename
     reads those from the record as it was written down when the file was
     saved, since the listing's record over it still holds what the list
-    said.
+    said. A provider with mandatory account folders can supply a transient
+    `naming_record` view, a `rename_home` filing root and a `destination_ok`
+    guard. The naming view and filing root apply only to Rename; the guard
+    also applies to the documents-folder Move.
     """
     as_saved = tuple(as_saved)
     # Every app holds its index as self.index_csv, and a receipt app holds
@@ -1672,12 +1772,18 @@ def run_for(app, apply_changes: bool = False, say=print,
         progress.refresh_for_rename()
     current = _Known(app, primary_rows)
 
+    from . import storage as _storage
+    from .spec import RECEIPT as _RECEIPT
+    is_receipt_app = _storage._SPEC is not None and _storage._SPEC.kind == _RECEIPT
+
     def build_name(row):
         # The whole record, not the row alone, because a pattern can name
         # a file for its order number, account or total (#50), and a
         # rename that left them out would name a file differently from a
         # download under the very same pattern.
         record = current.record_for(row)
+        if naming_record is not None and not documents:
+            record = naming_record(row, record)
         if record is None:
             return ""          # whose file it is cannot be told, so it keeps its name
         # Which document the file holds, as it was when the file was saved.
@@ -1691,6 +1797,11 @@ def run_for(app, apply_changes: bool = False, say=print,
         # Ally names a statement from what its PDF says.
         saved = current.record_for(row, saved=True) or {}
         record = dict(record, **{k: saved.get(k, "") for k in (*_AS_SAVED, *as_saved)})
+        if not is_receipt_app:
+            if not record.get("category") and _text(row.get("Category")):
+                record["category"] = _text(row.get("Category"))
+            if not record.get("account") and _text(row.get("Account")):
+                record["account"] = _text(row.get("Account"))
         summary = _text(record.get("summary")) or _first(row, _SUMMARY_KEYS)
         raw = (row.get("PDF Full Path") or "").strip()
         orig_ext = Path(raw).suffix if raw else ""
@@ -1715,12 +1826,29 @@ def run_for(app, apply_changes: bool = False, say=print,
             % (storage_filed_name(app.paths), Path(app.paths.root).name))
     # Manual Review keeps a file put aside with no folders of a pattern's.
     flat = [f for f in (getattr(app.paths, "manual_review", None),) if f is not None]
-    homes = _Homes(folders, flat)
+    mode = os.environ.get(MOVE_DOCUMENTS_ENV, "").strip()
+    documents = mode in ("1", "new")
+    docs_roots = getattr(app.paths, "documents_roots", list)()
+    flat_roots = getattr(app.paths, "flat_documents_roots", list)()
+    prefer_flat = (
+        not documents
+        and not is_receipt_app
+        and getattr(app.paths, "kind_folders", True) is False
+    )
+    flat_here = documents and getattr(app.paths, "kind_folders", True) is False
+    account_documents = getattr(app.paths, "account_documents", None) or {}
+    flat_destinations = []
+    if (prefer_flat or flat_here) and not is_receipt_app:
+        flat_destinations = [app.paths.documents, *account_documents.values()]
+    homes = _Homes(folders, flat, prefer_flat=prefer_flat, flat_history=flat_roots,
+                   flat_destinations=flat_destinations)
 
     def filed_in(row, name) -> Path:
         """The folder a row's file is filed in under `name`, as plan and a
         download file it (storage.filing_folder)."""
         home, name = homes.placed(Path((row.get("PDF Full Path") or "").strip()), name)
+        if rename_home is not None and not documents:
+            home = rename_home(home, row) or home
         return filing_folder(home, name, limit)
 
     # Moving documents into the documents folder (#102). Each file keeps its
@@ -1730,12 +1858,10 @@ def run_for(app, apply_changes: bool = False, say=print,
     # aside in Manual Review, and with "new", only what the last download
     # run saved and listed in new-this-run.txt, as the panel asks once a
     # download run has ended.
-    mode = os.environ.get(MOVE_DOCUMENTS_ENV, "").strip()
-    documents = mode in ("1", "new")
     # Each account the config's account_documents_dirs names (#201), with a
     # documents folder of its own. None for every account that never set
     # the map, and then the Move is exactly what it was before the map.
-    mapped = dict(getattr(app.paths, "account_documents", None) or {}) if documents else {}
+    mapped = dict(account_documents) if documents else {}
 
     def _resolved(moves) -> dict:
         out = {}
@@ -1762,8 +1888,6 @@ def run_for(app, apply_changes: bool = False, say=print,
         say("Moving %s into %s." % ("the documents this run saved" if mode == "new"
                                     else "the documents saved before",
                                     _into(app.paths, mapped)))
-
-    flat_here = documents and getattr(app.paths, "kind_folders", True) is False
 
     def _one_folder_of(a, b) -> bool:
         if a is None or b is None:
@@ -1804,7 +1928,8 @@ def run_for(app, apply_changes: bool = False, say=print,
         inside the folder of its kind, for a move that changes neither, or
         "", which leaves it where it is, for one not saved and checked."""
         raw = (row.get("PDF Full Path") or "").strip()
-        home = homes.home(Path(raw)) if raw else None
+        path = Path(raw)
+        home = homes.home(path) if raw else None
         if home is None or not raw.lower().endswith(VALID_DOC_EXTS):
             return ""
         if only is not None and _same_file(raw) not in only:
@@ -1825,11 +1950,43 @@ def run_for(app, apply_changes: bool = False, say=print,
             if isinstance(e, dict) and e.get("kept", True)] + _also_saved(record)
         if not any(_text(n) and _one_file(_text(n), raw) for n in named):
             return ""
+        row_doc_dir = _documents_of(row)
+        outer = None
+        if flat_here and not is_receipt_app:
+            outer = homes.flat_outer(home, path)
+            outer = (homes.former_flat_outer(outer or home, path, lambda: build_name(row))
+                     or outer)
+        if outer is not None:
+            # A folder named like a kind folder or a former flat root may
+            # be part of a filename pattern in the outer documents folder.
+            # On a cross-folder Move, keep each file's path relative to the old
+            # flat documents folder without depending on the current pattern.
+            # On a same-folder Move, if `outer` was already filed flat (not a
+            # legacy kind_folders=true root transitioning for the first time),
+            # leave the file's existing path alone even if the override's first
+            # folder changed.
+            if not _one_folder_of(outer, row_doc_dir):
+                home = outer
+            else:
+                legacy_kind_root = (
+                    any(_one_folder_of(outer, r) for r in docs_roots)
+                    and not any(_one_folder_of(outer, r) for r in flat_roots)
+                )
+                if not legacy_kind_root:
+                    return ""
+                planned = build_name(row)
+                planned_folder = getattr(planned, "folder", "") if planned else ""
+                try:
+                    rel_parts = Path(raw).resolve().relative_to(Path(outer).resolve()).parts
+                except (OSError, RuntimeError, ValueError):
+                    rel_parts = ()
+                if (planned_folder and len(rel_parts) >= 2
+                        and rel_parts[0].casefold() == planned_folder.split("/")[0].casefold()):
+                    return ""
         try:
             inside = Path(raw).resolve().relative_to(Path(home).resolve())
         except (OSError, RuntimeError, ValueError):
             return ""
-        row_doc_dir = _documents_of(row)
         if flat_here and _one_folder_of(moved_to(home, row), row_doc_dir):
             # Without kind folders (#201) a folder of the documents folder
             # named like a kind folder may be one a pattern made, {type}
@@ -1885,11 +2042,15 @@ def run_for(app, apply_changes: bool = False, say=print,
 
     changes = plan(planned_rows, name_for, folders=folders, flat=flat,
                    distinguisher=distinguisher, max_path_length=limit,
-                   moved_to=moved_to if documents else None,
+                   moved_to=moved_to if documents else rename_home,
+                   destination_ok=destination_ok,
                    recorded=recorded_names(
                        (row for _csv, rows in ledgers for row in rows),
-                       getattr(app.progress, "data", None) or {}))
+                       getattr(app.progress, "data", None) or {}),
+                   homes=homes)
     describe(changes, say=say, limit=0 if apply_changes else 20, documents=documents)
+    blocked = sum(1 for c in changes if c.reason == "its account folder could not be used"
+                  or (c.reason or "").startswith("its destination could not be read"))
 
     if not apply_changes:
         if any(c.renaming for c in changes):
@@ -1897,7 +2058,7 @@ def run_for(app, apply_changes: bool = False, say=print,
             say("Nothing has been changed. Run this again with --apply to do it.")
         return Result()
     if not any(c.renaming and c.new_path for c in changes):
-        return Result()
+        return Result(failed=blocked)
 
     # The ledgers are written after the files move, so each has to be one
     # that can be written before any file moves. Excel holds a CSV it has
@@ -1939,6 +2100,7 @@ def run_for(app, apply_changes: bool = False, say=print,
                        Path(app.paths.root).name))
                 raise SystemExit(1)
     result = apply(changes, say=say)
+    result.failed += blocked
     result.spellings = spellings
     # A file left under a temporary name while its own name holds another
     # file is in the mapping too, with nothing renamed perhaps.

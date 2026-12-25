@@ -117,6 +117,43 @@ def receipt_app(app_module, tmp_path, **config):
     return app_module.App(app_module.build_parser().parse_args(["--config", str(cfg)]))
 
 
+def check_partial_listing(app, mode, *, types=None):
+    """Exercise a command over a partial list with one or more eligible rows."""
+    import pytest
+
+    from . import listing
+    from .run_reporting import ListNotRead
+
+    selected = []
+
+    def process(rows, *, dry_run):
+        assert listing.last(app) == listing.STOPPED
+        selected.extend(row.key for row in rows)
+
+    if types is None:
+        app.process = process
+    else:
+        app.process_purchases = process
+    app._pilot_report = lambda rows: None
+    app.args.yes = True
+    with pytest.raises(ListNotRead):
+        if mode == "discover":
+            app.cmd_discover(quiet=True)
+        elif mode == "pilot":
+            app.cmd_pilot()
+        elif mode == "resume":
+            listing.started(app)
+            app.cmd_resume()
+        elif types is None:
+            app.cmd_run("all")
+        else:
+            app.cmd_run(types, "all")
+    assert listing.last(app) == listing.STOPPED
+    if mode != "discover":
+        assert selected
+        assert set(selected) <= app.discovery.data.keys()
+
+
 @dataclass
 class Filed:
     kept: bool          # what _finish_pdf answered

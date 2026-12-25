@@ -1,4 +1,4 @@
-"""A Stop that was not confirmed can be pressed again on the Run page."""
+"""Stopping a recording and reading the result on the Run page."""
 
 import subprocess
 from pathlib import Path
@@ -24,7 +24,7 @@ let timerId = 0, now = 0;
 const realTimeout = globalThis.setTimeout;
 const requests = [];
 const context = {
-  reply, assert, requests, AbortController, Response, realTimeout, cutOff: false,
+  reply, assert, requests, AbortController, Response, URLSearchParams, realTimeout, cutOff: false,
   window: {addEventListener() {}},
   document: {addEventListener() {}, getElementById: get, querySelectorAll: () => []},
   setTimeout(fn, ms) { timers.set(++timerId, {fn, at: now + (ms || 0)}); return timerId; },
@@ -49,11 +49,28 @@ const context = {
     });
   },
 };
-const page = fs.readFileSync(path, 'utf8').replace('__SERVER__', 'false');
+const page = fs.readFileSync(path, 'utf8').replace('__SERVER__', String(reply === 'saved on server'));
 const check = `
   (async () => {
     Object.assign(RUN, {state: 'running', action: 'record', app: 'Shop Docs', account: 'primary',
       provider: 'Testco', scope: {}, startedAt: new Date(), lines: []});
+    if (reply.startsWith('saved')) {
+      ROWS = [{app: RUN.app, account: RUN.account, provider: RUN.provider, slug: 'testco'}];
+      Object.assign(RUN, {state: 'done', code: '0', endedAt: new Date()});
+      RUN.outcome = runOutcome();
+      renderRun();
+      const html = $('r-body').innerHTML;
+      assert.match(html, /Recording saved/);
+      assert.equal(RUN.outcome.say, "It's in Testco's Diagnostics folder. Before you share it, open it and look for " +
+        "your name, account numbers, addresses or amounts. PaperPull hides what it can, but it can miss some. " +
+        "Then attach it to the provider's issue on GitHub.");
+      assert.match(html, /Remove or hide anything private/);
+      assert.doesNotMatch(html, /never text from your account/i);
+      assert.match(html, SERVER ? /data-do="report-download"/ : /data-do="report-reveal"/);
+      assert.match(html, SERVER ? /Download the file to attach/ : /Show the file/);
+      assert.ok(html.includes('href="https://github.com/rheeloaded/paperpull/issues'));
+      return;
+    }
     recordingApp = RUN.app;
     if (reply !== 'no id' && reply !== 'held') recordingStarted('0123456789abcdef');
     const stop = stopRecording();
@@ -113,11 +130,20 @@ vm.runInNewContext(page.slice(0, page.lastIndexOf('\napplyTheme();')) + check, c
 """
 
 
-@pytest.mark.parametrize("reply", ["refused", "write failed", "unknown run", "unreadable",
-                                   "lost", "no reply", "no id", "held"])
-def test_a_stop_without_confirmation_can_be_pressed_again(reply):
+def check_recording(reply):
     driver = Path(playwright.__file__).parent / "driver"
     node = driver / ("node.exe" if (driver / "node.exe").is_file() else "node")
     result = subprocess.run([str(node), "-e", CHECK, str(PANEL), reply],
                             capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr or "The Stop check did not finish."
+
+
+@pytest.mark.parametrize("reply", ["refused", "write failed", "unknown run", "unreadable",
+                                   "lost", "no reply", "no id", "held"])
+def test_a_stop_without_confirmation_can_be_pressed_again(reply):
+    check_recording(reply)
+
+
+@pytest.mark.parametrize("reply", ["saved", "saved on server"])
+def test_a_saved_recording_offers_the_file_and_issue_after_a_privacy_check(reply):
+    check_recording(reply)
