@@ -33,7 +33,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 from urllib.parse import parse_qsl, urlsplit
 
-from paperpull_core import intake
+from paperpull_core import intake, redirects
 from paperpull_core.characters import whole_json
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here.
@@ -318,25 +318,6 @@ def open_sign_in(page) -> bool:
 _ALLOWED_WRITES = frozenset({("POST", "/api/auth/token/refresh")})
 
 
-def _renew(route) -> None:
-    """Send the renewal once. The browser would follow a redirect without
-    routing the next request, so it gets only a nonredirect answer."""
-    try:
-        response = route.fetch(max_redirects=0)
-    except Exception:
-        log.info("Session renewal could not be sent")
-        route.abort()
-        return
-    try:
-        if 300 <= response.status < 400:
-            log.info("Stopped a session renewal redirect")
-            route.abort()
-        else:
-            route.fulfill(response=response)
-    finally:
-        response.dispose()
-
-
 def _is_page_move(request, page) -> bool:
     """Whether the request moves the tab itself to another address, which no
     other request does."""
@@ -353,7 +334,7 @@ def _guard(page):
         method = (request.method or "").upper()
         if method not in _READS:
             if safe and (method, urlsplit(request.url).path.rstrip("/")) in _ALLOWED_WRITES:
-                _renew(route)
+                redirects.forward_once(route)
             else:
                 log.info("Stopped a write the page tried to send")
                 route.abort()

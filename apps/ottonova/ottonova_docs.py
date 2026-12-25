@@ -930,16 +930,20 @@ class App:
         print("\n" + "=" * 70)
         print("PILOT RESULTS - inspect these before approving a full run")
         print("=" * 70)
-        problems = 0
-        for d in docs:
+        problems = []
+        for ordinal, d in enumerate(docs, 1):
             rec = self.progress.get(d.key) or {}
             # A Download again that saved nothing kept the saved copy's
             # record as it was, so it is said here (paperpull_core.saved_copy).
-            if saved_copy.tried(self, d.key) or rec.get("state") != State.COMPLETED.value:
-                problems += 1
+            if saved_copy.tried(self, d.key):
+                problems.append(f"  ! Settlement {ordinal}. {saved_copy.NOTE}.")
+            elif rec.get("state") != State.COMPLETED.value:
+                problems.append(f"  ! Settlement {ordinal}. Download did not complete.")
         print("\n" + "-" * 70)
         if problems:
-            print(f"Needs attention. {problems} settlement(s) had problems.")
+            print(f"Needs attention. {len(problems)} settlement(s) had problems.")
+            for problem in problems:
+                print(problem)
         else:
             print("No problems detected in the pilot.")
         print(f"\nFiles are in:\n  {self.paths.root}")

@@ -217,6 +217,7 @@ def test_the_pilot_report_keeps_document_details_out_of_the_run_output(tmp_path,
     app._pilot_report([one])
     shown = capsys.readouterr().out
     assert "Needs attention" in shown
+    assert "  ! Settlement 1. Download did not complete." in shown.split("Needs attention")[-1]
     for private in (one.title, one.date, one.document_id, "Invented invoice.pdf"):
         assert private not in shown
 
