@@ -1582,18 +1582,21 @@ class _StaysOnHost:
             ok = False
         if not ok:
             self.refused.append(kind)
-        self._answer(session, event, ok)
+        if self._answer(session, event, ok):
+            self._pending -= 1
 
-    def _answer(self, session, event, ok: bool) -> None:
+    def _answer(self, session, event, ok: bool) -> bool:
+        """Whether the request is no longer paused."""
         asked = {"requestId": event["requestId"]}
         try:
             if ok:
                 session.send("Fetch.continueRequest", asked)
             else:
                 session.send("Fetch.failRequest", dict(asked, errorReason="Aborted"))
-            self._pending -= 1
-        except Exception:
-            pass
+        except Exception as error:
+            # Chromium has no such pause once a request is cancelled.
+            return "Invalid InterceptionId" in str(error)
+        return True
 
     def _read_tabs(self) -> None:
         for tab in self._browser.send("Target.getTargets")["targetInfos"]:
@@ -1669,9 +1672,11 @@ class _StaysOnHost:
                     self._read_frames(frame)
             except Exception:
                 self.refused.append("Document")
-                self._answer(self._browser, event, False)
+                if self._answer(self._browser, event, False):
+                    self._pending -= 1
                 return
         if not self._ours(frame):
+            self._pending -= 1  # Only our own tabs' requests can stop the run.
             self._answer(self._browser, event, True)
             return
         # A preview cannot borrow the statements page's list POST.
@@ -1732,6 +1737,15 @@ class _StaysOnHost:
                 self._read_tabs()
             except Exception:
                 self.refused.append("Document")
+            # A request can arrive while the tabs are read, and its answer
+            # may still be on the way.
+            try:
+                for _ in range(20):
+                    if not self._pending:
+                        break
+                    self.page.wait_for_timeout(100)
+            except Exception:
+                pass
             opened = {tab for tab in self._tabs - self._before if self._ours(tab)}
             if not self.document or "Document" in self.refused:
                 for target in opened:

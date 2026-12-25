@@ -1541,6 +1541,61 @@ def test_an_unanswered_pause_stops_the_watch_and_keeps_the_partial_list(opening,
     assert stopped.value.list_unread and stopped.value.partial is docs
 
 
+CANCELLED = "Protocol error (Fetch.continueRequest): Invalid InterceptionId."
+
+
+def _answers_raise(session, message):
+    send = session.send.side_effect
+
+    def answer(method, *args):
+        if method in ("Fetch.continueRequest", "Fetch.failRequest"):
+            raise RuntimeError(message)
+        return send(method, *args) if send else session.send.return_value
+
+    session.send.side_effect = answer
+
+
+@pytest.mark.parametrize("frame, message", [
+    (None, CANCELLED), ("preview", CANCELLED), ("other", CANCELLED), ("other", "Timeout")],
+    ids=["statements_tab", "preview", "unrelated_tab", "unrelated_tab_other_error"])
+def test_a_cancelled_or_unrelated_request_does_not_stop_the_watch(opening, frame, message):
+    browser, _ = _tabs(opening)
+    session = browser if frame else opening.context.new_cdp_session.return_value
+    _answers_raise(session, message)
+    docs = site._Found()
+    with site._keeping(opening, docs), site._StaysOnHost(opening):
+        _paused(session, SIGNED_IN + "/preview", method="GET", frame=frame)
+    assert not any(site.unproven_periods(docs))
+
+
+def test_an_answer_that_fails_for_our_own_request_still_stops_the_watch(opening):
+    browser, _ = _tabs(opening)
+    _answers_raise(browser, "Timeout")
+    with pytest.raises(site.PeriodUnsafe):
+        with site._StaysOnHost(opening):
+            _paused(browser, SIGNED_IN + "/preview", method="GET", frame="preview")
+
+
+def test_a_request_still_being_answered_is_waited_for(opening):
+    greenlet = pytest.importorskip("greenlet")
+    browser, _ = _tabs(opening)
+    send = browser.send.side_effect
+    main = greenlet.getcurrent()
+
+    def answer(method, *args):
+        if method == "Fetch.continueRequest":
+            main.switch()  # As Playwright does until the browser replies.
+        return send(method, *args)
+
+    browser.send.side_effect = answer
+    with site._StaysOnHost(opening):
+        handler = greenlet.greenlet(lambda: _paused(
+            browser, SIGNED_IN + "/preview", method="GET", frame="preview"))
+        handler.switch()
+        opening.wait_for_timeout.side_effect = lambda ms: handler.switch()
+    assert handler.dead
+
+
 def test_a_refused_request_in_a_nested_preview_leaves_the_list_partial(opening):
     browser, tabs = _tabs(opening)
     tabs[:0] = [{"targetId": "last", "type": "page", "openerId": "middle"},
