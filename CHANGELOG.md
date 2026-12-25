@@ -11,6 +11,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- PayPal reads date ranges without spaces and keeps German reports with
+  different end times separate. After an upgrade, an expired report no
+  longer causes PaperPull to skip a new report or resume the wrong one.
 - Rename and Move keep files in their account folders and preserve the layout
   when a filename pattern reuses a former documents folder.
 
