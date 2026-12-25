@@ -13,6 +13,7 @@ DOCS = REPO / "docs"
 # Keep the survey at its audited commit. Account for later additions by
 # name until the next audit, without inferring a working route for them.
 AFTER_AUDIT = [
+    "atruvia",
 ]
 
 
