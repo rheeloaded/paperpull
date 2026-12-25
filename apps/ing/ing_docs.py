@@ -941,11 +941,21 @@ class App:
                     groups.setdefault((row["source"], row.get("tab") or ""), []).append(doc)
                 total = sum(len(group) for group in groups.values())
                 offset = 0
+                account_stop = None
                 for i, ((source, tab), group) in enumerate(groups.items(), 1):
                     print(f"\nING: confirming download list {i}/{len(groups)} ({source}, {len(group)} documents).")
                     site.activate_guarded_download_area(page, source, tab, self.config)
-                    self._process_documents(group, offset=offset, total=total)
+                    try:
+                        self._process_documents(group, offset=offset, total=total)
+                    except site.AccountListStopped as stop:
+                        account_stop = stop
+                        left = sum(not self._already_done(doc) for doc in group)
+                        print(f"\n!! Documents left in this account's list: {left}. To get them, apply")
+                        print("   the maximum-period filter again on the next run.")
                     offset += len(group)
+                # The other lists are done, so the run now ends as stopped.
+                if account_stop is not None:
+                    self.list_changed(account_stop)
         except site.SessionExpired:
             self.session_ended()
         except site.ListStopped as stop:
@@ -981,6 +991,8 @@ class App:
             except site.SessionExpired:
                 print("Stopped. Everything downloaded so far is saved.")
                 self.session_ended()
+            except site.AccountListStopped:
+                raise
             except site.ListStopped as stop:
                 # The list, read again for this document, could not be read
                 # whole. Every document after it reads the same list, so the

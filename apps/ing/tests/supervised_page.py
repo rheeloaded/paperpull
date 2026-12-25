@@ -69,6 +69,8 @@ class ListGetSession:
         page.list_requests.append(event["request"])
         self.decision = None
         headers = [{"name": "Content-Type", "value": page.refresh_content_type}]
+        if page.refresh_location:
+            headers.append({"name": "Location", "value": page.refresh_location})
         self.events["Fetch.requestPaused"](dict(event, responseStatusCode=page.refresh_status,
                                                responseHeaders=headers))
         if self.decision != "Fetch.continueRequest":
@@ -108,6 +110,7 @@ class SupervisedPage:
         self.list_session = None
         self.list_requests = []
         self.refresh_status = 200
+        self.refresh_location = ""
         self.refresh_content_type = "text/html"
         self.refresh_shortened = False
         self.refresh_request = {}

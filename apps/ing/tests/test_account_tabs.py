@@ -2396,3 +2396,27 @@ def test_named_home_folder_without_account_tabs_still_files_documents(home):
     assert code == 0 and home.listed_whole(), said
     assert len(home.files()) == 1 and next(iter(home.files())).startswith(f"Kontoauszuege/{OWN}/")
     assert home.bank.fetched == ["O1"]
+
+
+def test_a_child_list_that_cannot_be_reloaded_stops_only_that_account(home, monkeypatch):
+    home.configure(read_archive=False)
+    b = home.bank
+    # Newest first, so the child's list is taken before the home account's.
+    b.by_account[MIA]["postbox"] = [statement("M1", 3), statement("M2", 2)]
+    b.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    goto = b.goto
+
+    def stay_at_callback(address, **kwargs):
+        response = goto(address, **kwargs)
+        if b.tab_gotos and address == b.tab_gotos[-1]:
+            b.url = address
+        return response
+
+    monkeypatch.setattr(b, "goto", stay_at_callback)
+    _code, said = home.run_all()
+
+    assert sorted(home.files().values()) == ["M1", "O1"], said
+    assert "Documents left in this account's list: 1." in said
+    assert isinstance(home.stopped, ListNotRead), said
+    assert len(b.tab_gotos) == len(set(b.tab_gotos))
+    assert not home.listed_whole()

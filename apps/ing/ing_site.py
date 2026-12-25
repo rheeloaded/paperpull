@@ -28,7 +28,7 @@ import time as _time
 import unicodedata
 from pathlib import Path
 from typing import Dict, List, Optional
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
 from paperpull_core import shared_folder
 from paperpull_core import intake, refused
@@ -114,6 +114,11 @@ class SessionExpired(RuntimeError):
 class ListStopped(Exception):
     """The Postbox shows something this app does not read whole, so what it
     read is not called the whole list."""
+
+
+class AccountListStopped(ListStopped):
+    """One account's list cannot be reused safely. The other accounts'
+    lists can still be read."""
 
 
 class NotShownEmpty(ListStopped):
@@ -232,6 +237,30 @@ def looks_signed_out(page) -> bool:
     except Exception:
         return True
     return False
+
+
+def _refresh_shows_sign_in(page) -> bool:
+    """looks_signed_out, but not for the browser's own error page, which a
+    refused or failed request leaves and which says nothing of the session."""
+    try:
+        if (page.url or "").startswith("chrome-error:"):
+            return False
+    except Exception:
+        pass
+    return looks_signed_out(page)
+
+
+def _redirects_to_sign_in(address: str, status, headers) -> bool:
+    """True for a redirect to ING's sign-in host or a sign-out path."""
+    try:
+        if not 300 <= status < 400:
+            return False
+        target = urlsplit(urljoin(address, headers.get("location") or ""))
+        return (target.hostname == "access.ing.de"
+                or (target.hostname == urlsplit(BASE).hostname
+                    and any(m in target.path.lower() for m in LOGIN_URL_MARKERS)))
+    except (TypeError, ValueError):
+        return False
 
 
 def detect_security_challenge(page) -> Optional[str]:
@@ -1762,8 +1791,8 @@ def _confirm_list_get(page, source, tab, config, previous, scroll):
     query = urlsplit(address).query
     # A child tab's opaque callback can stay in the address bar.
     if tab and query and previous.get("account_query") in (None, query):
-        raise ListStopped("the child account has no confirmed list address. "
-                          "Apply the maximum-period filter again on the next run")
+        raise AccountListStopped("the child account has no confirmed list address. "
+                                 "Apply the maximum-period filter again on the next run")
     started, finished = set(), set()
 
     def note(request):
@@ -1781,6 +1810,8 @@ def _confirm_list_get(page, source, tab, config, previous, scroll):
             print("ING: to reuse this filter for the remaining downloads, press Ctrl+F5 yourself "
                   "in this view. Cancel any form resubmission prompt.", flush=True)
         response = pending.value
+        if _redirects_to_sign_in(address, response.status, response.headers):
+            raise SessionExpired("ING shows its sign-in page")
         if not _confirmed_list_response(page, response, address):
             raise ListStopped("the holder's reload did not return the filtered list as a GET")
         deadline = _time.monotonic() + 15
@@ -1793,9 +1824,13 @@ def _confirm_list_get(page, source, tab, config, previous, scroll):
         if started != {response.request}:
             raise ListStopped("another list request appeared during GET confirmation")
         return view
-    except (ListStopped, SessionExpired):
+    except SessionExpired:
         raise
-    except Exception:
+    except Exception as e:
+        if _refresh_shows_sign_in(page):
+            raise SessionExpired("ING shows its sign-in page") from None
+        if isinstance(e, ListStopped):
+            raise
         raise ListStopped("the filtered list GET could not be confirmed") from None
     finally:
         page.remove_listener("requestfinished", done)
@@ -1808,7 +1843,7 @@ class _ExactListGet:
         self.page, self.address = page, address
         self.session = None
         self.request_id = self.network_id = None
-        self.accepted = self.fresh = self.refused = False
+        self.accepted = self.fresh = self.refused = self.signed_out = False
         self.cached = set()
 
     def __enter__(self):
@@ -1843,6 +1878,9 @@ class _ExactListGet:
         network_id = event.get("networkId")
         if "responseStatusCode" in event or "responseErrorReason" in event:
             headers = {h["name"].lower(): h["value"] for h in event.get("responseHeaders", ())}
+            if (exact and request_id == self.request_id and _redirects_to_sign_in(
+                    self.address, event.get("responseStatusCode"), headers)):
+                self.signed_out = True
             allowed = (exact and not self.accepted and request_id == self.request_id
                        and network_id == self.network_id and event.get("responseStatusCode") == 200
                        and not event.get("responseErrorReason") and _list_html(headers))
@@ -1884,6 +1922,7 @@ class _ExactListGet:
 
 
 def _refresh_confirmed_list(page, source, tab, config, previous, scroll):
+    guard = None
     try:
         if "address" not in previous:
             previous = _confirm_list_get(page, source, tab, config, previous, scroll)
@@ -1898,9 +1937,13 @@ def _refresh_confirmed_list(page, source, tab, config, previous, scroll):
             if not guard.verified():
                 raise ListStopped("the exact list GET could not be verified")
         return view, area
-    except (ListStopped, SessionExpired):
+    except SessionExpired:
         raise
-    except Exception:
+    except Exception as e:
+        if (guard is not None and guard.signed_out) or _refresh_shows_sign_in(page):
+            raise SessionExpired("ING shows its sign-in page") from None
+        if isinstance(e, ListStopped):
+            raise
         raise ListStopped("the confirmed list GET was refused or could not be completed") from None
 
 

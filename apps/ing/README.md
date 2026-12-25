@@ -155,7 +155,10 @@ card, never the whole number and never the subject.
   view and cancel any form resubmission prompt. You have up to two minutes
   for each download prompt. Leave the bank tab alone between prompts.
   PaperPull stops if the reload loses the filter or the list cannot be
-  verified. Your existing date settings
+  verified. A child account's list may not be safe to reload, so it can
+  give only one document per run. PaperPull says how many are left in that
+  list, goes on with the other lists and then ends the run as stopped. Run
+  it again and apply the filter for the next one. Your existing date settings
   (`--year`, `--start-date`, `--end-date`, `default_start_date`) still
   determine which documents are recorded and downloaded.
 - `read_marked_account_row`, `false` by default. Turn it on only if your

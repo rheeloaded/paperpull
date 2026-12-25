@@ -26,7 +26,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   same account's Postbox or archive.
 - ING asks you to sign in again if your session ends during a filtered list
   refresh, or to reapply the filter if a child account's list cannot be
-  reloaded safely.
+  reloaded safely. In that case it says how many of that account's documents
+  are left, goes on with the other lists and then ends the run as stopped. A
+  child account may get only one document per run.
 
 ## [0.82.0] - 2026-12-23
 

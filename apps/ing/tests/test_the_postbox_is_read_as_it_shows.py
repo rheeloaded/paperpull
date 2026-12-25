@@ -8,6 +8,7 @@ import copy
 import inspect
 import re
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
@@ -845,6 +846,89 @@ def test_a_session_that_ends_during_filtered_refresh_stops_as_signed_out(tmp_pat
     assert len(page.list_requests) == (0 if when == "holder reload" else 1)
     assert len(page.fetched) == 1
     assert sorted(p.name for p in tmp_path.glob("*.pdf")) == ([] if refused else ["1.pdf"])
+
+
+@pytest.mark.parametrize("when", ["holder redirect", "replay redirect",
+                                  "holder sign-in page", "replay sign-in page"])
+def test_a_sign_out_without_the_list_during_refresh_stops_as_signed_out(tmp_path, monkeypatch, when):
+    page = Page(areas={"postbox": look(row("a"), row("b", subject="Kontoauszug 2/2026"))},
+                files={link("a"): file_answer(pdf("a"))})
+    config = {"read_archive": False}
+    site._all_rows(page, config, fresh=True)
+    sign_in = "https://access.ing.de/delogin/w/login"
+
+    def no_table():
+        # A 200 sign-in page at the same address: no Postbox table or filter.
+        page.password, page.maximum_address = True, None
+        monkeypatch.setattr(site, "_list_element", lambda _page: None)
+
+    goto = page.goto
+
+    def replay(address, **kwargs):
+        response = goto(address, **kwargs)
+        no_table()
+        return response
+
+    observe = page.expect_response
+
+    @contextmanager
+    def redirected(matching, timeout):
+        with observe(matching, timeout) as pending:
+            yield pending
+        pending.value.status = 302
+        pending.value.headers["location"] = sign_in
+
+    if when == "holder redirect":
+        monkeypatch.setattr(page, "expect_response", redirected)
+    elif when == "replay redirect":
+        page.refresh_status, page.refresh_location = 302, sign_in
+    elif when == "holder sign-in page":
+        monkeypatch.setattr(page, "wait_for_load_state", lambda state, timeout: no_table())
+    else:
+        monkeypatch.setattr(page, "goto", replay)
+
+    def download(month):
+        return site.download_document(page, f"Kontoauszug {month}/2026", "2026-01-31",
+                                      tmp_path / f"{month}.pdf", category=site.ACCOUNT,
+                                      number_rows=numbered, config=config)
+
+    with site.guarded_download_batch(page, config):
+        site.activate_guarded_download_area(page, "postbox", "", config)
+        assert download(1)
+        with pytest.raises(site.SessionExpired, match="sign-in page"):
+            download(2)
+    assert not (tmp_path / "2.pdf").exists()
+
+
+def test_a_child_that_lands_on_another_query_can_still_refresh(tmp_path, monkeypatch):
+    from test_account_tabs import MIA, OWN, TabbedBank, statement, whose
+
+    monkeypatch.setattr(site, "_home", site._home.copy())
+    site.remember_home("")
+    page = TabbedBank(accounts=(OWN, MIA))
+    page.by_account[MIA]["postbox"] = [statement("a", 1), statement("b", 2)]
+    landed = POSTBOX + "?17"
+    goto = page.goto
+
+    def land_elsewhere(address, **kwargs):
+        response = goto(address, **kwargs)
+        if page.tab_gotos and address == page.tab_gotos[-1]:
+            page.url = landed
+        return response
+
+    monkeypatch.setattr(page, "goto", land_elsewhere)
+    config = {"read_archive": False}
+    site._all_rows(page, config, fresh=True)
+    with site.guarded_download_batch(page, config):
+        site.activate_guarded_download_area(page, "postbox", MIA, config)
+        for month in (1, 2):
+            assert site.download_document(page, f"Kontoauszug {month:02d}/2026",
+                                          f"2026-{month:02d}-28", tmp_path / f"{month}.pdf",
+                                          tab=MIA, category=site.ACCOUNT,
+                                          number_rows=numbered, config=config)
+    assert [whose((tmp_path / f"{m}.pdf").read_bytes()) for m in (1, 2)] == ["a", "b"]
+    assert page.manual_gets == [landed]
+    assert page.list_requests == [{"method": "GET", "url": landed}]
 
 
 @pytest.mark.parametrize("failure", [None, "reordered", "shortened", "redirect",

@@ -34,7 +34,8 @@ def rows(version, read_first=False, changed=False):
 
 @pytest.fixture
 def synthetic(monkeypatch):
-    state = {"version": 0, "read_first": False, "changed": False, "filtered": False}
+    state = {"version": 0, "read_first": False, "changed": False, "filtered": False,
+             "redirect": ""}
     requests = []
     site.remember_home("")
     # A shorter poll for static synthetic HTML. No guard is bypassed.
@@ -46,6 +47,9 @@ def synthetic(monkeypatch):
         def answer(route):
             request = route.request
             requests.append((request.method, request.url))
+            if request.method == "GET" and state["redirect"]:
+                route.fulfill(status=302, headers={"location": state["redirect"]})
+                return
             if request.url not in (ADDRESS, site.URLS["documents"]):
                 route.abort()
                 return
@@ -151,3 +155,34 @@ def test_browser_reads_a_fresh_response_from_the_confirmed_get(synthetic, scenar
             assert [r["unread"] for r in second["rows"]] == [scenario != "read_first", True]
             assert first["rows"][0]["hrefs"] != second["rows"][0]["hrefs"]
     assert requests == [("GET", ADDRESS), ("POST", ADDRESS), ("GET", ADDRESS), ("GET", ADDRESS)]
+
+
+@pytest.mark.parametrize("target,outcome", [
+    ("https://access.ing.de/delogin/w/login", site.SessionExpired),
+    ("https://banking.ing.de/app/obligo", site.ListStopped),
+])
+def test_browser_refused_replay_redirect_is_told_apart(synthetic, target, outcome):
+    page, state, requests, holder, filter_action = synthetic
+    config = {"include_unread": True, "read_archive": False}
+    holder(filter_action)
+    area = site._read_area(page, "postbox", config, just_opened=True, manual=True)
+    key = site._view_key(page, "postbox", "", config)
+    site._listing.update(page=page, rows=[{"source": "postbox", "tab": ""}],
+                         key=site._listing_key(config),
+                         manual_views={key: area["manual_sample"]},
+                         manual_on_screen=(key, area["manual_view"]))
+
+    def reload_filtered():
+        state["filtered"] = True
+        page.reload(wait_until="domcontentloaded")
+
+    with site.guarded_download_batch(page, config):
+        site.activate_guarded_download_area(page, "postbox", "", config)
+        site._read_area(page, "postbox", config)
+        holder(reload_filtered)
+        site._read_area(page, "postbox", config)
+        site._guarded_batch["view"]["used"] = True
+        state["redirect"] = target
+        with pytest.raises(outcome):
+            site._read_area(page, "postbox", config)
+    assert target not in [url for _, url in requests]
