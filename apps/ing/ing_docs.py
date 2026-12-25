@@ -1196,9 +1196,9 @@ class App:
 
     # -- modes -------------------------------------------------------------
 
-    def _finish_partial_download(self):
+    def _finish_partial_download(self, finish=None):
         try:
-            listing.finish_partial(self)
+            (finish or (lambda: listing.finish_partial(self)))()
         except ListNotRead as stop:
             if self.stats["failed"]:
                 stop.code = 1
@@ -1270,7 +1270,8 @@ class App:
             listing.before_resume(self)
             self.cmd_discover(quiet=True, finish=False)
             docs, waiting = listing.resume_batch(self)
-        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting)
+        self._finish_partial_download(lambda: listing.resume(
+            self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting))
 
 
     def cmd_rename(self):

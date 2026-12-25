@@ -361,6 +361,27 @@ def test_a_failed_home_download_keeps_its_status_with_a_partial_list(home, monke
     assert code == 1
 
 
+def test_a_failed_home_download_on_resume_keeps_its_status_with_a_partial_list(home, monkeypatch):
+    home.configure(read_archive=False)
+    home.bank.bars = 2
+    home.bank.by_account[OWN]["postbox"] = [statement("O1")]
+    home.bank.answer_with["O1"] = "failed"
+    code, said = home.run("--pilot")
+    assert code == 1, said
+    mark = "b" * 32
+    monkeypatch.setenv(MARK_ENV, mark)
+    home.bank.fetched.clear()
+
+    code, said = home.run("--resume")
+
+    assert home.bank.fetched
+    assert home.files() == {}
+    result = json.loads(said.split(PREFIX + mark + " ", 1)[1])
+    assert result["failed"] == result["stopped"] == result["list_not_read"] == 1
+    assert not home.listed_whole()
+    assert code == 1
+
+
 def test_an_empty_home_only_fallback_reports_an_unread_list(home, monkeypatch):
     home.configure(read_archive=False)
     home.bank.bars = 2
