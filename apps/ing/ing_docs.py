@@ -562,7 +562,7 @@ class App:
         return 0
 
 
-    def cmd_discover(self, quiet: bool = False) -> int:
+    def cmd_discover(self, quiet: bool = False, *, finish: bool = True) -> int:
         # A listing that stops on the way, however it stops, is noted as one
         # that stopped, for Resume (paperpull_core.listing).
         listing.started(self)
@@ -719,6 +719,8 @@ class App:
                 print(f"  Date range: {dates[0]} .. {dates[-1]}")
             if self.stats["skipped_out_of_scope"]:
                 print(f"  Skipped as out of scope: {self.stats['skipped_out_of_scope']}")
+        if unread_tabs:
+            listing.read_partial(self, finish=finish)
         return n_new
 
     def _filing_root(self, path):
@@ -1197,14 +1199,16 @@ class App:
     def cmd_pilot(self):
         self.stats["mode"] = "pilot"
         print("PILOT MODE - limited supervised test run.\n")
-        self.cmd_discover()
+        self.cmd_discover(finish=False)
         docs = self._select(limit=self.config.get("pilot_count", 5))
         if not docs:
+            listing.finish_partial(self)
             print("\nNo documents in scope to pilot. Run --diagnose.")
             return
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
         self._pilot_report(docs)
+        listing.finish_partial(self)
 
     def _pilot_report(self, docs: List[Document]):
         print("\n" + "=" * 70)
@@ -1244,10 +1248,11 @@ class App:
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
         self.stats["mode"] = mode_name
-        self.cmd_discover()
+        self.cmd_discover(finish=False)
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
+        listing.finish_partial(self)
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
@@ -1255,7 +1260,7 @@ class App:
         if docs and not self.args.dry_run:
             # A pending download may need the holder's filter again.
             listing.before_resume(self)
-            self.cmd_discover(quiet=True)
+            self.cmd_discover(quiet=True, finish=False)
             docs, waiting = listing.resume_batch(self)
         listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting)
 

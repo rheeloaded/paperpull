@@ -29,7 +29,7 @@ import ing_docs as docs
 import ing_site as site
 from paperpull_core import renaming
 from paperpull_core import storage as core_storage
-from paperpull_core.run_reporting import ListNotRead
+from paperpull_core.run_reporting import MARK_ENV, PREFIX, ListNotRead
 
 from test_a_run_against_the_postfach import (ARCHIVE, LISTS, POSTBOX, Bank, Home, statement,
                                               tax, whose, pdf_of)
@@ -331,7 +331,7 @@ def test_home_only_fallback_leaves_resume_with_an_incomplete_listing(home):
     home.bank.bars = 2
 
     code, said = home.run_all()
-    assert code == 0, said
+    assert code == 0 and isinstance(home.stopped, ListNotRead), said
     assert sorted(home.files().values()) == ["O1", "O2", "O3"]
     assert "Discovery partial." in said
     assert not home.listed_whole()
@@ -339,6 +339,24 @@ def test_home_only_fallback_leaves_resume_with_an_incomplete_listing(home):
     _code, said = home.run("--resume")
     assert isinstance(home.stopped, ListNotRead), said
     assert home.bank.fetched == []
+
+
+def test_an_empty_home_only_fallback_reports_an_unread_list(home, monkeypatch):
+    home.configure(read_archive=False)
+    home.bank.bars = 2
+    home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    home.bank.by_account[MIA]["postbox"] = [statement("M1", 2)]
+    mark = "a" * 32
+    monkeypatch.setenv(MARK_ENV, mark)
+
+    code, said = home.run_all("--start-date", "2026-02-01", "--end-date", "2026-02-28")
+
+    assert code == 0, said
+    assert "Discovery partial." in said
+    assert not home.listed_whole()
+    result = json.loads(said.split(PREFIX + mark + " ", 1)[1])
+    assert result["new_files"] == 0
+    assert result["stopped"] == result.get("list_not_read") == 1, result
 
 
 def names_said(text: str) -> list:
