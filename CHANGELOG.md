@@ -11,7 +11,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
-- Record steps masks name-shaped pairs of words in saved control labels and options.
+- Record steps writes a person's name made of listed words, "June Bill", as
+  its shape. Masked are two or more adjacent capitalized words, all capitals
+  included, joined by spaces, a hyphen, an underscore or a comma, when every
+  one is on a short list of words that are also names or is a single initial.
+  This covers control labels, options, locators (test ids, ids and name
+  attributes too) and downloaded file names. A run with any other word, such
+  as "View Bill" or "Next Page", is kept as before, so a name beside such a
+  word is kept too, as is a name in lowercase or written together.
 - PayPal reads date ranges without spaces and keeps German reports with
   different end times separate. After an upgrade, an expired report no
   longer causes PaperPull to skip a new report or resume the wrong one.

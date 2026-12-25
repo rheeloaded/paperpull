@@ -2016,7 +2016,7 @@ class Recorder:
                 # name may keep (#103). A test id or an id is the site's
                 # markup, read by the whole list like an address.
                 shaper = shape_label if key == "name" else shape
-                if mask_names and (key == "name" or how in ("text", "label")):
+                if mask_names:
                     out[key] = shape_recorded_label(value, self.words, full_list=key == "value")[:80]
                 else:
                     out[key] = shaper(str(value), self.words)[:80]
@@ -2255,7 +2255,7 @@ class Recorder:
         step["effect"]["download"] = True
         try:
             step["effect"]["download_name"] = shape_name(
-                download.suggested_filename or "", self.words)
+                download.suggested_filename or "", self.words, mask_names=True)
         except Exception:
             pass
         # Where it came from. A tab that downloads closes blank, so nothing
@@ -2821,7 +2821,7 @@ def _name_shaped(text: str, ours=frozenset()) -> list:
     return out
 
 
-def concerns(report: dict) -> list:
+def concerns(report: dict, written: Optional[dict] = None) -> list:
     """What a person should look at, worst first. Each is a sentence, not a
     verdict. This does not edit the file and does not claim the file is
     clean, because no check can.
@@ -2833,7 +2833,12 @@ def concerns(report: dict) -> list:
     A recording written since the fixed word list cannot hold any of these,
     since a word off the list leaves as its shape and every digit as a 9.
     This reads a file a person has had in a text editor, and one written
-    before, so it looks anyway."""
+    before, so it looks anyway.
+
+    written is the report as saved, when report is the copy from before its
+    names were masked, so a name the file no longer holds is not one the
+    person is asked to replace."""
+    in_file = dict(_strings(written, "")) if written is not None else None
     found: dict = {}
     ours = words_for(str(report.get("provider") or "")) \
         if isinstance(report, dict) else frozenset()
@@ -2865,9 +2870,15 @@ def concerns(report: dict) -> list:
                 "digit as a 9, so this one was written some other way. If it "
                 "is part of an account number, replace it with x's.")
         for hit in _name_shaped(text, ours):
-            add(("name", hit), where,
-                '%s reads "' + hit + '". If that is a person\'s name rather '
-                "than the name of a button, replace it.")
+            kept = None if in_file is None else in_file.get(where, "")
+            if kept is None or hit in kept or hit in re.sub(r"[-_]+", " ", kept):
+                add(("name", hit), where,
+                    '%s reads "' + hit + '". If that is a person\'s name rather '
+                    "than the name of a button, replace it.")
+            else:
+                add(("masked", hit), where,
+                    '%s read "' + hit + '" on the page. The label was masked in '
+                    "the recording.")
         # Only when nothing above named the thing. An email is caught by
         # the line above and by this one, and the line above says more.
         if not said and shape(text, ours) != text:
@@ -3161,7 +3172,7 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
 
     # Even a name can be made of words on the list.
     try:
-        worry = concerns(rec.report(_for_console=True))
+        worry = concerns(rec.report(_for_console=True), report)
     except Exception:
         # The file is already on disk and is the thing that matters. A
         # check that fails is not a reason to lose it.

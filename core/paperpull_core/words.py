@@ -922,31 +922,56 @@ def _greeted(text: str) -> list:
     return [(m.end(1), m.end()) for m in _GREETING_RE.finditer(text)]
 
 
-# Two neighboring capitalized words can spell a name even when both are
-# listed words. Check before shaping either word, and keep only known
-# control phrases together.
-_CONTROL_PAIRS = frozenset((
-    "Account Summary", "Bill History", "Download Statement", "Order Details",
-    "Payment History", "Print Receipt", "Sign In", "Tax Documents", "View Statements",
-))
-_MONTH_BILL = re.compile(
-    r"\bView (?:January|February|March|April|May|June|July|August|September|October|"
-    r"November|December) bill\b"
-)
-_CAPITALIZED_PAIR = re.compile(r"\b(?=([A-Z][a-z]+)\s+([A-Z][a-z]+)\b)")
+# A person's name can be made only of words that are otherwise kept, June
+# Bill or Grant Will. These are the words that are also a common given name
+# or surname. The first lines are on KNOWN. The last line is not, and is here
+# because one of them beside a word of the list still marks that word as
+# part of a name. Words that only name a control or a kind of document (View,
+# Next, Statement, Tax) must never be added, since one of them in a run keeps
+# the whole run.
+_NAME_CAPABLE = frozenset("""
+april august dom don jan june march max may miles sunday
+an banks banner bill bond branch day do field fields hand head he key land
+lang li page price root roth so street strong way will
+dean frank grant hope joy mark rose
+""".split())
+
+_WORD_RE = re.compile(r"[^\W_]+")
+
+# What may stand between two words of one name. Spaces, one - or _, and a
+# comma for the surname written first. An initial may also take a period.
+_NAME_JOIN_RE = re.compile(r"\s+|[-_]|,\s*")
+_INITIAL_JOIN_RE = re.compile(r"\.\s*")
 
 
-def _control_name_spans(text: str):
-    kept = {m.start() for m in _MONTH_BILL.finditer(text)}
-    for match in _CAPITALIZED_PAIR.finditer(text):
-        if match.start() not in kept and " ".join(match.groups()) not in _CONTROL_PAIRS:
-            yield match.span(1)
-            yield match.span(2)
+def _name_runs(text: str) -> list:
+    """Where the runs of two or more adjacent capitalized words stand in
+    which every word is name-capable, a word of _NAME_CAPABLE or a capital
+    letter alone. A run holding any other capitalized word is a control's
+    name, View Bill or Next Page, and is not returned."""
+    runs, run = [], []
+    for m in _WORD_RE.finditer(text):
+        word = m.group()
+        capital = word.isalpha() and word[0].isupper()
+        if run:
+            gap = text[run[-1].end():m.start()]
+            joined = _NAME_JOIN_RE.fullmatch(gap) or (
+                len(run[-1].group()) == 1 and _INITIAL_JOIN_RE.fullmatch(gap))
+            if not (capital and joined):
+                runs.append(run)
+                run = []
+        if capital:
+            run.append(m)
+    runs.append(run)
+    return [(r[0].start(), r[-1].end()) for r in runs
+            if len(r) > 1
+            and any(len(m.group()) > 1 for m in r)
+            and all(len(m.group()) == 1 or m.group().lower() in _NAME_CAPABLE for m in r)]
 
 
 def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
            base: frozenset = KNOWN, alias: tuple = (), owner: tuple = (),
-           recorded_label: bool = False) -> str:
+           mask_names: bool = False) -> str:
     # Keep a lone letter used as an element tag or step key unless it is
     # a private word. A letter inside a longer string can be an initial.
     stripped = text.strip()
@@ -963,8 +988,8 @@ def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
     for a, b in (_greeted(text) + _hex_chains(text) + _id_chains(text, vocab)
                  + _base64_spans(text, vocab)):
         whole[a:b] = b"\x01" * (b - a)
-    if recorded_label:
-        for a, b in _control_name_spans(text):
+    if mask_names:
+        for a, b in _name_runs(text):
             whole[a:b] = b"\x01" * (b - a)
     # A combining mark can split a name across the shaper's tokens.
     # Compare whole words in NFC and keep the lengths of the original spans.
@@ -1012,8 +1037,8 @@ def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
 @functools.lru_cache(maxsize=65536)
 def _shape_cached(text: str, words: frozenset, collapse: bool, private: tuple,
                   base: frozenset = KNOWN, alias: tuple = (), owner: tuple = (),
-                  recorded_label: bool = False) -> str:
-    return _shape(text, words, collapse, private, base, alias, owner, recorded_label)
+                  mask_names: bool = False) -> str:
+    return _shape(text, words, collapse, private, base, alias, owner, mask_names)
 
 
 def shape(text, words: Iterable = (), *, collapse: bool = True) -> str:
@@ -1038,26 +1063,32 @@ def shape_label(text, words: Iterable = (), *, collapse: bool = True) -> str:
 
 
 def shape_recorded_label(text, words: Iterable = (), *, full_list: bool = False) -> str:
-    """A label for the recording file, with name-shaped pairs masked."""
+    """A label or a locator for the recording file, with a run of
+    name-capable words written as its shape (_name_runs)."""
     text = "" if text is None else str(text)
     if not text:
         return ""
     base = KNOWN if full_list else KINDS
     return _shape_cached(text, frozenset(words), True, _private(), base, _alias(), _owner(),
-                         recorded_label=True)
+                         mask_names=True)
 
 
-def shape_name(name, words: Iterable = ()) -> str:
+def shape_name(name, words: Iterable = (), *, mask_names: bool = False) -> str:
     """A downloaded file's name. Its kind stays, in lowercase, when it is a
     kind on the list, and the rest is shaped letter for letter, so its
-    length stays too."""
+    length stays too. mask_names writes a run of name-capable words as its
+    shape as well (_name_runs)."""
     name = "" if name is None else str(name)
     stem, dot, ext = name.rpartition(".")
     if dot and stem and ext.lower() in EXTENSIONS:
         tail = "." + ext.lower()
     else:
         stem, tail = name, ""
-    body = shape(stem, words, collapse=False)
+    if mask_names:
+        body = _shape_cached(stem, frozenset(words), False, _private(), KNOWN, _alias(),
+                             _owner(), mask_names=True) if stem else ""
+    else:
+        body = shape(stem, words, collapse=False)
     if len(body) + len(tail) > 255:
         body = body[:252 - len(tail)] + "..."
     return body + tail
