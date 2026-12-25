@@ -61,7 +61,7 @@ def test_paying_and_changing_the_account_are_never_safe(name):
 @pytest.mark.parametrize("action", [
     "Rechnung herunterladen und bezahlen", "Jetzt bezahlen", "Zahlung freigeben",
     "Betrag überweisen", "Lastschrift einrichten",
-    "Rechnung begleichen und herunterladen", "Zahlung herunterladen und freigeben",
+    "Zahlungsbeleg einreichen (PDF)", "Beleg hochladen (PDF)", "Rechnung begleichen und herunterladen", "Zahlung herunterladen und freigeben",
     "Vertrag kündigen", "Vertrag kuendigen", "Vertragskündigung",
     "Vertrag widerrufen", "Widerspruch", "Auftrag stornieren", "Storno",
     "Bestellung abbrechen", "Abbruch", "Vertrag beenden", "Vertragsende",
@@ -78,7 +78,7 @@ def test_german_contract_and_account_actions_are_refused_even_with_pdf(action):
 @pytest.mark.parametrize("name", [
     "Statements", "View statement", "Download statement", "Download",
     "Download PDF", "PDF", "View", "Open", "Documents", "Tax forms",
-    "Show more", "See all", "View older", "Rechnung herunterladen", "Zahlungsbeleg herunterladen (PDF)",
+    "Show more", "See all", "View older", "Rechnung herunterladen", "Zahlungsbeleg herunterladen (PDF)", "Nachweis zur Rechnungsbegleichung herunterladen (PDF)",
 ])
 def test_reading_a_document_is_safe(name):
     assert site.is_safe_control(name), name
