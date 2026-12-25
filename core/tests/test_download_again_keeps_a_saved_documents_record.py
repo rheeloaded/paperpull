@@ -213,6 +213,8 @@ class Home:
         self.monkeypatch = monkeypatch
         example = app / "config.example.json"
         config = json.loads(example.read_text(encoding="utf-8")) if example.exists() else {}
+        if app.name == "atruvia":
+            config["base_url"] = "https://bank.example"
         config.update({
             "owner": "Dana Example", "output_dir": str(tmp_path / "out"),
             "profile_dir": str(tmp_path / "profile"), "cdp_url": "http://127.0.0.1:9",
@@ -301,7 +303,14 @@ def a_listed_document(home: Home, app):
     listing leaves it and handed back as _select hands it to process."""
     doc = home.mod.Document(title=TITLE, summary=SUMMARY, date=DATE, account=ACCOUNT,
                             category=(home.config.get("document_types") or ["Statement"])[0])
-    if hasattr(doc, "document_id"):
+    if home.app.name == "atruvia":
+        bank = "bank.example"
+        item = json.dumps(["document", ACCOUNT, SAVED_ID], separators=(",", ":"))
+        doc = home.mod.Document(title=TITLE, summary=SUMMARY, date=DATE, account=ACCOUNT,
+                                category=(home.config.get("document_types") or ["Statement"])[0],
+                                bank=bank, mailbox=ACCOUNT, api_identity=True,
+                                document_id=json.dumps([bank, item], separators=(",", ":")))
+    elif hasattr(doc, "document_id"):
         doc.document_id = SAVED_ID
     if app.discovery.get(doc.key) is None:
         listed = doc.to_dict()
@@ -488,7 +497,11 @@ def _put_aside(home, app, doc, out_path: Path):
     failing_copy(out_path)
     doc.pdf_path, doc.pdf_filename = str(out_path), out_path.name
     record(doc, State.PDF_SAVED)
-    quarantine = core_storage.unique_path(app.paths.manual_review, out_path.name, 240)
+    folder = app.paths.manual_review
+    if home.app.name == "atruvia":
+        folder = folder / doc.account_folder
+        folder.mkdir(parents=True, exist_ok=True)
+    quarantine = core_storage.unique_path(folder, out_path.name, 240)
     out_path.replace(quarantine)
     doc.pdf_path, doc.pdf_filename = str(quarantine), quarantine.name
     record(doc, State.NEEDS_MANUAL_REVIEW, notes="PDF validation failed: an invented reason")
@@ -700,7 +713,7 @@ def test_a_saved_copy_changed_outside_keeps_its_record(home, ending):
     the_saved_record_stands(home, saved, before, found_before, app, ended=ending.state)
 
 
-THROUGH_DOWNLOAD_ONE = [d for d in APPS if d.name in ("capitalone", "dominion", "schwab")]
+THROUGH_DOWNLOAD_ONE = [d for d in APPS if d.name in ("atruvia", "capitalone", "dominion", "schwab")]
 
 
 @pytest.mark.parametrize("home", THROUGH_DOWNLOAD_ONE, ids=[d.name for d in THROUGH_DOWNLOAD_ONE],
@@ -730,7 +743,8 @@ def test_a_copy_that_could_not_be_moved_is_never_vouched_for_through_download_on
     moving = shared_folder._rename_refusing
 
     def refused(self, target):
-        if Path(target).parent == app.paths.manual_review:
+        if (Path(target).parent == app.paths.manual_review
+                or (home.app.name == "atruvia" and app.paths.manual_review in Path(target).parents)):
             raise OSError("another program holds the file open")
         return moving(self, target)
 
@@ -749,6 +763,9 @@ def test_a_first_download_put_aside_is_recorded_as_before(home):
     _put_aside(home, app, doc, where_its_download_saves(app, doc, file_name_for(home, doc)))
     rec = app.progress.get(doc.key)
     assert rec["state"] == State.NEEDS_MANUAL_REVIEW.value
-    assert Path(rec["pdf_path"]).parent == app.paths.manual_review
+    expected = app.paths.manual_review
+    if home.app.name == "atruvia":
+        expected = expected / doc.account_folder
+    assert Path(rec["pdf_path"]).parent == expected
     assert not rec.get("downloaded_ok")
     assert app.discovery.get(doc.key)["state"] == State.NEEDS_MANUAL_REVIEW.value

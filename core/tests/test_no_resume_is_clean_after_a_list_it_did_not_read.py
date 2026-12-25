@@ -217,6 +217,8 @@ class Home:
         self.capsys = capsys
         example = app / "config.example.json"
         config = json.loads(example.read_text(encoding="utf-8")) if example.exists() else {}
+        if app.name == "atruvia":
+            config["base_url"] = "https://bank.example"
         config.update({
             "owner": "Dana Example", "output_dir": str(tmp_path / "out"),
             "profile_dir": str(tmp_path / "profile"), "cdp_url": "http://127.0.0.1:9",
@@ -272,6 +274,13 @@ class Home:
         kinds = self.config.get("document_types") or ["Statement"]
         doc = self.mod.Document(title="Monthly Statement", category=kinds[0],
                                 summary="Monthly Statement", date=date)
+        if self.app.name == "atruvia":
+            bank = "bank.example"
+            item = json.dumps(["document", "fixture-holder", "doc-" + date], separators=(",", ":"))
+            doc = self.mod.Document(title="Monthly Statement", category=kinds[0],
+                                    summary="Monthly Statement", date=date, account="Dana Example",
+                                    bank=bank, mailbox="fixture-holder", api_identity=True,
+                                    document_id=json.dumps([bank, item], separators=(",", ":")))
         if self.app.name == "verizonmobile":
             # Every bill its listing writes carries its id, and a record
             # with none is one a build before 0.62.0 left, which a run

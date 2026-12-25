@@ -43,10 +43,10 @@ def home(request, tmp_path, monkeypatch, capsys):
 def listed(home, account: str, date: str = census.DATE):
     """One document as this app's own Document class records it, listed in
     discovery as its listing leaves it. Its key is returned."""
-    Document = home.mod.Document
     category = (home.config.get("document_types") or ["Statement"])[0]
-    doc = Document(title=census.TITLE, category=category, summary="Monthly Statement " + account,
-                   date=date, account=account, document_id="DOC" + account)
+    doc = census.document_for(
+        home, title=census.TITLE, category=category, summary="Monthly Statement " + account,
+        date=date, account=account, document_id="DOC" + account)
     app = home.build()
     rec = doc.to_dict()
     rec["state"] = State.DISCOVERED.value

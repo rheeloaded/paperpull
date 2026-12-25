@@ -230,6 +230,8 @@ class Home:
         self.capsys = capsys
         example = app / "config.example.json"
         config = json.loads(example.read_text(encoding="utf-8")) if example.exists() else {}
+        if app.name == "atruvia":
+            config["base_url"] = "https://bank.example"
         config.update({
             "owner": "Dana Example", "output_dir": str(tmp_path / "out"),
             "profile_dir": str(tmp_path / "profile"), "cdp_url": "http://127.0.0.1:9",
@@ -238,6 +240,10 @@ class Home:
         for key in ("filename_pattern", "filename_pattern_receipts",
                     "filename_pattern_statements"):
             config.pop(key, None)
+        if app.name == "atruvia":
+            # The real default is already ONE_NAME. Start with a different
+            # pattern so the pattern-change test actually changes the name.
+            config["filename_pattern"] = "{date:yyyy-mm-dd} {provider} {summary}"
         self.config = config
         self.cfg = tmp_path / "config.json"
         self._write_config()
@@ -292,6 +298,22 @@ def body_of(account: str) -> bytes:
 TITLE = "Monthly Statement - September 12, 2026"
 
 
+def document_for(home: Home, **fields):
+    """Build a synthetic document with the identity its provider requires."""
+    if home.app.name == "atruvia":
+        # Atruvia always lists a native identity within an exact bank and
+        # mailbox, even when the generic test needs no provider-issued id.
+        bank = "bank.example"
+        account = fields["account"]
+        # The provider id is opaque, not a serialization of its title.
+        # Even the half-character test has ordinary, distinct native ids.
+        item = json.dumps(["document", account, fields.get("document_id") or
+                           "fixture-id"], separators=(",", ":"))
+        fields.update(bank=bank, mailbox=account, api_identity=True,
+                      document_id=json.dumps([bank, item], separators=(",", ":")))
+    return home.mod.Document(**fields)
+
+
 def two_documents(home: Home, with_ids: bool = False, titles=(TITLE, TITLE),
                   summary="Monthly Statement"):
     """Two documents of one date for two accounts, of one title unless
@@ -311,7 +333,7 @@ def two_documents(home: Home, with_ids: bool = False, titles=(TITLE, TITLE),
             kw["document_id"] = "DOC%s" % account
         if occurrence is not None:
             kw["occurrence"] = occurrence
-        return Document(**kw)
+        return document_for(home, **kw)
 
     pair = (make(ACCOUNTS[0], titles[0]), make(ACCOUNTS[1], titles[1]))
     if pair[0].key == pair[1].key and "occurrence" in takes:
@@ -762,12 +784,26 @@ def two_of_one_name(home: Home, app):
     date and title alone. None when its key tells them apart by neither."""
     if not hasattr(home.mod, "Document"):
         return [purchased(home, app, "ORD" + a) for a in ACCOUNTS]
-    with_ids = home.app in WITH_IDS
-    pair = (two_documents(home, with_ids=with_ids)
-            or two_documents(home, with_ids=with_ids, titles=(TITLE, OTHER_TITLE)))
+    pair = documents_wanting_one_name(home)
     if pair is None:
         return None
-    return [downloaded(app, doc) for doc in pair]
+    return [downloaded(app, doc, body_of(account) if home.app.name == "atruvia" else b"")
+            for doc, account in zip(pair, ACCOUNTS)]
+
+
+def documents_wanting_one_name(home: Home):
+    """Two distinct records whose full paths, not just basenames, collide."""
+    if home.app.name == "atruvia":
+        # Separate mailboxes have separate folders. To test a real collision,
+        # use two different native documents in the same mailbox instead.
+        category = (home.config.get("document_types") or ["Statement"])[0]
+        return tuple(document_for(
+            home, category=category, title=TITLE, summary="Monthly Statement",
+            date=DATE, account=ACCOUNTS[0], document_id="DOC" + account)
+            for account in ACCOUNTS)
+    with_ids = home.app in WITH_IDS
+    return (two_documents(home, with_ids=with_ids)
+            or two_documents(home, with_ids=with_ids, titles=(TITLE, OTHER_TITLE)))
 
 
 def added_to(plain: str, told: str) -> str:
@@ -842,12 +878,11 @@ def taken_again(home: Home, app):
     if not hasattr(home.mod, "Document"):
         first, old = [purchased(home, app, "ORD" + a) for a in ACCOUNTS]
         return first, old, purchased(home, app, "ORD" + ACCOUNTS[1], body=AGAIN)
-    with_ids = home.app in WITH_IDS
-    pair = (two_documents(home, with_ids=with_ids)
-            or two_documents(home, with_ids=with_ids, titles=(TITLE, OTHER_TITLE)))
+    pair = documents_wanting_one_name(home)
     if pair is None:
         return None
-    first, old = [downloaded(app, doc) for doc in pair]
+    first, old = [downloaded(app, doc, body_of(account) if home.app.name == "atruvia" else b"")
+                  for doc, account in zip(pair, ACCOUNTS)]
     return first, old, downloaded(app, pair[1], body=AGAIN)
 
 

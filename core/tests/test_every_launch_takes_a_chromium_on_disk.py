@@ -149,6 +149,8 @@ def _built(folder: Path, mod, parser_fn: str, cls: str, home: Path):
     Pilot, from a config that names no cdp_url."""
     example = folder / "config.example.json"
     config = json.loads(example.read_text(encoding="utf-8")) if example.exists() else {}
+    if folder.name == "atruvia":
+        config["base_url"] = "https://bank.example"
     config.update({
         "owner": "Dana Example", "output_dir": str(home / "out"),
         "profile_dir": str(home / "profile"), "cdp_url": "",

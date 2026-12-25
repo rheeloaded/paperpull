@@ -71,10 +71,9 @@ def records(home) -> dict:
 @pytest.mark.parametrize("home", APPS, ids=IDS, indirect=True)
 def test_a_download_and_rename_name_a_kind_by_its_alias(home):
     app = home.build()
-    Document = home.mod.Document
     category = (home.config.get("document_types") or ["Statement"])[0]
-    doc = Document(title=census.TITLE, category=category, summary="Monthly Statement",
-                   date=census.DATE, account=ACCOUNT)
+    doc = census.document_for(home, title=census.TITLE, category=category, summary="Monthly Statement",
+                              date=census.DATE, account=ACCOUNT)
     real = census.where_its_download_saves
 
     def saves_into_its_folder(app, doc, filename):

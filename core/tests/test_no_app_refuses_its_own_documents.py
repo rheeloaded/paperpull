@@ -53,6 +53,16 @@ VERBS = ("", "View ", "Download ")
 # down as names so the list can
 # shrink and cannot quietly grow.
 ALLOWED_TO = {
+    # Atruvia reads its documents via the API, never presses a document title.
+    "atruvia": {
+        "Depotauszug", "Ertraegnisaufstellung", "Ertragsabrechnung",
+        "Freistellungsauftrag", "Informationsbogen Einlagensicherung", "Jahressteuerbescheinigung",
+        "Kapitalmassnahme", "Kontoauszug", "Kosteninformation",
+        "Kreditkartenabrechnung", "Mitteilung", "Preis- und Leistungsverzeichnis",
+        "Rechnungsabschluss", "Sparplanabrechnung", "Steuerbescheinigung",
+        "Verlustbescheinigung", "Vertragsinformation", "Vollmacht",
+        "Wertpapierabrechnung", "Wertpapierabrechnung Kauf", "Wertpapierabrechnung Verkauf",
+    },
     "mypay": {"Annuitant Account Statement", "FEGLI Document", "Net Pay Advice",
               "SGLI Document", "W-2 Tax Form"},
     "aafmaa": {"Beneficiary Designation", "Payment Record"},

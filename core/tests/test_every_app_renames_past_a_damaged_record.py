@@ -84,6 +84,15 @@ def test_rename_finishes_past_a_record_whose_path_is_not_text(home):
         records["Invented:both %d" % i] = {"title": what, "pdf_path": value,
                                            "pdf_filename": value,
                                            "invoices": [{"file": value}, value]}
+    own_key = "Invented:ORDER-0001"
+    path_keys = {key for key in records if key.startswith("Invented:path")}
+    if home.app.name == "atruvia":
+        # Only the path and name are damaged; the bank and native id are valid.
+        confirmed = renames.confirmed_atruvia_records(records)
+        mapping = dict(zip(records, confirmed))
+        own_key = mapping[own_key]
+        path_keys = {mapping[key] for key in path_keys}
+        records = confirmed
     progress = app.paths.progress_json
     written = dict(json.loads(progress.read_text(encoding="utf-8"))
                    if progress.exists() else {}, **records)
@@ -97,15 +106,15 @@ def test_rename_finishes_past_a_record_whose_path_is_not_text(home):
         "%s did not rename the file\n%s" % (home.app.name, said[-1500:]))
     assert [Path(r["PDF Full Path"]) for r in home.build().index_csv.read_all()] == now
     after = json.loads(progress.read_text(encoding="utf-8"))
-    own = after["Invented:ORDER-0001"]
+    own = after[own_key]
     assert (Path(own["pdf_path"]), own["pdf_filename"]) == (now[0], now[0].name), (
         "%s's progress.json still names the old file\n%s" % (home.app.name, said[-1500:]))
     for key, rec in records.items():
-        if key == "Invented:ORDER-0001":
+        if key == own_key:
             continue
         # A record whose path is not text follows the file by its name, as
         # one with an empty path does, and keeps the value it had.
-        if key.startswith("Invented:path"):
+        if key in path_keys:
             rec = dict(rec, pdf_filename=now[0].name)
         kept = {k: v for k, v in after[key].items() if k != "updated_at"}
         assert kept == rec, "%s changed a damaged record %s" % (home.app.name, key)

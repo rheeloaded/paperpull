@@ -110,6 +110,10 @@ matched byte for byte, so after the move the run's first download is still
 weighed against the last file saved before it, and a document set aside for
 sharing another's file is saved, not set aside again. None names a person
 or an account.
+An Atruvia pre-release could mark a document downloaded without keeping its
+own PDF. Only its fixed legacy note identifies that case. Export turns it
+back into a pending record before counting or cutting fields and carries
+no note text in --minimal. A normally saved document stays done.
 A Strike monthly statement keeps its kind and whether its PDF and its CSV
 came, so one whose CSV did not is asked for as the CSV alone.
 A Citi statement keeps its date and its card's name, which its key holds
@@ -281,7 +285,11 @@ PROVIDER_SKIP_FIELDS = {"Robinhood": ("undated_key", "source_url", "category", "
                         # from the earlier page is saved again under its new
                         # key, never taken for another's
                         # (meijer_receipts.adopt_old_layout, #236).
-                        "Meijer": ("row_prints_time", "adopted_from", "held")}
+                        "Meijer": ("row_prints_time", "adopted_from", "held"),
+                        # The fixed pre-release Atruvia note is projected
+                        # into state and downloaded_ok; minimal emits an
+                        # empty notes field, never the source text.
+                        "Atruvia": ("notes",)}
 
 
 def _optum_form(rec: dict) -> bool:
@@ -788,16 +796,36 @@ def _own_fields(rec: dict, provider: str) -> tuple:
             + unfinished)
 
 
+def _atruvia_legacy_record(rec: dict) -> dict:
+    """Retire the fixed pre-release marker, without changing the source.
+
+    A real saved file (even one since removed) keeps its download status.
+    A false success had no path of its own. Normalize it *before* an import
+    can promote an existing pending record or a path is rewritten.
+    """
+    notes = str(rec.get("notes") or "").split("; ")
+    if not any(note == "Verified duplicate PDF" for note in notes):
+        return rec
+    clean = dict(rec, notes="; ".join(n for n in notes if n != "Verified duplicate PDF"))
+    if rec.get("downloaded_ok") is True and not rec.get("pdf_path"):
+        clean.update(state="Discovered", downloaded_ok=False)
+    return clean
+
+
 def _skip_fields(rec: dict, provider: str = "") -> dict:
     """The fields a skip decision reads, the provider's own among them. For
     a record asked for again that is its last note too, one of the fixed
     words an older version wrote, which says nothing of the purchase."""
+    if provider == "Atruvia":
+        rec = _atruvia_legacy_record(rec)
     out = {f: rec[f] for f in SKIP_FIELDS + _own_fields(rec, provider) if f in rec}
     if provider in PROVIDER_DIGESTED_IDS and DOCUMENT_DIGEST not in out:
         digest = document_digest(rec.get("document_id"))
         if digest:
             out[DOCUMENT_DIGEST] = digest
-    if asked_again(rec):
+    if provider == "Atruvia":
+        out["notes"] = ""
+    elif asked_again(rec):
         out["notes"] = str(rec.get("notes") or "").rsplit("; ", 1)[-1].strip()
     return out
 
@@ -864,6 +892,9 @@ def build(root: Path, minimal: bool = False, keep=None):
         for place in places:
             recs = place["records"]
             reader = _reader(place, places)
+            if reader == "Atruvia":
+                recs = {k: _atruvia_legacy_record(v) for k, v in recs.items()}
+            already_downloaded = sum(1 for r in recs.values() if _done(r))
             if minimal:
                 recs = {k: dict(_skip_fields(v, reader), **_key_fields(k, v, reader))
                         for k, v in recs.items()}
@@ -880,7 +911,7 @@ def build(root: Path, minimal: bool = False, keep=None):
                      "account": place["account"], "provider": place["provider"],
                      "kind": place["kind"], "source_dir": str(place["path"]),
                      "records": len(recs),
-                     "already_downloaded": sum(1 for r in place["records"].values() if _done(r)),
+                     "already_downloaded": already_downloaded,
                      "file": member}
             if not minimal:
                 entry["settings"] = place["settings"]
@@ -1219,6 +1250,8 @@ def _merge(target: dict, incoming: dict, old_bases, new_base: Path, home=None,
     """
     added = updated = 0
     for key, inc in incoming.items():
+        if provider == "Atruvia":
+            inc = _atruvia_legacy_record(inc)
         cur = target.get(key)
         if cur is None:
             rec = _moved(inc, old_bases, new_base, Path(home or new_base))
@@ -1234,6 +1267,11 @@ def _merge(target: dict, incoming: dict, old_bases, new_base: Path, home=None,
         # describes THIS machine, but a document already downloaded anywhere
         # stays downloaded.
         changed = False
+        if provider == "Atruvia":
+            normalized = _atruvia_legacy_record(cur)
+            if normalized is not cur:
+                cur.update(normalized)
+                changed = True
         if inc.get("downloaded_ok") and not cur.get("downloaded_ok"):
             cur["downloaded_ok"] = True
             changed = True
@@ -1254,6 +1292,10 @@ def _merge(target: dict, incoming: dict, old_bases, new_base: Path, home=None,
         # or emptied it on purpose.
         here = _moved(inc, old_bases, new_base, Path(home or new_base))
         lacking = {f: here[f] for f in _own_fields(inc, provider) if f in inc and f not in cur}
+        if provider == "Atruvia":
+            # The legacy note has already been projected onto the statuses.
+            # Do not add a full export's free notes to a record already here.
+            lacking.pop("notes", None)
         # Where a run stopped on the old computer goes on here only for a
         # purchase this install has not finished either, and only when it
         # holds none of it, since its own runs counted with one list and not

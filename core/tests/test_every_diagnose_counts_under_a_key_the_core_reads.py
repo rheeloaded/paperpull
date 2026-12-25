@@ -81,6 +81,7 @@ NOT_DOCUMENTS = {
 # The apps whose Diagnose counts only what the core reads past, so a check
 # that tripped there still reads as nothing read.
 UNREAD_ONLY = {
+    "atruvia": "counts only visible document headers; Diagnose does not call the document API",
     "tmobile": "counts a loose scrape of every table row, [role=row] or li holding a link",
     "treasurydirect": "counts every link on the tab",
     "applecard": "keeps what each section's reader recognized as a dict of counts by kind",

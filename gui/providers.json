@@ -24,6 +24,7 @@
     "aok": {"gets": "Letters, certificates and notices in the Meine AOK postbox", "group": "insurance", "tested": false, "note": "Open the Postfach in the signed-in window. Unread messages wait until you open them"},
     "apple": {"gets": "Receipts for App Store purchases, subscriptions and Apple Store orders", "group": "shopping"},
     "applecard": {"gets": "Apple Card and Savings statements and tax forms", "group": "banks"},
+    "atruvia": {"gets": "Volksbanken & Raiffeisenbanken (Atruvia), account statements and other Postfach PDFs", "group": "banks", "tested": true, "note": "Set base_url in your account config to your bank's HTTPS address. Tested on one bank."},
     "att": {"gets": "Monthly bills for wireless, fiber and internet", "group": "bills"},
     "bbva": {"gets": "Account statements and other Postfach PDFs", "group": "banks", "note": "Tested on one account so far"},
     "bestbuy": {"gets": "Receipts for online and store purchases and returns, back to 2015", "group": "shopping"},
