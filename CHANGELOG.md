@@ -23,6 +23,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
 - Ottonova refreshes its settlement index on Resume even if the list is
   incomplete and all known PDFs are saved. Empty Ottonova previews keep Apply
   disabled. Files can be refiled on drives that only support ordinary renames.
+- Shared naming previews enable Apply only when a file would change. Case-only
+  refiles work on shares that only support ordinary renames.
 
 ## [0.82.0] - 2026-12-23
 

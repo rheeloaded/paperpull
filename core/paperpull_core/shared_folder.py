@@ -420,22 +420,24 @@ def move_new(src, dst, *, staged=True, strict=False) -> None:
     as a file moved in. A second name, a hard link, and the first one taken
     away (_link_new), for NFS and others whose rename only replaces. With
     strict=True a drive with neither leaves the file where it was. Otherwise
-    the name is looked at and the file moved straight
-    after. A file that comes in the instant between those two is replaced,
-    and such a drive offers nothing that would close it."""
+    the name is looked at and the file moved straight after. A saved file
+    can also move to another spelling of its own name that differs only
+    in case. A file that comes in the instant between the check and the move
+    is replaced, and such a drive offers nothing that would close it."""
     if _move_exclusive(src, dst, staged):
         return
     if strict:
         raise OSError(errno.ENOTSUP, "no move that refuses a taken name")
     try:
         # Not lexists, which calls a name free when the drive did not answer.
-        os.lstat(dst)
+        there = os.lstat(dst)
     except FileNotFoundError:
-        # A file could arrive before replace. Keep moves working on drives
-        # that offer neither a refusing rename nor hard links.
-        os.replace(src, dst)
-        return
-    raise FileExistsError(errno.EEXIST, "a file has that name", str(dst))
+        pass
+    else:
+        if (staged or os.path.abspath(src).lower() != os.path.abspath(dst).lower()
+                or not there.st_ino or not os.path.samestat(os.lstat(src), there)):
+            raise FileExistsError(errno.EEXIST, "a file has that name", str(dst))
+    os.replace(src, dst)
 
 
 def _move_exclusive(src, dst, staged) -> bool:

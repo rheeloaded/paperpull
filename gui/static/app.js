@@ -2962,7 +2962,10 @@ function nmRename(apply) {
       $('nmprevbtn').disabled = false;
       return;
     }
-    if (!apply && code === '0' && !RUN.lines.includes(NO_PROPOSED_CHANGES)) proposed = true;
+    // A preview can finish successfully with no files to rename.
+    if (!apply && code === '0' && RUN.lines.some(line =>
+      /^[1-9]\d* file\(s\) would be renamed\.$/.test(line) ||
+      /^Proposed changes for [1-9]\d* file\(s\)\.$/.test(line))) proposed = true;
     if (i >= pairs.length) {
       if (apply) {
         $('nmofferstate').textContent = 'Renamed. The list below names each file.';
