@@ -22,6 +22,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   unrelated tabs continue without interrupting the run.
 - Wells Fargo blocks attempts to leave the bank from tabs and frames opened
   by statement previews and reports the list as incomplete.
+- Wells Fargo blocks off-site beacons from statement previews and keeps
+  checking requests even when another tab is busy.
 
 ## [0.82.0] - 2026-12-23
 

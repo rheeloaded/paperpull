@@ -1556,11 +1556,14 @@ class _StaysOnHost:
         self.document = document
         self.list_post = list_post
         self.refused = []
+        self._pending = 0
+        self._pages = set()
         self._tabs = set()
         self._parents = {}
         self._cdp = self._browser = None
 
     def _paused(self, event: dict) -> None:
+        self._pending += 1
         self._check_request(self._cdp, event, from_press=True)
 
     def _check_request(self, session, event, from_press: bool) -> None:
@@ -1581,14 +1584,14 @@ class _StaysOnHost:
             self.refused.append(kind)
         self._answer(session, event, ok)
 
-    @staticmethod
-    def _answer(session, event, ok: bool) -> None:
+    def _answer(self, session, event, ok: bool) -> None:
         asked = {"requestId": event["requestId"]}
         try:
             if ok:
                 session.send("Fetch.continueRequest", asked)
             else:
                 session.send("Fetch.failRequest", dict(asked, errorReason="Aborted"))
+            self._pending -= 1
         except Exception:
             pass
 
@@ -1613,6 +1616,10 @@ class _StaysOnHost:
             target = self._parents.get(target)
         return target == self._owner
 
+    def _watch_page(self, page) -> None:
+        self._pages.add(page)
+        page.on("popup", self._watch_page)
+
     def _read_tree(self, session, tab) -> None:
         pending = [session.send("Page.getFrameTree")["frameTree"]]
         while pending:
@@ -1627,6 +1634,8 @@ class _StaysOnHost:
         # Each process in the tab gives us its own part of the frame tree.
         context = self.page.context
         for page in context.pages:
+            if page not in self._pages:
+                continue
             for part in [page, *page.frames]:
                 if part is page.main_frame:
                     continue
@@ -1649,6 +1658,7 @@ class _StaysOnHost:
                         session.detach()
 
     def _browser_request(self, event) -> None:
+        self._pending += 1
         # Chromium uses the tab's target id for its main frame. The first
         # request can be suspended before the page event arrives.
         frame = event.get("frameId")
@@ -1679,10 +1689,16 @@ class _StaysOnHost:
             self._browser.send("Target.setDiscoverTargets", {"discover": True})
             self._read_tabs()
             self._before = self._tabs.copy()
+            # The page event already names the opener. Asking an unrelated
+            # tab for its target id could stall a paused request.
+            self._watch_page(self.page)
+            for page in context.pages:
+                if page not in self._pages and page.opener() in self._pages:
+                    self._watch_page(page)
             self._browser.on("Fetch.requestPaused", self._browser_request)
             self._browser.send("Fetch.enable", {"patterns": [
                 {"urlPattern": "http*", "resourceType": kind, "requestStage": "Request"}
-                for kind in ("Document", "XHR", "Fetch")]})
+                for kind in ("Document", "XHR", "Fetch", "Ping")]})
             self._cdp.on("Fetch.requestPaused", self._paused)
             self._cdp.send("Fetch.enable", {"patterns": [
                 {"urlPattern": "*", "requestStage": "Request"}]})
@@ -1694,6 +1710,8 @@ class _StaysOnHost:
         return self
 
     def _leave(self) -> None:
+        for page in self._pages:
+            page.remove_listener("popup", self._watch_page)
         for session in (self._cdp, self._browser):
             if session is not None:
                 try:
@@ -1718,6 +1736,8 @@ class _StaysOnHost:
             if not self.document or "Document" in self.refused:
                 for target in opened:
                     close_target(self._browser, target)
+            if self._pending:
+                raise _unsafe("a statement request was still paused") from None
         finally:
             self._leave()
         if opened and not self.document:
