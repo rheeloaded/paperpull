@@ -2524,10 +2524,6 @@ def _free_name(directory: Path, filename: str, max_path_length: int,
     name's own stem, a part "(2 of 3)" there kept, with what tells it apart
     and a " (2)" after it whole, so such an ending still reads as itself."""
     stem, ext = os.path.splitext(filename)
-    if ext.lower() == ".delivering" and stem.lower().endswith(".pdf"):
-        # Rename needs the whole ending even when a retry needs a number.
-        stem, pdf = os.path.splitext(stem)
-        ext = pdf + ext
 
     # An empty stem used to return the DIRECTORY itself, because "dir / ''" is
     # just "dir". The caller then tried to write a PDF over its own folder. It
@@ -2885,8 +2881,8 @@ class CsvFile:
 
     def _append_columns(self) -> List[str]:
         """Keep the order and extra fields of an index that still has the
-        app's columns. A new index also gets a document key column."""
-        if not self._document_index:
+        app's columns. A new document index also gets a key column."""
+        if "PDF Full Path" not in self.columns:
             return self.columns
         if self._index_header is None:
             try:
@@ -2896,9 +2892,23 @@ class CsvFile:
                 pass
         if self._index_header is None:
             return self._index_columns or self.columns
-        if all(c in self._index_header for c in self.columns if c != DOCUMENT_KEY_COLUMN):
-            return self._index_header
+        columns = self._path_columns(self._index_header)
+        if all(c in columns for c in self.columns if c != DOCUMENT_KEY_COLUMN):
+            return columns
         return self.columns
+
+    def _path_columns(self, columns):
+        """Append paths and reserve names in the same column even if the
+        user moved it and changed its heading. Leave the header alone."""
+        if "PDF Full Path" not in columns:
+            expected = set(self.columns) - {DOCUMENT_KEY_COLUMN}
+            header = set(columns) - {DOCUMENT_KEY_COLUMN}
+            extra = header - expected
+            if expected - header == {"PDF Full Path"} and len(extra) == 1:
+                changed = extra.pop()
+                if columns.count(changed) == 1:
+                    return ["PDF Full Path" if c == changed else c for c in columns]
+        return columns
 
     def _held(self) -> Optional[set]:
         """Every row the file holds, as read_stored gives it back, by this
@@ -3230,24 +3240,15 @@ class CsvFile:
             with shared_folder.open_to_read(self.path, "r", encoding=encoding, newline="") as f:
                 reader = csv.DictReader(_index_lines(f) if index else f)
                 columns = reader.fieldnames
-                if self._document_index:
+                if index:
                     self._index_header = columns
                 if offset:
                     # The appended rows use the writer's columns even when
                     # the existing index header no longer matches them.
                     reader.fieldnames = self._append_columns()
                     f.seek(offset)
-                elif for_names and index and columns and "PDF Full Path" not in columns:
-                    # A single renamed header still identifies the path
-                    # column for the name ledger. Leave the CSV as it was.
-                    expected = set(self.columns) - {DOCUMENT_KEY_COLUMN}
-                    header = set(columns) - {DOCUMENT_KEY_COLUMN}
-                    extra = header - expected
-                    if expected - header == {"PDF Full Path"} and len(extra) == 1:
-                        changed = extra.pop()
-                        if columns.count(changed) == 1:
-                            reader.fieldnames = ["PDF Full Path" if c == changed else c
-                                                 for c in columns]
+                elif for_names and index and columns:
+                    reader.fieldnames = self._path_columns(columns)
                 rows = [read_stored_row(r) for r in reader]
         return rows + [{c: read_stored(e["row"].get(c, "")) for c in self._append_columns()}
                        for e in waiting]

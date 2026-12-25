@@ -1156,11 +1156,10 @@ class App:
         # once the year it prints has been read against what it was listed as.
         target = out_path
         if doc.category == doc_types.TAX:
-            # An earlier move may have left the only copy under a staging name.
-            # Give the staging ending its own room beside the final PDF.
-            suffix = ".delivering"
-            out_path = unique_path(target.parent, target.name + suffix,
-                                   self.config["max_path_length"] + len(suffix))
+            # Replace the ending so the staged form fits wherever the PDF
+            # fits. An earlier attempt may still hold the only copy.
+            out_path = unique_path(target.parent, target.with_suffix(renaming.TAX_STAGE).name,
+                                   self.config["max_path_length"])
         saved = site.download_named(page, doc.title, out_path, year=year)
         if not saved:
             _clear(out_path if out_path != target else None)

@@ -430,7 +430,9 @@ def test_a_review_archive_skips_names_kept_by_the_index_and_progress(tmp_path, m
     assert set(folder.iterdir()) == {opened.kept}
 
 
-def test_an_index_path_header_edit_keeps_its_reservations_after_restart(tmp_path, monkeypatch):
+@pytest.mark.parametrize("reordered", [False, True])
+def test_an_index_path_header_edit_keeps_its_reservations_after_restart(tmp_path, monkeypatch,
+                                                                       reordered):
     sonic = fixtures(monkeypatch, "sonic", "test_bills")
     app = sonic._app(tmp_path, monkeypatch, sonic.Page())
     folder = app.paths.folder_for("Statement")
@@ -440,12 +442,31 @@ def test_an_index_path_header_edit_keeps_its_reservations_after_restart(tmp_path
     app.progress.update("another bill", {"pdf_path": str(progress_only)})
     assert storage.unique_path(folder, index_only.name) != index_only
     path = app.index_csv.path
-    path.write_bytes(path.read_bytes().replace(b"PDF Full Path", b"My path", 1))
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        columns, first = csv.reader(f)
+    columns[columns.index("PDF Full Path")] = "My path"
+    if reordered:
+        for fields in (columns, first):
+            fields.reverse()
+    with path.open("w", encoding="utf-8-sig", newline="") as f:
+        csv.writer(f).writerows([columns, first])
+    review = app.paths.manual_review / "Review.pdf"
+    app.index_csv.append_rows([{"PDF Filename": review.name, "PDF Full Path": str(review)}])
 
     sonic._app(tmp_path, monkeypatch, sonic.Page())
 
     assert storage.unique_path(folder, index_only.name) == folder / "Index (2).pdf"
     assert storage.unique_path(folder, progress_only.name) == folder / "Progress (2).pdf"
+    assert storage.unique_path(review.parent, review.name).name == "Review (2).pdf"
+
+
+def test_a_reordered_receipt_index_reserves_the_path_under_its_edited_heading(tmp_path):
+    columns = ["PDF Filename", "PDF Full Path", "Notes"]
+    path = tmp_path / "Receipt Index.csv"
+    path.write_text("PDF Filename,Notes,My path\n", encoding="utf-8")
+    row = {"PDF Filename": "Form.pdf", "PDF Full Path": str(tmp_path / "Form.pdf"), "Notes": "Held"}
+    storage.CsvFile(path, columns).append_rows([row])
+    assert storage.CsvFile(path, columns)._rows_for_names() == [row]
 
 
 def test_sharp_s_and_double_s_are_distinct_download_names(tmp_path, monkeypatch):
