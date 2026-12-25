@@ -197,6 +197,13 @@ function build() {
       const r = await fetch('/edocs/documents/statement/list/account/a1/period/' + path + '?F=J',
                 {method: 'POST', body: '{}'});
       if (CFG.variant === 'http503' && name === '2030') { window.failed = true; }
+      if (CFG.variant === 'application_error' && name === '2030') {
+        const answer = await r.json();
+        current = name; shown();
+        document.getElementById('cap').textContent = answer.error;
+        document.getElementById('spin').style.display = 'none';
+        return;
+      }
     }
     await new Promise(r => setTimeout(r, 150));
     current = name; shown(); rows();
@@ -248,6 +255,8 @@ class Fake:
             self.posts.append(path)
             if self.cfg["variant"] == "http503" and path.endswith("/period/2030"):
                 return route.fulfill(status=503, content_type="application/json", body='"no"')
+            if self.cfg["variant"] == "application_error" and path.endswith("/period/2030"):
+                return route.fulfill(json={"error": "We could not load your statements."})
             return route.fulfill(status=200, content_type="application/json", body='"ok"')
         if path == "/edocs/documents" and self.signin:
             return route.fulfill(content_type="text/html",
@@ -811,7 +820,7 @@ def test_an_error_beside_a_tax_link_is_a_failed_load(open_site):
     fake = Fake(messages={"2029": "We could not load your statements. Please try again."})
     docs = site.collect_download_docs(open_site(fake))
     assert site.unproven_periods(docs) == (0, 1, 0)
-    assert "2029-12-31" in {d.date_text for d in docs}      # the tax form is kept
+    assert "2029-12-31" not in {d.date_text for d in docs}
 
 
 def test_a_year_that_answers_503_is_not_read_and_the_rest_is(open_site):
@@ -1118,9 +1127,25 @@ def test_an_address_signed_anew_is_no_change_of_rows(open_site):
 def test_paginated_opening_link_cannot_start_a_navigation(open_site):
     fake = Fake(more={RECENT: {"kind": "link", "href": "/edocs/archive-opening"}})
     pg = open_site(fake)
+    with pytest.raises(site.PeriodUnsafe) as stopped:
+        site.collect_download_docs(pg)
+    assert [doc.period for doc in stopped.value.partial] == [RECENT]
+    assert pg.url == EDOCS and fake.offhost == []
+
+
+def test_paginated_link_cannot_redirect_an_existing_preview_off_wells_fargo(open_site):
+    fake = Fake(more={RECENT: {"kind": "link"}})
+    pg = open_site(fake)
+    with pg.expect_popup() as opened:
+        pg.evaluate("() => { window.open('/preview', 'statementPreview'); }")
+    preview = opened.value
+    pg.locator(".morebtn").evaluate("""(el) => {
+        el.target = 'statementPreview';
+        el.addEventListener('click', e => e.stopImmediatePropagation(), true);
+    }""")
     with pytest.raises(site.PeriodUnsafe):
         site.collect_download_docs(pg)
-    assert pg.url == EDOCS and fake.offhost == []
+    assert fake.offhost == [] and not preview.is_closed()
 
 
 def test_a_period_press_cannot_navigate_while_the_new_rows_are_pending(open_site):
@@ -1153,9 +1178,10 @@ def test_a_statement_button_in_a_historical_form_is_not_pressed(open_site, tmp_p
     assert pg.evaluate("window.submissions || 0") == 0
 
 
+@pytest.mark.parametrize("variant", ["caption", "application_error"])
 def test_two_failed_switches_cannot_lend_stale_rows_to_the_next_download(
-        open_site, tmp_path, monkeypatch):
-    fake = Fake("caption", rows={**ROWS, RECENT: [("orig", STMT)]})
+        open_site, tmp_path, monkeypatch, variant):
+    fake = Fake(variant, rows={**ROWS, RECENT: [("orig", STMT)]})
     pg = open_site(fake)
     monkeypatch.setattr(site, "_SHOW_MS", 2000)
     for _ in range(2):
@@ -1186,6 +1212,32 @@ def test_discover_keeps_the_other_periods_but_marks_a_bad_opening_view_partial(
 
 
 # These checks also run without a browser.
+
+def test_picker_labels_do_not_read_input_values():
+    assert "e.value" not in site._LABELS_JS
+
+
+def _paused(cdp, url, method="POST", kind="Fetch"):
+    handle = dict(call.args for call in cdp.on.call_args_list)["Fetch.requestPaused"]
+    handle({"requestId": "request", "resourceType": kind, "request": {"url": url, "method": method}})
+    return cdp.send.call_args.args[0]
+
+
+@pytest.mark.parametrize("document", [True, False], ids=["download", "pagination"])
+def test_statement_presses_block_non_get_requests_even_to_the_list(document):
+    from unittest.mock import MagicMock
+
+    page = MagicMock(url=EDOCS)
+    with site._StaysOnHost(page, document=document) as watch:
+        for kind, method, allowed in (("Fetch", "POST", False), ("XHR", "PUT", False),
+                                      ("XHR", "GET", True)):
+            watch._paused({"requestId": method, "resourceType": kind, "request": {
+                "url": SIGNED_IN + "/edocs/documents/statement/list", "method": method}})
+            args = {"requestId": method}
+            if allowed:
+                watch._cdp.send.assert_any_call("Fetch.continueRequest", args)
+            else:
+                watch._cdp.send.assert_any_call("Fetch.failRequest", dict(args, errorReason="Aborted"))
 
 def test_a_paginated_submit_with_an_unreadable_dom_is_never_pressed():
     from unittest.mock import MagicMock
@@ -1225,12 +1277,36 @@ def test_paginated_opening_navigation_stops_instead_of_trying_the_next_control(m
         site.expand_all(page)
 
 
-@pytest.fixture
-def period_switch(monkeypatch):
-    from contextlib import nullcontext
+def test_paginated_opening_link_keeps_the_rows_surveyed_before_the_press(monkeypatch):
     from unittest.mock import MagicMock
 
-    page, box = MagicMock(), MagicMock()
+    page = MagicMock(url=EDOCS)
+    link = page.get_by_role.return_value
+    link.count.return_value = 1
+    look = site._Survey([site._Seen(0, STMT, "", "2030-07-31", "statement", 1, ())])
+    look.held = []
+    survey = MagicMock(return_value=look)
+    monkeypatch.setattr(site, "_survey", survey)
+    monkeypatch.setattr(site, "_opening_period", lambda *args: RECENT)
+    monkeypatch.setattr(site, "account_picker", lambda pg: (None, []))
+    looked = []
+
+    def expand(pg):
+        looked.append(survey.call_count)
+        raise site._unsafe("a statement control tried to leave the page")
+
+    monkeypatch.setattr(site, "expand_all", expand)
+    with pytest.raises(site.PeriodUnsafe) as stopped:
+        site.collect_download_docs(page)
+    assert looked == [1]
+    assert [(doc.date_text, doc.period) for doc in stopped.value.partial] == [("2030-07-31", RECENT)]
+
+
+@pytest.fixture
+def period_switch(monkeypatch):
+    from unittest.mock import MagicMock
+
+    page, box = MagicMock(url=EDOCS), MagicMock()
     caption = [RECENT]
     monkeypatch.setattr(site, "_find_picker", lambda pg: box)
     monkeypatch.setattr(site, "_period_shown", lambda box: caption[0])
@@ -1240,7 +1316,6 @@ def period_switch(monkeypatch):
     monkeypatch.setattr(site, "_picker_showing", lambda pg, wanted: box)
     monkeypatch.setattr(site, "_rows_text", lambda pg: ("old rows",))
     monkeypatch.setattr(site, "_SHOW_MS", 500)
-    monkeypatch.setattr(site, "_StaysOnHost", lambda pg: nullcontext())
     monkeypatch.setattr(pressing, "click", lambda *a, **kw: caption.__setitem__(0, "2030"))
     return page
 
@@ -1252,7 +1327,7 @@ def test_the_request_watch_is_still_on_during_the_list_wait(period_switch, monke
     waits = []
 
     @contextmanager
-    def watch(page):
+    def watch(page, **kwargs):
         nonlocal watched
         watched = True
         try:
@@ -1277,6 +1352,84 @@ def test_a_failed_switch_does_not_make_its_caption_proof_of_the_view(period_swit
             site._choose_period(period_switch, "2030")
 
 
+def test_a_success_status_with_a_section_error_leaves_the_period_unread(period_switch, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    click = pressing.click
+
+    def switch(*args, **kwargs):
+        click(*args, **kwargs)
+        request = SimpleNamespace(url=SIGNED_IN + "/edocs/documents/statement/list/account/a1/period/2030",
+                                  response=lambda: SimpleNamespace(status=200))
+        listeners = dict(call.args for call in period_switch.on.call_args_list)
+        listeners["request"](request)
+        listeners["requestfinished"](request)
+
+    monkeypatch.setattr(pressing, "click", switch)
+    section, controls = Mock(), Mock()
+    section.inner_text.return_value = f"For time period 2030\n{STMT}\nWe could not load your statements."
+    section.locator.return_value.count.return_value = 0
+    controls.count.return_value = 1
+    controls.nth.return_value.inner_text.return_value = STMT
+    monkeypatch.setattr(site, "_section", lambda pg: section)
+    monkeypatch.setattr(site, "_bill_controls", lambda pg: controls)
+    read = Mock()
+    with pytest.raises(site.PeriodNotRead):
+        site._choose_period(period_switch, "2030", then=read)
+    assert site._period_unread(period_switch)
+    read.assert_not_called()
+
+
+def test_the_period_post_allowance_ends_before_pagination(period_switch, monkeypatch):
+    from types import SimpleNamespace
+
+    cdp = period_switch.context.new_cdp_session.return_value
+    cdp.send.return_value = {"targetInfo": {"targetId": "work"}}
+    browser = period_switch.context.browser.new_browser_cdp_session.return_value
+    browser.send.return_value = {"targetInfos": [
+        {"targetId": "work", "type": "page"}, {"targetId": "other", "type": "page"}]}
+    url = SIGNED_IN + "/edocs/documents/statement/list/account/a1/period/2030"
+    click = pressing.click
+
+    def switch(*args, **kwargs):
+        click(*args, **kwargs)
+        assert _paused(cdp, url) == "Fetch.continueRequest"
+        assert _paused(cdp, url + "/other") == "Fetch.failRequest"
+        assert _paused(cdp, url, "PATCH", "XHR") == "Fetch.failRequest"
+        assert _paused(cdp, url.replace("connect.secure.", "")) == "Fetch.failRequest"
+        handle = dict(call.args for call in browser.on.call_args_list)["Fetch.requestPaused"]
+        handle({"requestId": "other", "frameId": "other", "resourceType": "Fetch",
+                "request": {"url": url, "method": "POST"}})
+        browser.send.assert_any_call("Fetch.failRequest", {"requestId": "other", "errorReason": "Aborted"})
+        request = SimpleNamespace(url=url, response=lambda: SimpleNamespace(status=200))
+        listeners = dict(call.args for call in period_switch.on.call_args_list)
+        listeners["request"](request)
+        listeners["requestfinished"](request)
+
+    def paginate():
+        assert _paused(cdp, url) == "Fetch.failRequest"
+
+    monkeypatch.setattr(pressing, "click", switch)
+    assert site._choose_period(period_switch, "2030", then=paginate) == [RECENT, "2030"]
+
+
+def test_a_download_does_not_match_rows_beside_an_error_in_the_current_period(
+        tmp_path, monkeypatch):
+    from unittest.mock import MagicMock, Mock
+
+    page = MagicMock(url=EDOCS)
+    match = Mock(return_value=(None, ""))
+    monkeypatch.setattr(site, "goto_documents", lambda pg: True)
+    monkeypatch.setattr(site, "_account_shown", lambda *args: (True, None, []))
+    monkeypatch.setattr(site, "_show_view", lambda *args: None)
+    monkeypatch.setattr(site, "_section", lambda pg: Mock())
+    monkeypatch.setattr(site, "_says_so", lambda pg: {"error": True})
+    monkeypatch.setattr(site, "_control_for", match)
+    assert not site.download_bill(page, tmp_path, "2030-07-31", tmp_path / "out.pdf", STMT)
+    match.assert_not_called()
+
+
 def test_the_popup_request_is_held_before_the_page_event():
     from unittest.mock import MagicMock
 
@@ -1291,10 +1444,13 @@ def test_the_popup_request_is_held_before_the_page_event():
             handler = next(call.args[1] for call in browser.on.call_args_list
                            if call.args[0] == "Fetch.requestPaused")
             tabs.append({"targetId": "popup", "type": "page", "openerId": "work"})
+            handler({"requestId": "first", "frameId": "other", "resourceType": "Document",
+                     "request": {"url": SIGNED_IN + "/preview", "method": "GET"}})
             for target in ("other", "popup"):
                 handler({"requestId": target, "frameId": target, "resourceType": "Document",
-                         "request": {"url": "https://evil.example/archive"}})
-    browser.send.assert_any_call("Fetch.continueRequest", {"requestId": "other"})
+                         "request": {"url": "https://evil.example/archive", "method": "GET"}})
+    browser.send.assert_any_call("Fetch.continueRequest", {"requestId": "first"})
+    browser.send.assert_any_call("Fetch.failRequest", {"requestId": "other", "errorReason": "Aborted"})
     browser.send.assert_any_call("Fetch.failRequest", {"requestId": "popup", "errorReason": "Aborted"})
     browser.send.assert_any_call("Target.closeTarget", {"targetId": "popup"})
 
@@ -1436,7 +1592,7 @@ def test_a_proven_account_change_leaves_the_previous_accounts_failed_period_behi
     from types import SimpleNamespace
     from unittest.mock import MagicMock, Mock
 
-    page, box, options = MagicMock(), MagicMock(), MagicMock()
+    page, box, options = MagicMock(url=EDOCS), MagicMock(), MagicMock()
     page._wellsfargo_period_unread = True
     old, new = "Checking ...1111", "Savings ...2222"
     monkeypatch.setattr(site, "account_picker", lambda pg: (box, [old, new]))
@@ -1447,7 +1603,12 @@ def test_a_proven_account_change_leaves_the_previous_accounts_failed_period_behi
 
     def choose(*args, **kwargs):
         listeners = dict(call.args for call in page.on.call_args_list)
-        request = SimpleNamespace(method="POST", url=SIGNED_IN + "/edocs/documents/statement/list")
+        url = SIGNED_IN + "/edocs/documents/statement/list"
+        cdp = page.context.new_cdp_session.return_value
+        assert _paused(cdp, url) == "Fetch.continueRequest"
+        assert _paused(cdp, url + "/account/a1/period/default", kind="XHR") == "Fetch.continueRequest"
+        assert _paused(cdp, SIGNED_IN + "/edocs/documents/search") == "Fetch.failRequest"
+        request = SimpleNamespace(method="POST", url=url)
         listeners["response"](SimpleNamespace(request=request, status=200))
         listeners["requestfinished"](request)
 

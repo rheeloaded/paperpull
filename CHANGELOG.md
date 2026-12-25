@@ -14,6 +14,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
 - Wells Fargo reports incomplete statement lists, skips controls that could
   submit a form or leave the bank, and waits for the selected period before
   downloading its statements.
+- Wells Fargo keeps visible statements when a Show more link is blocked and
+  skips stale rows when the selected period reports a load error.
 
 ## [0.82.0] - 2026-12-23
 
