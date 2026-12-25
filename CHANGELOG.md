@@ -16,6 +16,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   longer causes PaperPull to skip a new report or resume the wrong one.
 - Rename and Move keep files in their account folders and preserve the layout
   when a filename pattern reuses a former documents folder.
+- CHECK24 reads travel documents when the deep contract page redirects to
+  the same contract on the same host (#290).
 
 ## [0.82.0] - 2026-12-23
 
