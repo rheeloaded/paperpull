@@ -19,6 +19,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   earlier retries even when the folder left no room for the full name (#412).
 - Manual Review keeps names reserved after you move and rename the path
   column in the index (#412).
+- Rename and Move keep files in their account folders and preserve the layout
+  when a filename pattern reuses a former documents folder.
 
 ## [0.82.0] - 2026-12-23
 

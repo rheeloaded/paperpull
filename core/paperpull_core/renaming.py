@@ -285,7 +285,8 @@ class _Homes:
     check is put aside."""
 
     def __init__(self, folders: Iterable[Path], flat: Iterable[Path] = (),
-                 *, prefer_flat: bool = False):
+                 *, prefer_flat: bool = False, flat_history: Iterable[Path] = (),
+                 flat_destinations: Iterable[Path] = ()):
         # Each folder as the app spells it, with where it really is.
         self._pairs = []
         for folder in folders:
@@ -296,6 +297,9 @@ class _Homes:
         self._flat = _real(flat)
         self._prefer_flat = prefer_flat
         self._seen = {}
+        self._flat_history = {where: (Path(folder), i) for i, folder in enumerate(flat_history)
+                              if (where := self._where(folder)) is not None}
+        self._flat_destinations = {self._where(folder) for folder in flat_destinations}
 
     def _where(self, path: Path) -> Optional[Path]:
         key = str(path)
@@ -339,13 +343,22 @@ class _Homes:
         except (OSError, RuntimeError, ValueError):
             return False
 
+    def _filed_flat(self, home: Optional[Path], real: Path) -> bool:
+        return any(where == home and _flat(where) and callable(where.holds)
+                   and where.holds(real) for _folder, where in self._pairs)
+
     def flat_outer(self, home: Path, path: Path) -> Optional[Path]:
         """The deepest outer FlatRoot home holding `path` when `home` is a
         child folder inside it (for example a pattern folder named like a kind
-        folder, such as 'Tax Documents' under kind_folders: false), or None."""
+        folder, such as 'Tax Documents' under kind_folders: false), or None.
+
+        Returns None when `home` already holds the file as a FlatRoot, as
+        when an account's own flat folder is inside an older flat folder."""
         real = self._where(path)
         inner = self._where(home)
         if real is None or inner is None:
+            return None
+        if self._filed_flat(inner, real):
             return None
         found = None
         for outer, where in self._pairs:
@@ -354,6 +367,34 @@ class _Homes:
                     and (found is None or len(where.parts) > len(found[1].parts))):
                 found = (outer, where)
         return found[0] if found is not None else None
+
+    def former_flat_outer(self, home: Path, path: Path, name_for) -> Optional[Path]:
+        """An old flat root may now be a folder made by a pattern under
+        another flat root. Keep configured roots and prefer the root where
+        the pattern puts the file. If just the first pattern folder changed,
+        prefer a parent recorded after the child."""
+        inner = self._where(home)
+        if inner is None or inner not in self._flat_history or inner in self._flat_destinations:
+            return None
+        parents = [where for where in inner.parents if where in self._flat_history]
+        real = self._where(path)
+        if not parents or real is None or not self._filed_flat(inner, real):
+            return None
+        name = name_for()
+        folder = getattr(name, "folder", "")
+        if name and self._where(inner / folder) == real.parent:
+            return None
+        pattern_tail = Path(*Path(folder).parts[1:])
+        _, inner_order = self._flat_history[inner]
+        fallback = None
+        for where in parents:
+            spelling, order = self._flat_history[where]
+            if folder and self._where(where / folder) == real.parent:
+                return spelling
+            existing_tail = Path(*real.parent.relative_to(where).parts[1:])
+            if fallback is None and folder and order > inner_order and existing_tail == pattern_tail:
+                fallback = spelling
+        return fallback
 
     def placed(self, path: Path, name):
         """(the folder a file at `path` is filed in, the name it takes
@@ -376,7 +417,11 @@ class _Homes:
         if self._prefer_flat:
             outer = self.flat_outer(home, path)
             if outer is not None:
-                return outer, name
+                home = outer
+            real = self._where(path)
+            if real is not None and self._filed_flat(self._where(home), real):
+                outer = self.former_flat_outer(home, path, lambda: name)
+                return outer or home, name
         folder = getattr(name, "folder", "")
         real = self._where(path)
         if folder and real is not None:
@@ -398,6 +443,7 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
          moved_to: Optional[Callable[[Path, dict], Optional[Path]]] = None,
          recorded: Optional[_RecordedNames] = None,
          prefer_flat: bool = False,
+         homes: Optional[_Homes] = None,
          destination_ok: Optional[Callable[[Path, str, Path, dict], bool]] = None) -> List[Change]:
     """What every file would be called, without touching anything.
 
@@ -440,7 +486,7 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
     `destination_ok` can refuse a fallback location for an app that requires
     a particular folder, even when the generic filename rules would allow it.
     """
-    homes = _Homes(folders, flat, prefer_flat=prefer_flat)
+    homes = homes or _Homes(folders, flat, prefer_flat=prefer_flat)
     inside = homes.real
     changes: List[Change] = []
     wanted = []        # (slot, row, old_path, name cut to fit, whole name, home, folder)
@@ -1802,7 +1848,13 @@ def run_for(app, apply_changes: bool = False, say=print,
         and not is_receipt_app
         and getattr(app.paths, "kind_folders", True) is False
     )
-    homes = _Homes(folders, flat, prefer_flat=prefer_flat)
+    flat_here = documents and getattr(app.paths, "kind_folders", True) is False
+    account_documents = getattr(app.paths, "account_documents", None) or {}
+    flat_destinations = []
+    if (prefer_flat or flat_here) and not is_receipt_app:
+        flat_destinations = [app.paths.documents, *account_documents.values()]
+    homes = _Homes(folders, flat, prefer_flat=prefer_flat, flat_history=flat_roots,
+                   flat_destinations=flat_destinations)
 
     def filed_in(row, name) -> Path:
         """The folder a row's file is filed in under `name`, as plan and a
@@ -1822,7 +1874,7 @@ def run_for(app, apply_changes: bool = False, say=print,
     # Each account the config's account_documents_dirs names (#201), with a
     # documents folder of its own. None for every account that never set
     # the map, and then the Move is exactly what it was before the map.
-    mapped = dict(getattr(app.paths, "account_documents", None) or {}) if documents else {}
+    mapped = dict(account_documents) if documents else {}
 
     def _resolved(moves) -> dict:
         out = {}
@@ -1849,8 +1901,6 @@ def run_for(app, apply_changes: bool = False, say=print,
         say("Moving %s into %s." % ("the documents this run saved" if mode == "new"
                                     else "the documents saved before",
                                     _into(app.paths, mapped)))
-
-    flat_here = documents and getattr(app.paths, "kind_folders", True) is False
 
     def _one_folder_of(a, b) -> bool:
         if a is None or b is None:
@@ -1891,7 +1941,8 @@ def run_for(app, apply_changes: bool = False, say=print,
         inside the folder of its kind, for a move that changes neither, or
         "", which leaves it where it is, for one not saved and checked."""
         raw = (row.get("PDF Full Path") or "").strip()
-        home = homes.home(Path(raw)) if raw else None
+        path = Path(raw)
+        home = homes.home(path) if raw else None
         if home is None or not raw.lower().endswith(VALID_DOC_EXTS):
             return ""
         if only is not None and _same_file(raw) not in only:
@@ -1913,11 +1964,14 @@ def run_for(app, apply_changes: bool = False, say=print,
         if not any(_text(n) and _one_file(_text(n), raw) for n in named):
             return ""
         row_doc_dir = _documents_of(row)
-        outer = homes.flat_outer(home, Path(raw)) if (flat_here and not is_receipt_app) else None
+        outer = None
+        if flat_here and not is_receipt_app:
+            outer = homes.flat_outer(home, path)
+            outer = (homes.former_flat_outer(outer or home, path, lambda: build_name(row))
+                     or outer)
         if outer is not None:
-            # Without kind folders (#201) and with kind_filename_patterns (#340),
-            # a folder inside a flat documents folder named like a kind folder
-            # (such as "Tax Documents/2025/...") may be one an override made.
+            # A folder named like a kind folder or a former flat root may
+            # be part of a filename pattern in the outer documents folder.
             # On a cross-folder Move, keep each file's path relative to the old
             # flat documents folder without depending on the current pattern.
             # On a same-folder Move, if `outer` was already filed flat (not a
@@ -2006,7 +2060,7 @@ def run_for(app, apply_changes: bool = False, say=print,
                    recorded=recorded_names(
                        (row for _csv, rows in ledgers for row in rows),
                        getattr(app.progress, "data", None) or {}),
-                   prefer_flat=prefer_flat)
+                   homes=homes)
     describe(changes, say=say, limit=0 if apply_changes else 20, documents=documents)
     blocked = sum(1 for c in changes if c.reason == "its account folder could not be used"
                   or (c.reason or "").startswith("its destination could not be read"))
