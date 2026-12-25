@@ -623,7 +623,8 @@ def test_an_ordinary_run_with_an_empty_year_that_says_so_is_complete(open_site, 
 
 def test_discover_leaves_a_list_not_known_whole_and_says_nothing_was_downloaded(
         open_site, tmp_path, monkeypatch, capsys):
-    pg = open_site(Fake(messages={"2031": "Nothing"}))
+    fake = Fake(messages={"2031": "Nothing"})
+    pg = open_site(fake)
     app = _app(tmp_path, pg)
     monkeypatch.setattr(app, "page", lambda: pg)
     from paperpull_core import listing
@@ -1167,6 +1168,20 @@ def test_a_period_popup_cannot_send_its_first_request(open_site):
     assert fake.offhost == [] and pg.context.pages == [pg]
 
 
+def test_the_browser_holds_the_first_request_of_a_document_popup(browser):
+    # A context route can answer before the browser watch sees the request.
+    # A document press may open a window, so the browser must stop it here.
+    with browser.new_context(offline=True) as ctx:
+        pg = ctx.new_page()
+        with pytest.raises(site.PeriodUnsafe), site._StaysOnHost(pg, document=True) as watch:
+            pg.evaluate("() => { window.open('https://evil.example/archive'); }")
+            for _ in range(20):
+                if watch.refused:
+                    break
+                pg.wait_for_timeout(100)
+        assert "Document" in watch.refused
+
+
 def test_a_statement_button_in_a_historical_form_is_not_pressed(open_site, tmp_path, monkeypatch):
     pg = open_site(Fake(rows={**ROWS, "2030": [("submit", STMT, "")]}))
     wait = pg.wait_for_timeout
@@ -1219,9 +1234,10 @@ def test_picker_labels_do_not_read_input_values():
     assert "e.value" not in site._LABELS_JS
 
 
-def _paused(cdp, url, method="POST", kind="Fetch"):
+def _paused(cdp, url, method="POST", kind="Fetch", frame=None):
     handle = dict(call.args for call in cdp.on.call_args_list)["Fetch.requestPaused"]
-    handle({"requestId": "request", "resourceType": kind, "request": {"url": url, "method": method}})
+    handle({"requestId": "request", "frameId": frame, "resourceType": kind,
+            "request": {"url": url, "method": method}})
     return cdp.send.call_args.args[0]
 
 
@@ -1420,14 +1436,42 @@ def test_a_success_status_with_a_section_error_leaves_the_period_unread(
     assert "9876" not in str(stopped.value) + str(stopped.value.facts) + str(vars(docs))
 
 
+def _tabs(page):
+    page.context.new_cdp_session.return_value.send.return_value = {"targetInfo": {"targetId": "work"}}
+    browser = page.context.browser.new_browser_cdp_session.return_value
+    tabs = [{"targetId": "work", "type": "page"}, {"targetId": "other", "type": "page"},
+            {"targetId": "preview", "type": "page", "openerId": "work"}]
+    browser.send.side_effect = lambda method, *args: {"targetInfos": tabs} if method == "Target.getTargets" else {}
+    return browser, tabs
+
+
+def test_other_tabs_requests_do_not_interrupt_a_listing_or_download(opening):
+    browser, tabs = _tabs(opening)
+    docs = site._Found()
+    with site._keeping(opening, docs), site._StaysOnHost(opening):
+        tabs.append({"targetId": "new", "type": "page", "openerId": "other"})
+        for frame in ("other", "new"):
+            for method, kind in (("GET", "XHR"), ("POST", "Fetch"), ("GET", "Document")):
+                assert _paused(browser, "https://other.example/", method, kind, frame) == "Fetch.continueRequest"
+    assert not any(site.unproven_periods(docs))
+    with site._StaysOnHost(opening, document=True):
+        assert _paused(browser, "https://other.example/", frame="other") == "Fetch.continueRequest"
+
+
+def test_a_preview_cannot_borrow_a_list_post_and_its_refusal_counts(opening):
+    browser, _ = _tabs(opening)
+    docs = site._Found()
+    with site._keeping(opening, docs), site._StaysOnHost(opening, list_post=True):
+        url = SIGNED_IN + "/edocs/documents/statement/list"
+        assert _paused(browser, url, frame="preview") == "Fetch.failRequest"
+    assert site.unproven_periods(docs) == (0, 0, 1)
+
+
 def test_the_period_post_allowance_ends_before_pagination(period_switch, monkeypatch):
     from types import SimpleNamespace
 
     cdp = period_switch.context.new_cdp_session.return_value
-    cdp.send.return_value = {"targetInfo": {"targetId": "work"}}
-    browser = period_switch.context.browser.new_browser_cdp_session.return_value
-    browser.send.return_value = {"targetInfos": [
-        {"targetId": "work", "type": "page"}, {"targetId": "other", "type": "page"}]}
+    browser, _ = _tabs(period_switch)
     url = SIGNED_IN + "/edocs/documents/statement/list/account/a1/period/2030"
     click = pressing.click
 
@@ -1437,10 +1481,7 @@ def test_the_period_post_allowance_ends_before_pagination(period_switch, monkeyp
         assert _paused(cdp, url + "/other") == "Fetch.failRequest"
         assert _paused(cdp, url, "PATCH", "XHR") == "Fetch.failRequest"
         assert _paused(cdp, url.replace("connect.secure.", "")) == "Fetch.failRequest"
-        handle = dict(call.args for call in browser.on.call_args_list)["Fetch.requestPaused"]
-        handle({"requestId": "other", "frameId": "other", "resourceType": "Fetch",
-                "request": {"url": url, "method": "POST"}})
-        browser.send.assert_any_call("Fetch.failRequest", {"requestId": "other", "errorReason": "Aborted"})
+        assert _paused(browser, url, frame="other") == "Fetch.continueRequest"
         request = SimpleNamespace(url=url, response=lambda: SimpleNamespace(status=200, body=lambda: b'"ok"'))
         listeners = dict(call.args for call in period_switch.on.call_args_list)
         listeners["request"](request)
@@ -1476,25 +1517,32 @@ def test_the_popup_request_is_held_before_the_page_event():
     from unittest.mock import MagicMock
 
     page = MagicMock()
-    browser = page.context.browser.new_browser_cdp_session.return_value
-    own = page.context.new_cdp_session.return_value
-    own.send.return_value = {"targetInfo": {"targetId": "work"}}
-    tabs = [{"targetId": "work", "type": "page"}, {"targetId": "other", "type": "page"}]
-    browser.send.side_effect = lambda method, *args: {"targetInfos": tabs} if method == "Target.getTargets" else {}
+    browser, tabs = _tabs(page)
     with pytest.raises(site.PeriodUnsafe):
         with site._StaysOnHost(page):
             handler = next(call.args[1] for call in browser.on.call_args_list
                            if call.args[0] == "Fetch.requestPaused")
             tabs.append({"targetId": "popup", "type": "page", "openerId": "work"})
-            handler({"requestId": "first", "frameId": "other", "resourceType": "Document",
+            handler({"requestId": "first", "frameId": "preview", "resourceType": "Document",
                      "request": {"url": SIGNED_IN + "/preview", "method": "GET"}})
-            for target in ("other", "popup"):
+            for target in ("preview", "popup"):
                 handler({"requestId": target, "frameId": target, "resourceType": "Document",
                          "request": {"url": "https://evil.example/archive", "method": "GET"}})
     browser.send.assert_any_call("Fetch.continueRequest", {"requestId": "first"})
-    browser.send.assert_any_call("Fetch.failRequest", {"requestId": "other", "errorReason": "Aborted"})
+    browser.send.assert_any_call("Fetch.failRequest", {"requestId": "preview", "errorReason": "Aborted"})
     browser.send.assert_any_call("Fetch.failRequest", {"requestId": "popup", "errorReason": "Aborted"})
-    browser.send.assert_any_call("Target.closeTarget", {"targetId": "popup"})
+    assert [call.args[1] for call in browser.send.call_args_list
+            if call.args[0] == "Target.closeTarget"] == [{"targetId": "popup"}]
+
+
+def test_an_account_picker_stays_closed_when_popups_cannot_be_prevented(opening, monkeypatch):
+    from unittest.mock import Mock
+
+    opening.evaluate_handle.side_effect = RuntimeError
+    click = Mock()
+    with pytest.raises(site.PeriodNotRead):
+        _press(opening, monkeypatch, "account", click)
+    click.assert_not_called()
 
 
 def test_a_failed_cdp_setup_leaves_the_opening_rows_available(monkeypatch):
@@ -1610,6 +1658,31 @@ def test_a_document_control_cannot_send_a_navigation_to_another_host(tmp_path, m
         site.download_bill(page, tmp_path, "2030-07-31", tmp_path / "out.pdf", STMT)
     cdp.send.assert_any_call("Fetch.continueRequest", {"requestId": "first"})
     cdp.send.assert_any_call("Fetch.failRequest", {"requestId": "redirect", "errorReason": "Aborted"})
+
+
+@pytest.mark.parametrize("frame", ["work", "popup", "other"])
+def test_a_request_after_capture_does_not_leave_an_unrecorded_pdf(opening, tmp_path, monkeypatch, frame):
+    browser, tabs = _tabs(opening)
+    monkeypatch.setattr(site, "goto_documents", lambda pg: True)
+    monkeypatch.setattr(site, "_control_for", lambda *args: (opening.link, STMT))
+    opening.link.get_attribute.return_value = ""
+    out = tmp_path / "out.pdf"
+
+    def capture(*args):
+        out.write_bytes(b"%PDF-")
+        if frame == "popup":
+            tabs.append({"targetId": frame, "type": "page", "openerId": "work"})
+        _paused(browser, SIGNED_IN + "/edocs/documents/search", frame=frame)
+        return True
+
+    monkeypatch.setattr(site, "_catch_pdf", capture)
+    if frame == "other":
+        assert site.download_bill(opening, tmp_path, "2030-07-31", out, STMT)
+        assert out.read_bytes() == b"%PDF-"
+    else:
+        with pytest.raises(site.PeriodUnsafe):
+            site.download_bill(opening, tmp_path, "2030-07-31", out, STMT)
+        assert not out.exists()
 
 
 def test_changed_rows_do_not_end_the_watch_while_the_period_request_is_pending(

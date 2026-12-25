@@ -18,6 +18,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   skips stale rows when the selected period reports a load error.
 - Wells Fargo marks the list incomplete when a request is blocked and no
   longer mistakes help text for a statement error.
+- Wells Fargo blocks popups while listing statements and lets requests from
+  unrelated tabs continue without interrupting the run.
 
 ## [0.82.0] - 2026-12-23
 

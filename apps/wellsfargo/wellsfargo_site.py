@@ -1522,13 +1522,29 @@ def _list_loaded(answer) -> bool:
                 (body.get("error") or body.get("errors") or body.get("success") is False))
 
 
+# A list control has no reason to open a window. Stop it at the call,
+# before even the new tab's own request handlers see its first address.
+# The browser watch still covers links and redirects.
+_NO_POPUPS_JS = """() => {
+  const original = window.open;
+  let tried = false;
+  const block = () => { tried = true; return null; };
+  window.open = block;
+  if (window.open !== block) throw new Error();
+  return () => {
+    if (window.open === block) window.open = original;
+    return tried;
+  };
+}"""
+
+
 class _StaysOnHost:
     """Pause requests from the statements tab, including each redirect.
     A list press must stay on the page. A documents link can open the
     statements page or a PDF, by GET on Wells Fargo's hosts alone.
 
-    A browser session checks navigation in every tab and holds the first
-    request from a new tab before the page event arrives. Only opening the
+    A browser session watches the tabs this page opened, including an
+    existing preview and a new tab before its page event. Only opening the
     section or choosing an account or period can POST to a list endpoint
     on its own origin.
     New tabs a list press opens are closed before the watch is lifted.
@@ -1540,7 +1556,7 @@ class _StaysOnHost:
         self.document = document
         self.list_post = list_post
         self.refused = []
-        self.opened = set()
+        self._children = set()
         self._cdp = self._browser = None
 
     def _paused(self, event: dict) -> None:
@@ -1575,13 +1591,15 @@ class _StaysOnHost:
         except Exception:
             pass
 
-    def _tabs(self):
-        return self._browser.send("Target.getTargets")["targetInfos"]
+    def _read_tabs(self):
+        tabs = self._browser.send("Target.getTargets")["targetInfos"]
+        for tab in tabs:
+            self._remember(tab)
+        return {tab["targetId"] for tab in tabs}
 
     def _remember(self, tab) -> None:
-        if tab.get("type") == "page" and tab.get("openerId") == self._owner \
-                and tab["targetId"] not in self._before:
-            self.opened.add(tab["targetId"])
+        if tab.get("type") == "page" and tab.get("openerId") == self._owner:
+            self._children.add(tab["targetId"])
 
     def _new_tab(self, event) -> None:
         self._remember(event["targetInfo"])
@@ -1590,16 +1608,19 @@ class _StaysOnHost:
         # Chromium uses the tab's target id for its main frame. The first
         # request can be suspended before the page event arrives.
         frame = event.get("frameId")
-        navigation = event.get("resourceType") == "Document"
-        if navigation and frame not in self._before:
+        if frame not in self._before and frame not in self._children:
             try:
-                for tab in self._tabs():
-                    self._remember(tab)
+                self._read_tabs()
             except Exception:
                 self.refused.append("Document")
                 self._answer(self._browser, event, False)
                 return
-        from_press = frame == self._owner or (navigation and frame in self.opened)
+        if frame != self._owner and frame not in self._children:
+            self._answer(self._browser, event, True)
+            return
+        # A preview cannot borrow the statements page's list POST.
+        navigation = event.get("resourceType") == "Document"
+        from_press = frame == self._owner or (navigation and frame not in self._before)
         self._check_request(self._browser, event, from_press)
 
     def __enter__(self):
@@ -1608,11 +1629,9 @@ class _StaysOnHost:
             self._cdp = context.new_cdp_session(self.page)
             self._owner = self._cdp.send("Target.getTargetInfo")["targetInfo"]["targetId"]
             self._browser = context.browser.new_browser_cdp_session()
-            self._before = set()
             self._browser.on("Target.targetCreated", self._new_tab)
             self._browser.send("Target.setDiscoverTargets", {"discover": True})
-            self._before = {tab["targetId"] for tab in self._tabs()}
-            self.opened.difference_update(self._before)
+            self._before = self._read_tabs()
             self._browser.on("Fetch.requestPaused", self._browser_request)
             self._browser.send("Fetch.enable", {"patterns": [
                 {"urlPattern": "http*", "resourceType": kind, "requestStage": "Request"}
@@ -1620,6 +1639,8 @@ class _StaysOnHost:
             self._cdp.on("Fetch.requestPaused", self._paused)
             self._cdp.send("Fetch.enable", {"patterns": [
                 {"urlPattern": "*", "requestStage": "Request"}]})
+            if not self.document:
+                self._restore_open = self.page.evaluate_handle(_NO_POPUPS_JS)
         except Exception:
             self._leave()
             raise _not_read("the page could not be kept on Wells Fargo") from None
@@ -1636,16 +1657,20 @@ class _StaysOnHost:
     def __exit__(self, kind, error, trace):
         try:
             try:
-                for tab in self._tabs():
-                    self._remember(tab)
+                if not self.document:
+                    if self._restore_open.evaluate("restore => restore()") is True:
+                        self.refused.append("Document")
+                    self._restore_open.dispose()
+                self._read_tabs()
             except Exception:
                 self.refused.append("Document")
+            opened = self._children - self._before
             if not self.document or "Document" in self.refused:
-                for target in self.opened.copy():
+                for target in opened:
                     close_target(self._browser, target)
         finally:
             self._leave()
-        if self.opened and not self.document:
+        if opened and not self.document:
             raise _unsafe("a statement time period press opened another page") from None
         if "Document" in self.refused:
             raise _unsafe("a statement control tried to leave the page") from None
@@ -3333,8 +3358,16 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
                 trace.append({"note": "the control's own link did not answer with a PDF",
                               "url": redact(target)[:160]})
     _shows_still(page, box, labels, account, iso_date, trace, period)
-    with _StaysOnHost(page, document=True):
-        return _catch_pdf(page, el, label, out_path, trace, dl_dir)
+    saved = False
+    try:
+        with _StaysOnHost(page, document=True):
+            saved = _catch_pdf(page, el, label, out_path, trace, dl_dir)
+    except PeriodUnsafe:
+        # The watch can stop the run after capture but before the record.
+        if saved:
+            out_path.unlink(missing_ok=True)
+        raise
+    return saved
 
 
 def _shows_still(page, box, labels, account: str, iso: str, trace: Optional[list],
