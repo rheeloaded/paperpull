@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from paperpull_core import redirects
+from paperpull_core import routed
 
 
 @pytest.mark.parametrize("status, action", [(200, "fulfill"), (302, "abort"),
@@ -23,5 +23,5 @@ def test_a_routed_request_is_sent_once_and_only_a_nonredirect_answer_is_returned
         done.append("fulfill")
 
     route = SimpleNamespace(fetch=fetch, fulfill=fulfill, abort=lambda: done.append("abort"))
-    redirects.forward_once(route)
+    routed.forward_once(route)
     assert done == ["fetch", action] + (["dispose"] if status is not None else [])

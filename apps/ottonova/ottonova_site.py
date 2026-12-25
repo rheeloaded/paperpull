@@ -33,7 +33,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 from urllib.parse import parse_qsl, urlsplit
 
-from paperpull_core import intake, redirects
+from paperpull_core import intake, routed
 from paperpull_core.characters import whole_json
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here.
@@ -334,7 +334,7 @@ def _guard(page):
         method = (request.method or "").upper()
         if method not in _READS:
             if safe and (method, urlsplit(request.url).path.rstrip("/")) in _ALLOWED_WRITES:
-                redirects.forward_once(route)
+                routed.forward_once(route)
             else:
                 log.info("Stopped a write the page tried to send")
                 route.abort()

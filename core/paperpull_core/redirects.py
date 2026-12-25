@@ -85,26 +85,6 @@ def get(client, url: str, is_safe_url, *, hops: int = HOPS, params=None, **kwarg
     raise TooManyRedirects("more than %d redirects" % hops)
 
 
-def forward_once(route) -> None:
-    """Send a browser request the caller has already allowed. Playwright
-    routes only the first request, so the browser gets the server's own
-    answer only if it cannot send the browser on to another address."""
-    try:
-        response = route.fetch(max_redirects=0)
-    except Exception:
-        log.info("A routed request could not be sent")
-        route.abort()
-        return
-    try:
-        if 300 <= response.status < 400:
-            log.info("Stopped a redirect from a routed request")
-            route.abort()
-        else:
-            route.fulfill(response=response)
-    finally:
-        response.dispose()
-
-
 def leads_to(url: str, headers) -> str:
     """The address a redirect from `url` points to, or "" for one that says
     nowhere, for an app that weighs a redirect or says what kind of place it
