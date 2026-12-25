@@ -1543,8 +1543,8 @@ class _StaysOnHost:
     A list press must stay on the page. A documents link can open the
     statements page or a PDF, by GET on Wells Fargo's hosts alone.
 
-    A browser session watches the tabs this page opened, including an
-    existing preview and a new tab before its page event. Only opening the
+    A browser session watches every tab and frame this page opened, even
+    through a preview and before a new tab's page event. Only opening the
     section or choosing an account or period can POST to a list endpoint
     on its own origin.
     New tabs a list press opens are closed before the watch is lifted.
@@ -1556,7 +1556,8 @@ class _StaysOnHost:
         self.document = document
         self.list_post = list_post
         self.refused = []
-        self._children = set()
+        self._tabs = set()
+        self._parents = {}
         self._cdp = self._browser = None
 
     def _paused(self, event: dict) -> None:
@@ -1591,36 +1592,81 @@ class _StaysOnHost:
         except Exception:
             pass
 
-    def _read_tabs(self):
-        tabs = self._browser.send("Target.getTargets")["targetInfos"]
-        for tab in tabs:
+    def _read_tabs(self) -> None:
+        for tab in self._browser.send("Target.getTargets")["targetInfos"]:
             self._remember(tab)
-        return {tab["targetId"] for tab in tabs}
 
     def _remember(self, tab) -> None:
-        if tab.get("type") == "page" and tab.get("openerId") == self._owner:
-            self._children.add(tab["targetId"])
+        target = tab["targetId"]
+        if tab.get("type") == "page":
+            self._tabs.add(target)
+            self._parents[target] = self._parents.get(target) or tab.get("openerId")
+        elif tab.get("type") == "iframe" and tab.get("parentId"):
+            self._parents[target] = tab["parentId"]
 
     def _new_tab(self, event) -> None:
         self._remember(event["targetInfo"])
+
+    def _ours(self, target) -> bool:
+        # The browser can list a tab before the tab that opened it.
+        while target and target != self._owner:
+            target = self._parents.get(target)
+        return target == self._owner
+
+    def _read_tree(self, session, tab) -> None:
+        pending = [session.send("Page.getFrameTree")["frameTree"]]
+        while pending:
+            node = pending.pop()
+            frame = node["frame"]["id"]
+            if frame != tab:
+                self._parents[frame] = tab
+            pending.extend(node.get("childFrames", []))
+
+    def _read_frames(self, wanted) -> None:
+        # A frame drawn in its parent's process has no target of its own.
+        # Each process in the tab gives us its own part of the frame tree.
+        context = self.page.context
+        for page in context.pages:
+            for part in [page, *page.frames]:
+                if part is page.main_frame:
+                    continue
+                try:
+                    session = self._cdp if part is self.page else context.new_cdp_session(part)
+                except _playwright_error():
+                    if part is page:
+                        raise
+                    continue  # A frame in the parent's process has no separate session.
+                try:
+                    if part is page:
+                        tab = session.send("Target.getTargetInfo")["targetInfo"]["targetId"]
+                        if not self._ours(tab):
+                            break
+                    self._read_tree(session, tab)
+                    if wanted in self._parents:
+                        return
+                finally:
+                    if part is not self.page:
+                        session.detach()
 
     def _browser_request(self, event) -> None:
         # Chromium uses the tab's target id for its main frame. The first
         # request can be suspended before the page event arrives.
         frame = event.get("frameId")
-        if frame not in self._before and frame not in self._children:
+        if frame not in self._parents:
             try:
                 self._read_tabs()
+                if frame not in self._parents:
+                    self._read_frames(frame)
             except Exception:
                 self.refused.append("Document")
                 self._answer(self._browser, event, False)
                 return
-        if frame != self._owner and frame not in self._children:
+        if not self._ours(frame):
             self._answer(self._browser, event, True)
             return
         # A preview cannot borrow the statements page's list POST.
         navigation = event.get("resourceType") == "Document"
-        from_press = frame == self._owner or (navigation and frame not in self._before)
+        from_press = frame == self._owner or (navigation and frame in self._tabs - self._before)
         self._check_request(self._browser, event, from_press)
 
     def __enter__(self):
@@ -1631,7 +1677,8 @@ class _StaysOnHost:
             self._browser = context.browser.new_browser_cdp_session()
             self._browser.on("Target.targetCreated", self._new_tab)
             self._browser.send("Target.setDiscoverTargets", {"discover": True})
-            self._before = self._read_tabs()
+            self._read_tabs()
+            self._before = self._tabs.copy()
             self._browser.on("Fetch.requestPaused", self._browser_request)
             self._browser.send("Fetch.enable", {"patterns": [
                 {"urlPattern": "http*", "resourceType": kind, "requestStage": "Request"}
@@ -1661,10 +1708,13 @@ class _StaysOnHost:
                     if self._restore_open.evaluate("restore => restore()") is True:
                         self.refused.append("Document")
                     self._restore_open.dispose()
+            except Exception:
+                self.refused.append("Document")
+            try:
                 self._read_tabs()
             except Exception:
                 self.refused.append("Document")
-            opened = self._children - self._before
+            opened = {tab for tab in self._tabs - self._before if self._ours(tab)}
             if not self.document or "Document" in self.refused:
                 for target in opened:
                     close_target(self._browser, target)

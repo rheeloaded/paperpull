@@ -20,6 +20,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   longer mistakes help text for a statement error.
 - Wells Fargo blocks popups while listing statements and lets requests from
   unrelated tabs continue without interrupting the run.
+- Wells Fargo blocks attempts to leave the bank from tabs and frames opened
+  by statement previews and reports the list as incomplete.
 
 ## [0.82.0] - 2026-12-23
 

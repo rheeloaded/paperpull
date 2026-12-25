@@ -1182,6 +1182,30 @@ def test_the_browser_holds_the_first_request_of_a_document_popup(browser):
         assert "Document" in watch.refused
 
 
+@pytest.mark.parametrize("inside", ["grandchild", "subframe"])
+def test_a_preview_cannot_open_another_site_in_a_tab_or_frame(browser, inside):
+    with browser.new_context(offline=True) as ctx:
+        pg = ctx.new_page()
+        with pg.expect_popup() as opened:
+            pg.evaluate("() => { window.open('about:blank'); }")
+        preview = opened.value
+        with pytest.raises(site.PeriodUnsafe) as stopped, site._StaysOnHost(pg) as watch:
+            if inside == "grandchild":
+                preview.evaluate("() => { window.open('https://evil.example/archive'); }")
+            else:
+                preview.evaluate("""() => {
+                    const frame = document.createElement('iframe');
+                    frame.src = 'https://evil.example/archive';
+                    document.body.appendChild(frame);
+                }""")
+            for _ in range(20):
+                if watch.refused:
+                    break
+                pg.wait_for_timeout(100)
+        assert "Document" in watch.refused and stopped.value.list_unread
+        assert not preview.is_closed()
+
+
 def test_a_statement_button_in_a_historical_form_is_not_pressed(open_site, tmp_path, monkeypatch):
     pg = open_site(Fake(rows={**ROWS, "2030": [("submit", STMT, "")]}))
     wait = pg.wait_for_timeout
@@ -1465,6 +1489,57 @@ def test_a_preview_cannot_borrow_a_list_post_and_its_refusal_counts(opening):
         url = SIGNED_IN + "/edocs/documents/statement/list"
         assert _paused(browser, url, frame="preview") == "Fetch.failRequest"
     assert site.unproven_periods(docs) == (0, 0, 1)
+
+
+def test_a_refused_request_in_a_nested_preview_leaves_the_list_partial(opening):
+    browser, tabs = _tabs(opening)
+    tabs[:0] = [{"targetId": "last", "type": "page", "openerId": "middle"},
+                {"targetId": "middle", "type": "page", "openerId": "preview"}]
+    docs = site._Found()
+    with site._keeping(opening, docs), site._StaysOnHost(opening, list_post=True):
+        url = SIGNED_IN + "/edocs/documents/statement/list"
+        assert _paused(browser, url, frame="last") == "Fetch.failRequest"
+    assert site.unproven_periods(docs) == (0, 0, 1)
+
+
+@pytest.mark.parametrize("separate", [False, True], ids=["same_process", "another_process"])
+def test_only_a_frame_in_a_preview_counts_against_the_list(opening, separate):
+    from unittest.mock import Mock
+
+    browser, tabs = _tabs(opening)
+    tabs.append({"targetId": "unrelated", "type": "iframe", "parentId": "other"})
+    work = opening.context.new_cdp_session.return_value
+    preview, outer = Mock(), Mock()
+    preview.frames = [preview.main_frame, outer]
+    opening.context.pages = [opening, preview]
+    child, nested = Mock(), Mock()
+    sessions = {opening: work, preview: child}
+    opening.context.new_cdp_session.side_effect = sessions.__getitem__
+    work.send.return_value["frameTree"] = {"frame": {"id": "work"}}
+    tree = {"frame": {"id": "preview"}}
+    child.send.return_value = {"targetInfo": {"targetId": "preview"}, "frameTree": tree}
+    branch = {"frame": {"id": "outer"}, "childFrames": [{"frame": {"id": "inner"}}]}
+    if separate:
+        tabs.append({"targetId": "outer", "type": "iframe", "parentId": "preview"})
+        sessions[outer] = nested
+        nested.send.return_value = {"frameTree": branch}
+    else:
+        tree["childFrames"] = [branch]
+    docs = site._Found()
+    with site._keeping(opening, docs), site._StaysOnHost(opening, list_post=True) as watch:
+        url = SIGNED_IN + "/edocs/documents/statement/list"
+        assert _paused(browser, url, frame="inner") == "Fetch.failRequest"
+        assert _paused(browser, url, frame="unrelated") == "Fetch.continueRequest"
+    assert watch.refused == ["Fetch"] and site.unproven_periods(docs) == (0, 0, 1)
+
+
+def test_the_watch_closes_a_grandchild_even_if_restoring_the_opener_fails(opening):
+    browser, tabs = _tabs(opening)
+    opening.evaluate_handle.return_value.evaluate.side_effect = RuntimeError
+    with pytest.raises(site.PeriodUnsafe), site._StaysOnHost(opening):
+        tabs.append({"targetId": "new", "type": "page", "openerId": "preview"})
+    assert [call.args[1] for call in browser.send.call_args_list
+            if call.args[0] == "Target.closeTarget"] == [{"targetId": "new"}]
 
 
 def test_the_period_post_allowance_ends_before_pagination(period_switch, monkeypatch):
