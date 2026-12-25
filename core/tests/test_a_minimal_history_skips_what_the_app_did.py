@@ -799,6 +799,14 @@ def test_every_walk_of_the_saved_records_reads_what_minimal_carries(app):
     carried = carried_for(provider_of(app)) | set(DECIDES_NOTHING.get(app.name, {}))
     left_out = {where: sorted(read[where] - carried) for where in sorted(read)
                 if where not in why and where not in CORE_WALKS and read[where] - carried}
+    # Schwab compares the digest of a local account id with the digest
+    # a moved history carries in its place.
+    if app.name == "schwab":
+        where = "schwab_docs.App._distinguish_bank_accounts"
+        assert "account_digest" in read[where] & carried
+        moved = migrate._skip_fields({"account_id": "11112222"}, provider_of(app))
+        assert moved == {"account_digest": core_storage.document_digest("11112222")}
+        assert left_out.pop(where) == ["account_id"]
     assert not left_out, (
         "%s goes through its saved records and reads %s, which --minimal leaves out, "
         "so on a new computer that check finds nothing. Carry it in tools/migrate.py "
@@ -1223,6 +1231,7 @@ def test_another_app_does_not_carry_a_providers_own_fields():
     rec = dict(HISTORY, state=State.COMPLETED.value, downloaded_ok=True, pdf_pages="2",
                href="/account/products/12345678/tax_documents/777.pdf",
                occurrence=1, covers=["cd" * 32], plan="ef" * 32,
+               period="2025", account_id="11112222",
                account_token="tok-invented-0001", account_digits="4321",
                adopted_from="pinvented01", row_prints_time=True, held="invented reason",
                profile_digest="cd" * 32,

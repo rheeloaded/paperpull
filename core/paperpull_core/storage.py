@@ -1589,10 +1589,15 @@ class Paths:
         # Such a folder may be a broad one, Documents say, so a file in it is
         # held only when the Move filed it there (filed_here).
         active_roots = ([] if self.kind_folders else [self.documents] + list(self.account_documents.values()))
+        flat_seen = set()
         for root in active_roots + flat:
-            if _folder_key(root) not in seen:
-                seen.add(_folder_key(root))
-                held.append(flat_root(root, self.filed_here))
+            key = _folder_key(root)
+            if key in flat_seen:
+                continue
+            flat_seen.add(key)
+            # A kind folder can also be a flat documents folder. Keep both
+            # roles so files left from either layout can still be found.
+            held.append(flat_root(root, self.filed_here))
         return held
 
     def _routed(self):

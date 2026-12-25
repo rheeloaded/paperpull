@@ -418,7 +418,7 @@ CLICK_NOTHING = {
     "affirm", "amazonvisa", "amexbanking", "anthem", "aok", "apple", "bbva", "cetera", "check24", "cibc", "citi", "cloudflare", "consorsbank",
     "direkt1822", "dkb", "ezpassva", "fedex", "fidelity", "fidelitydirect", "gap", "github", "homedepot", "ing", "invest529",
     "irs", "kroger", "lowes", "marinwater", "mbna", "myecp", "mypay", "netbenefits", "nwnatural", "officedepot", "optum", "ottonova",
-    "paylocity", "poppins", "portlandgeneral", "progressive", "raisin", "renaultbank", "rocketmortgage", "samsclub", "scalable", "sdge", "sonic", "strike", "stripe", "traderepublic", "tsp", "tualatin", "uber", "ubiquiti",
+    "paylocity", "poppins", "portlandgeneral", "progressive", "raisin", "renaultbank", "rocketmortgage", "samsclub", "scalable", "schwab", "sdge", "sonic", "strike", "stripe", "traderepublic", "tsp", "tualatin", "uber", "ubiquiti",
     "ukg", "ups", "verizonmobile", "ziply",
 }
 # Apps that press only controls they find by a selector or by words written
@@ -426,7 +426,7 @@ CLICK_NOTHING = {
 # list. Target and Walmart define no guard. This list may only shrink, which
 # test_the_diagnose_only_list_only_shrinks holds it to.
 GUARD_FOR_DIAGNOSE_ONLY = {
-    "amex", "capitalone", "navyfederal", "robinhood", "schwab", "usaa", "verizon",
+    "amex", "capitalone", "navyfederal", "robinhood", "usaa", "verizon",
     "wealthfront",
 }
 # The list as it stood when the census came in, for 0.55.0. Never added to.
