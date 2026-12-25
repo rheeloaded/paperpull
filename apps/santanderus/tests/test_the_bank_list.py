@@ -9,6 +9,7 @@ import re
 import sys
 import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -141,10 +142,10 @@ def test_a_next_arrow_drawn_late_is_waited_for_once(opened, monkeypatch):
       new MutationObserver(() => { if (!b.querySelector('[data-n="20"]') || window.late) return;
         window.late = 1; n.hidden = true; }).observe(b, {childList: true}); }""")
 
-    def turn(page, way, sure=True, again=False):
+    def turn(page, way, sure=True, again=False, heard=None):
         if again:
             page.evaluate("document.querySelector('[data-turn=\"1\"]').hidden = false")
-        return real(page, way, sure, again)
+        return real(page, way, sure, again, heard=heard)
     monkeypatch.setattr(site, "_turn", turn)
     listed = site.collect_documents(page)
     assert len(listed) == 45 and not listed.unread
@@ -2309,6 +2310,112 @@ def test_a_list_shown_beside_a_failed_request_for_it_is_not_read_whole(opened, r
 API = "/api/v1/accounts/1/statements"
 
 
+@pytest.fixture
+def list_page(monkeypatch):
+    """A table and its request events with a clock that advances as it waits."""
+    listeners, now = {}, 0.0
+
+    def wait(ms):
+        nonlocal now
+        now += ms / 1000
+
+    row = {"cells": 3, "links": 1, "id": "900000003", "date": "Nov 30, 2026",
+           "status": "E-Statement", "place": 0}
+    state = {"tables": [{"kind": site.MORTGAGE, "rows": [row], "has_status": True, "columns": 3}],
+             "bar": None, "count": None, "miscount": False, "older": False,
+             "picker": False, "more": False}
+    page = SimpleNamespace(state=state, on=listeners.__setitem__,
+                           remove_listener=lambda name, handler: listeners.pop(name),
+                           emit=lambda name, event: listeners[name](event), wait_for_timeout=wait)
+    monkeypatch.setattr(site, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(site, "looks_signed_out", lambda page: False)
+    monkeypatch.setattr(site, "_read", lambda page: page.state)
+    return page
+
+
+class ListRequest:
+    def __init__(self, path=API, redirected_from=None):
+        self.url, self.resource_type = site.BASE + path, "fetch"
+        self.redirected_from, self.failure = redirected_from, None
+
+
+def test_a_list_request_the_page_aborts_leaves_the_list_partial(list_page):
+    with site._ListRequests(list_page) as heard:
+        request = ListRequest()
+        list_page.emit("request", request)
+        request.failure = "net::ERR_ABORTED"
+        list_page.emit("requestfailed", request)
+        listed = site.collect_documents(list_page, heard=heard)
+    assert len(listed) == 1 and listed.unread
+
+
+def test_a_list_request_redirected_to_another_path_leaves_the_list_partial(list_page):
+    with site._ListRequests(list_page) as heard:
+        request = ListRequest()
+        list_page.emit("request", request)
+        list_page.emit("response", SimpleNamespace(request=request, status=302))
+        list_page.emit("requestfinished", request)
+        target = ListRequest("/api/v2/documents/statement-list", redirected_from=request)
+        list_page.emit("request", target)
+        listed = site.collect_documents(list_page, heard=heard)
+    assert len(listed) == 1 and listed.unread
+
+
+def test_an_open_request_for_one_statement_pdf_does_not_hold_up_the_list(list_page):
+    with site._ListRequests(list_page) as heard:
+        list_page.emit("request", ListRequest(API + "/42/pdf"))
+        listed = site.collect_documents(list_page, heard=heard)
+    assert len(listed) == 1 and listed.unread is None
+
+
+@pytest.mark.parametrize("starts_before_press", [False, True])
+def test_a_refresh_that_finishes_as_the_list_turns_back_leaves_the_list_partial(
+        list_page, monkeypatch, starts_before_press):
+    def view(first, dates):
+        rows = [{"title": "DD Combined Statement", "account": ACCOUNT, "date": date,
+                 "cells": 5, "place": i, "actions": [{"said": "Download PDF", "off": False}]}
+                for i, date in enumerate(dates)]
+        return dict(list_page.state, tables=[{"kind": site.BANK, "rows": rows, "columns": 5}],
+                    bar={"first": first}, filtered=False, further=False, pages=[], page=None)
+
+    first, second = view(1, ["11/01/2026"]), view(2, ["10/01/2026"])
+    refreshed = view(1, ["12/01/2026", "11/01/2026"])
+    list_page.state = first
+    request = ListRequest()
+
+    def hold(page):
+        if starts_before_press and page.state is second and not heard.pending:
+            list_page.emit("request", request)
+        return page.state, None
+
+    def arrows(state, way):
+        goes = (state["bar"]["first"] == 1) == (way == "next")
+        return [{"at": 0, "tag": "a", "off": not goes}]
+
+    def press(*args, **kwargs):
+        if list_page.state is first:
+            list_page.state = second
+        else:
+            if not starts_before_press:
+                list_page.emit("request", request)
+            list_page.state = refreshed
+            list_page.emit("response", SimpleNamespace(request=request, status=200))
+            list_page.emit("requestfinished", request)
+
+    held = SimpleNamespace(control=object(), css="a", what="the list's page arrow",
+                           plain=lambda: True, reached=lambda: True, let_go=lambda: None)
+    watched = SimpleNamespace(until_ended=lambda find: find, stop_if_refused=lambda name: None)
+    monkeypatch.setattr(site, "_hold", hold)
+    monkeypatch.setattr(site, "_arrows", arrows)
+    monkeypatch.setattr(site, "_Held", lambda *args: held)
+    monkeypatch.setattr(site, "_Watched", lambda *args, **kwargs: nullcontext(watched))
+    monkeypatch.setattr(pressing, "click_when_clear", press)
+    with site._ListRequests(list_page) as heard:
+        listed = site.collect_documents(list_page, heard=heard)
+    assert list_page.state is refreshed and not heard.pending
+    assert len(listed) == 2 and listed.unread
+
+
 @pytest.mark.parametrize("answers", [True, False])
 def test_a_list_waits_for_a_request_that_started_as_it_opened(opened, run, monkeypatch, answers):
     extra = ("<script>fetch('%s').then(r => r.text()).then(row => "
@@ -2345,7 +2452,7 @@ def test_a_list_waits_for_a_request_that_started_as_it_opened(opened, run, monke
 
 
 def test_a_list_with_an_open_request_is_not_called_missing(opened, run, capsys):
-    page, _ = two(opened, mortgage=page_html(rows=[], extra=fetches(API + "/stall/")))
+    page, _ = two(opened, mortgage=page_html(rows=[], extra=fetches("/api/v1/accounts/1/stall/statements")))
     with pytest.raises(ListNotRead):
         run(page, "--discover", pages=BOTH)
     said = capsys.readouterr().out

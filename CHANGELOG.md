@@ -14,6 +14,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
 - Santander Bank waits for open statement requests and reports an incomplete
   list if a request is still open after the wait.
 
+- Santander Bank reports an incomplete list if a statement list request fails,
+  is canceled, redirects away from the list, or overlaps a page turn. A PDF
+  request for one statement no longer holds up the list.
+
 - Rename and Move keep files in their account folders and preserve the layout
   when a filename pattern reuses a former documents folder.
 
