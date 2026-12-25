@@ -249,7 +249,7 @@ def page(open_site):
 def quick(monkeypatch):
     """Nothing to expand or scroll on these pages, and no overlay to put
     away."""
-    monkeypatch.setattr(site, "expand_all", lambda pg, strict=False: None)
+    monkeypatch.setattr(site, "expand_all", lambda pg, watched=False, before=None: None)
     monkeypatch.setattr(site, "scroll_full_page", lambda pg, *a, **k: None)
     monkeypatch.setattr(site, "dismiss_overlay", lambda pg: None)
     monkeypatch.setattr(site, "_SHOW_MS", 4000)

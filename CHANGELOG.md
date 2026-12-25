@@ -16,6 +16,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   downloading its statements.
 - Wells Fargo keeps visible statements when a Show more link is blocked and
   skips stale rows when the selected period reports a load error.
+- Wells Fargo marks the list incomplete when a request is blocked and no
+  longer mistakes help text for a statement error.
 
 ## [0.82.0] - 2026-12-23
 

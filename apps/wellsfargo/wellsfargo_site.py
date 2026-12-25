@@ -369,7 +369,8 @@ def dismiss_overlay(page) -> None:
     first, then only a button whose every label says close, dismiss, no
     thanks or not now and nothing else, never accept, and never what
     closes an account or signs out (controls.dismiss_overlays)."""
-    _dismiss_overlays(page, FORBIDDEN_CONTROL_RE)
+    with _StaysOnHost(page):
+        _dismiss_overlays(page, FORBIDDEN_CONTROL_RE)
 
 
 def _bill_controls(page):
@@ -687,20 +688,23 @@ def open_statements(page, wait_ms: int = _SHOW_MS) -> bool:
     """Show the statements on the Statements & Documents page, whether
     any shows. The section's heading is pressed once, only when it says it
     is closed and only when no statement shows already."""
-    pressed = False
-    for _ in range(max(1, wait_ms // 500)):
-        if _shows_documents(page):
-            return True
-        if not pressed:
-            head = _first_visible(page.get_by_role("button", name=STATEMENTS_SECTION_RE))
-            if head is not None and is_safe_control(_label_of(head)) and \
-                    (head.get_attribute("aria-expanded") or "").lower() == "false":
-                pressing.click(page, head, css=pressing.BUTTONS,
-                               what="the heading of the Statements and Disclosures section",
-                               words=_words(), step="open the statements section")
-                pressed = True
-        page.wait_for_timeout(500)
-    return _shows_documents(page)
+    with contextlib.ExitStack() as stack:
+        pressed = False
+        for _ in range(max(1, wait_ms // 500)):
+            if _shows_documents(page):
+                return True
+            if not pressed:
+                head = _first_visible(page.get_by_role("button", name=STATEMENTS_SECTION_RE))
+                if head is not None and is_safe_control(_label_of(head)) and \
+                        (head.get_attribute("aria-expanded") or "").lower() == "false":
+                    _press_is_safe(head)
+                    stack.enter_context(_StaysOnHost(page, list_post=True))
+                    pressing.click(page, head, css=pressing.BUTTONS,
+                                   what="the heading of the Statements and Disclosures section",
+                                   words=_words(), step="open the statements section")
+                    pressed = True
+            page.wait_for_timeout(500)
+        return _shows_documents(page)
 
 
 def _documents_control(page):
@@ -755,6 +759,7 @@ def _open_menu(page):
             return None
     except Exception:
         return None
+    _press_is_safe(menu)
     pressing.click(page, menu, css=pressing.BUTTONS, what="the page's Menu button",
                    words=_words(), step="open the menu")
     return menu
@@ -845,6 +850,7 @@ def _open_accounts_menu(page, way: dict):
     except Exception:
         return None
     before = _controls_shown(page)
+    _press_is_safe(button)
     # Not known while the press is under way, since a press can be made
     # and still stop the run.
     way["accounts_menu_pressed"] = None
@@ -897,6 +903,8 @@ def _documents_link_again(page, way: dict):
         raise _SignedOut()
     link = _documents_control(page)
     way["documents_link_shown"] = link is not None
+    if link is not None:
+        _press_is_safe(link, page)
     return link
 
 
@@ -962,19 +970,20 @@ def goto_documents(page, way: Optional[dict] = None) -> bool:
     menu = None
     accounts = None
     if link is None:
-        menu = _open_menu(page)
-        # A Menu button that shows and was not pressed, one that says it
-        # is open say, is a page this app does not know, so the Accounts
-        # menu is tried only on a page with no Menu button at all.
-        if menu is None and _menu_button(page) is None:
-            accounts = _open_accounts_menu(page, way)
-        # No control of the link's whole name showed before the press, so
-        # one that shows now came with the menu that was opened.
-        for _ in range(_MENU_SHOW_MS // 250 if menu is not None or accounts is not None else 0):
-            page.wait_for_timeout(250)
-            link = _documents_control(page)
-            if link is not None:
-                break
+        with _StaysOnHost(page):
+            menu = _open_menu(page)
+            # A Menu button that shows and was not pressed, one that says it
+            # is open say, is a page this app does not know, so the Accounts
+            # menu is tried only on a page with no Menu button at all.
+            if menu is None and _menu_button(page) is None:
+                accounts = _open_accounts_menu(page, way)
+            # No control of the link's whole name showed before the press, so
+            # one that shows now came with the menu that was opened.
+            for _ in range(_MENU_SHOW_MS // 250 if menu is not None or accounts is not None else 0):
+                page.wait_for_timeout(250)
+                link = _documents_control(page)
+                if link is not None:
+                    break
     menu_pressed = menu is not None
     way["menu_pressed"] = menu_pressed
     way["documents_link_shown"] = link is not None
@@ -1002,14 +1011,20 @@ def goto_documents(page, way: Optional[dict] = None) -> bool:
     # that showed already, which no menu has to say is open.
     opener = accounts if accounts is not None else menu
     try:
-        # What the wait for a cover found is kept when the link is pressed
-        # too, for Diagnose and a stop after the press.
-        way.update(pressing.click_when_clear(
-            page, link, lambda: _documents_link_again(page, way),
-            check=lambda found: _still_the_link(found, opener, way), opener=opener,
-            css="%s, %s, [role=menuitem]" % (pressing.LINKS, pressing.BUTTONS),
-            what="the Statements & Documents link", words=_words(),
-            step="open the statements page"))
+        _press_is_safe(link, page)
+        with _StaysOnHost(page, document=True):
+            # What the wait for a cover found is kept when the link is pressed
+            # too, for Diagnose and a stop after the press.
+            way.update(pressing.click_when_clear(
+                page, link, lambda: _documents_link_again(page, way),
+                check=lambda found: _still_the_link(found, opener, way), opener=opener,
+                css="%s, %s, [role=menuitem]" % (pressing.LINKS, pressing.BUTTONS),
+                what="the Statements & Documents link", words=_words(),
+                step="open the statements page"))
+            for _ in range(_OPEN_MS // 500):
+                if _on_edocs(page.url or "") or looks_signed_out(page):
+                    break
+                page.wait_for_timeout(500)
     except _SignedOut:
         return False
     except pressing.Stop as stop:
@@ -1017,10 +1032,6 @@ def goto_documents(page, way: Optional[dict] = None) -> bool:
         # the press did not go through.
         stop.facts = {**way, **stop.facts}
         raise
-    for _ in range(_OPEN_MS // 500):
-        if _on_edocs(page.url or "") or looks_signed_out(page):
-            break
-        page.wait_for_timeout(500)
     dismiss_overlay(page)
     if looks_signed_out(page):
         return False
@@ -1064,15 +1075,17 @@ def _options(page, box):
 
 def _open_picker(page, box):
     """Open the account picker, or None when its entries did not show."""
-    if (box.get_attribute("aria-expanded") or "").lower() != "true":
-        pressing.click(page, box, css="[role=combobox]", what="the account picker",
-                       words=_words(), step="open the account picker")
-    for _ in range(10):
-        opts = _options(page, box)
-        if _first_visible(opts) is not None:
-            return opts
-        page.wait_for_timeout(300)
-    return None
+    with _StaysOnHost(page):
+        if (box.get_attribute("aria-expanded") or "").lower() != "true":
+            _press_is_safe(box)
+            pressing.click(page, box, css="[role=combobox]", what="the account picker",
+                           words=_words(), step="open the account picker")
+        for _ in range(10):
+            opts = _options(page, box)
+            if _first_visible(opts) is not None:
+                return opts
+            page.wait_for_timeout(300)
+        return None
 
 
 # What a closed picker says of the account it shows. The box's own text,
@@ -1148,7 +1161,8 @@ def _let_go_of_focus(page) -> None:
 def _close_picker(page, box) -> None:
     try:
         if (box.get_attribute("aria-expanded") or "").lower() == "true":
-            box.press("Escape", timeout=2000)
+            with _StaysOnHost(page):
+                box.press("Escape", timeout=2000)
     except Exception:
         pass
     _let_go_of_focus(page)
@@ -1260,10 +1274,11 @@ def choose_account(page, label: str) -> bool:
     if entry is None or not is_account_option(_label_of(entry)):
         _close_picker(page, box)
         return False
+    _press_is_safe(entry)
     # The list's answers, by their request, and which requests have been
     # read to their end. A response is heard once its headers come, before
     # the list it carries, so the list is waited for until its request ends.
-    statuses: dict = {}
+    answers: dict = {}
     ended: list = []
 
     def _is_list(req) -> bool:
@@ -1272,7 +1287,7 @@ def choose_account(page, label: str) -> bool:
     def on_response(res):
         try:
             if _is_list(res.request):
-                statuses[id(res.request)] = res.status
+                answers[id(res.request)] = res
         except Exception:
             pass
 
@@ -1284,7 +1299,7 @@ def choose_account(page, label: str) -> bool:
             pass
 
     def came() -> bool:
-        return bool(ended) and all(i in statuses for i in ended)
+        return bool(ended) and set(ended) == answers.keys()
 
     page.on("response", on_response)
     page.on("requestfinished", on_finished)
@@ -1305,8 +1320,9 @@ def choose_account(page, label: str) -> bool:
                 pass
     _let_go_of_focus(page)
     shown = _shown_account(page, box, labels)
-    if not came() or not all(200 <= s < 300 for s in statuses.values()) or \
+    if not came() or not all(200 <= a.status < 300 and _list_loaded(a) for a in answers.values()) or \
             (shown is not None and shown != label):
+        page._wellsfargo_period_unread = True
         raise pressing.no_answer("choose the account", "the account list had no answer",
                                  "Wells Fargo did not show the statements of the account "
                                  "chosen in the picker.")
@@ -1346,7 +1362,11 @@ class PeriodUnsafe(pressing.Stop):
 
 
 class PeriodLoadFailed(PeriodNotRead):
-    """The statements section showed a load error."""
+    """The list answer or the statements section showed a load error."""
+
+    def __init__(self, says):
+        super().__init__("the statements section showed a load error")
+        self.says = says
 
 
 def _not_read(reason: str) -> PeriodNotRead:
@@ -1451,8 +1471,8 @@ _PRESS_JS = """(el) => {
 
 
 def _press_is_safe(el, page=None) -> None:
-    """Check the control before pressing it. A period control can have a
-    bare "#" link. Pagination and document controls can link to Wells Fargo."""
+    """A picker or menu can have a bare "#" link. Pagination and document
+    controls can link to Wells Fargo."""
     from playwright.sync_api import Locator
 
     wait = {"timeout": _READ_MS} if isinstance(el, Locator) else {}
@@ -1491,14 +1511,26 @@ def _is_list_post(url: str, method: str, page_url: str) -> bool:
             and bool(_LIST_PATH_RE.fullmatch(parts.path)))
 
 
+def _list_loaded(answer) -> bool:
+    """A completed list request can report an error even with status 200.
+    Never keep the response or include its message in a stop."""
+    try:
+        body = intake.json_of(answer)
+    except Exception:
+        return False
+    return not (isinstance(body, dict) and
+                (body.get("error") or body.get("errors") or body.get("success") is False))
+
+
 class _StaysOnHost:
     """Pause requests from the statements tab, including each redirect.
-    A list press must stay on the page. A document press can open a PDF on
-    Wells Fargo, so only its GET navigations to those hosts may go through.
+    A list press must stay on the page. A documents link can open the
+    statements page or a PDF, by GET on Wells Fargo's hosts alone.
 
     A browser session checks navigation in every tab and holds the first
-    request from a new tab before the page event arrives. Only a picker
-    loading its statements can POST to a list endpoint on its own origin.
+    request from a new tab before the page event arrives. Only opening the
+    section or choosing an account or period can POST to a list endpoint
+    on its own origin.
     New tabs a list press opens are closed before the watch is lifted.
     See Santander Bank's _Watched for the browser's target ids.
     """
@@ -1618,7 +1650,12 @@ class _StaysOnHost:
         if "Document" in self.refused:
             raise _unsafe("a statement control tried to leave the page") from None
         if self.refused:
-            log.info("a statement control made %d refused requests", len(self.refused))
+            # A control can disappear even when its request never went
+            # through. Keep proven rows, but never call that list whole.
+            docs = getattr(self.page, "_wellsfargo_listing", None)
+            if not isinstance(docs, _Found):
+                raise _unsafe("a statement control made a refused request") from None
+            _tick(docs, "not_read")
         return False
 
 
@@ -1764,9 +1801,10 @@ def _close_quietly(page) -> None:
     only until this, so what is read next sees the page as it was."""
     try:
         if page.locator('[role="combobox"][aria-expanded="true"]').count():
-            page.keyboard.press("Escape")
-            page.wait_for_timeout(200)
-    except Exception:
+            with _StaysOnHost(page):
+                page.keyboard.press("Escape")
+                page.wait_for_timeout(200)
+    except (Exception, PeriodNotRead):
         pass
 
 
@@ -1800,18 +1838,14 @@ def _choose_period(page, wanted: str, account_box=None, labels=(), account: str 
         raise _not_read("the statement time period option changed")
     _press_is_safe(entry)
     before = _rows_text(page)
-    seen = {"ok": 0, "bad": 0}
+    seen = {"ok": 0, "bad": 0, "failed": 0}
     pending = []
 
     def own(url: str) -> bool:
-        # The address names this period. Recent statements has none of its own,
-        # so it is any list address that is not another offered year's.
-        path = url.split("?")[0].rstrip("/")
-        if "/edocs/documents/statement/list/" not in url:
-            return False
-        if wanted == _RECENT:
-            return not re.search(r"/period/(?:19|20)[0-9]{2}$", path)
-        return path.endswith("/period/" + wanted)
+        # Only the list for this period proves it. Recent is the default.
+        path = urlsplit(url).path
+        return (is_safe_url(url) and bool(_LIST_PATH_RE.fullmatch(path))
+                and path.endswith("/period/" + ("default" if wanted == _RECENT else wanted)))
 
     def begun(request) -> None:
         if own(request.url):
@@ -1820,7 +1854,10 @@ def _choose_period(page, wanted: str, account_box=None, labels=(), account: str 
     def finished(request) -> None:
         if request in pending:
             answer = request.response()
-            seen["ok" if answer is not None and answer.status == 200 else "bad"] += 1
+            if answer is None or answer.status != 200:
+                seen["bad"] += 1
+            else:
+                seen["ok" if _list_loaded(answer) else "failed"] += 1
             pending.remove(request)
 
     def lost(request) -> None:
@@ -1854,16 +1891,18 @@ def _choose_period(page, wanted: str, account_box=None, labels=(), account: str 
             if showed:
                 raise _picker_moved(showed)
             for _ in range(max(1, _SHOW_MS // 250)):
-                if seen["bad"] or loaded():
+                if seen["bad"] or seen["failed"] or loaded():
                     break
                 page.wait_for_timeout(250)
+            _check_period_load(page, seen["failed"])
             if seen["bad"] or not loaded():
                 raise _not_read("the statement period list did not load")
             watch.list_post = False
-            _check_period_load(page)
             if then is not None:
                 then()
-                if seen["bad"]:
+                if seen["failed"]:
+                    _check_period_load(page, True)
+                if seen["bad"] or pending:
                     raise _not_read("the statement period list had an error answer")
         page._wellsfargo_period_unread = False
     finally:
@@ -1889,13 +1928,14 @@ def _show_view(page, view: str, box=None, labels=(), account: str = "", then=Non
     return _choose_period(page, view, box, labels, account, then) or []
 
 
-def scroll_full_page(page, rounds: int = 8, delay_ms: int = 600) -> None:
+def scroll_full_page(page, rounds: int = 8, delay_ms: int = 600, watched: bool = False) -> None:
     try:
         for _ in range(rounds):
             page.mouse.wheel(0, 3000)
             page.wait_for_timeout(delay_ms)
-        page.keyboard.press("End")
-        page.wait_for_timeout(delay_ms)
+        with contextlib.nullcontext() if watched else _StaysOnHost(page):
+            page.keyboard.press("End")
+            page.wait_for_timeout(delay_ms)
     except Exception:
         pass
 
@@ -1904,7 +1944,7 @@ _MORE_RE = re.compile(r"^\s*(show|load|view|see)\s+(more|all|older)(\s+(bills?|s
                       r"^\s*(older|previous)\s+(bills?|statements?)\s*$", re.I)
 
 
-def expand_all(page, watched: bool = False) -> bool:
+def expand_all(page, watched: bool = False, before=None) -> bool:
     """Press each Show more that passes the checks. Every press is watched,
     in the opening view too. Return whether expansion reached its end."""
     whole = True
@@ -1922,6 +1962,8 @@ def expand_all(page, watched: bool = False) -> bool:
                 if not is_safe_control(label):
                     whole = False
                     continue
+                if before is not None:
+                    before()
                 _press_is_safe(loc.first, page)
                 with contextlib.nullcontext() if watched else _StaysOnHost(page):
                     loc.first.click()
@@ -2429,46 +2471,50 @@ def collect_download_docs(page, only=()) -> List[RawDoc]:
     expanded, scrolled or read, and only the entries it names are chosen,
     in the picker's order. An entry it does not name is never pressed and
     its list is never read, the account the page shows first among them."""
-    if only:
-        return _collect_chosen(page, list(only))
-    opening = _Found()
-    with _keeping(opening):
-        # Keep visible rows if an opening link stops the list.
-        if _first_visible(page.get_by_role("link", name=_MORE_RE)) is not None:
-            _, opening_labels = account_picker(page)
-            if len(opening_labels) <= 1 and not _period_unread(page):
-                shown = _opening_period(page, opening)
-                _add_documents(opening, _survey(page), "", shown)
-        whole = expand_all(page)
     docs = _Found()
-    with _keeping(docs):
-        if whole is False:
-            _tick(docs, "not_read")      # a Show more that was not pressed withheld rows
-        scroll_full_page(page)
-        _box, labels = account_picker(page)
-        docs.accounts = {"only_accounts": False, "picker_entries": len(labels),
-                         "chosen": len(labels)}
+    with _keeping(page, docs):
+        box, labels = account_picker(page)
+        _no_twins(labels)
+        chosen = _chosen_accounts(labels, list(only)) if only else labels
+        docs.accounts = {"only_accounts": bool(only), "picker_entries": len(labels),
+                         "chosen": len(chosen)}
         if len(labels) <= 1:
+            # A button may reveal another button or a link. Keep the latest
+            # good look until expansion ends, then count rows just once.
+            def remember():
+                visible = _Found()
+                shown = _opening_period(page, visible)
+                _add_opening(page, visible, _survey(page), "", shown)
+                if visible:
+                    docs[:] = visible
+
+            if expand_all(page, before=remember) is False:
+                _tick(docs, "not_read")
+            scroll_full_page(page)
             shown = _opening_period(page, docs)
+            docs.clear()
             _add_opening(page, docs, _survey(page), "", shown)
-            _read_extras(page, docs, _box, labels, "", shown)
+            _read_extras(page, docs, box, labels, "", shown)
         else:
-            _no_twins(labels)
-            for label in labels:
+            for label in chosen:
                 _choose(page, label)
-                _read_account(page, docs, _box, labels, label)
+                _read_account(page, docs, box, labels, label)
     _say_what_was_left(docs)
     return docs
 
 
 @contextlib.contextmanager
-def _keeping(docs):
-    """A run that stops while it reads still hands over what it found."""
+def _keeping(page, docs):
+    """Count refused requests throughout one listing, including the picker.
+    A run that stops while it reads still hands over what it found."""
+    page._wellsfargo_listing = docs
     try:
         yield
     except pressing.Stop as stop:
         stop.partial = docs
         raise
+    finally:
+        del page._wellsfargo_listing
 
 
 def _no_twins(labels) -> None:
@@ -2496,7 +2542,9 @@ _NO_STATEMENTS_RE = re.compile(
     r"(?:available|found|to\s+show)(?:\s+for\s+(?:this|the\s+selected)\s+(?:time\s+)?period)?\.?",
     re.I)
 _LOAD_FAILED_RE = re.compile(
-    r"could\s*n[o']?t|unable|error|try\s+again|went\s+wrong|unavailable|not\s+available\s+right", re.I)
+    r"\b(?:could\s*n[o']?t|unable to|failed to)\b|"
+    r"^error\b|\berror (?:loading|retrieving|occurred)\b|\b(?:there was|encountered) an error\b|"
+    r"\b(?:try again|went wrong|unavailable|not available right)\b", re.I)
 # The only words of a message that go into a failure file, none of them a
 # name, so a nickname or a number has nothing to pass through.
 _SAFE_WORDS = frozenset((
@@ -2513,14 +2561,14 @@ def _section(page):
     return section if section.count() == 1 else None
 
 
-def _says_so(page) -> dict:
+def _says_so(page) -> Optional[dict]:
     """What the statements section says on its own, never the rest of the
     page: whether it has an alert, a message that is a statement of there
     being none, a message of an error, and how many words and which of the
     safe ones its messages hold."""
     section = _section(page)
     if section is None:
-        raise _not_read("the statements section could not be read")
+        return None
     texts = [" ".join(line.split()) for line in section.inner_text(timeout=_READ_MS).splitlines()]
     texts = [line for line in texts if line and not _PERIOD_PICKER_RE.fullmatch(line)]
     # The words of a document's own control are the document's, not a message.
@@ -2532,14 +2580,23 @@ def _says_so(page) -> dict:
     words = [w for text in texts for w in re.findall(r"[a-z']+", text.lower())]
     return {"alert": alert,
             "none": any(_NO_STATEMENTS_RE.fullmatch(text) for text in texts),
-            "error": alert or any(_LOAD_FAILED_RE.search(text) for text in texts),
+            "error": alert or any(_LOAD_FAILED_RE.search(text) for text in texts
+                                  if not text.lower().startswith("if ")),
             "words": len(words), "kept": [w for w in words if w in _SAFE_WORDS][:20]}
 
 
-def _check_period_load(page) -> None:
-    if _section(page) is not None and _says_so(page)["error"]:
+def _check_period_load(page, failed=False) -> Optional[dict]:
+    says = _says_so(page)
+    if failed or (says and says["error"]):
         page._wellsfargo_period_unread = True
-        raise PeriodLoadFailed("the statements section showed a load error")
+        raise PeriodLoadFailed(says)
+    return says
+
+
+def _keep_message(docs, says) -> None:
+    if says:
+        docs.evidence = (getattr(docs, "evidence", []) + [{
+            "alert": says["alert"], "words": says["words"], "kept": says["kept"]}])[:5]
 
 
 def unproven_periods(docs) -> tuple:
@@ -2574,7 +2631,11 @@ def _soft(docs, exc) -> None:
     of another account and a press that went on after it began are not."""
     if _is_hard(exc):
         raise exc
-    _tick(docs, "failed" if isinstance(exc, PeriodLoadFailed) else "not_read")
+    if isinstance(exc, PeriodLoadFailed):
+        _tick(docs, "failed")
+        _keep_message(docs, exc.says)
+    else:
+        _tick(docs, "not_read")
     log.info("a statement period was not read: %s", type(exc).__name__)
 
 
@@ -2584,29 +2645,26 @@ def _check_site(page) -> None:
         raise _unsafe("the tab left the statements page")
 
 
-def _judge_view(page, docs, look) -> None:
-    """What the statements section says about a period, read before any
-    document in it is accepted, so a tax form beside an error message does not
-    hide the error. A period that shows no statement counts as empty only
-    when the section says it has none."""
-    says = _says_so(page)
-    if says["error"]:
-        _tick(docs, "failed")
-    elif look.unread or look.unsure or look.held:
+def _add_view(page, docs, look, label, period) -> None:
+    """Check the list before keeping even a single row. Without a period
+    picker there need not be a statements section or an empty message."""
+    says = _check_period_load(page)
+    if _period_unread(page):
+        raise _not_read("the statement period list did not load")
+    _add_documents(docs, look, label, period)
+    if not period:
+        return
+    if not says or look.unread or look.unsure or look.held:
         _tick(docs, "not_read")
         return
-    else:
-        handle = _section(page).element_handle(timeout=_READ_MS)
-        controls = _bill_controls(page)
-        if any(seen.kind == "statement"
-               and controls.nth(seen.index).evaluate("(el, sec) => sec.contains(el)", handle)
-               for seen in look):
-            return
-        if says["none"]:
-            return
-        _tick(docs, "empty")
-    docs.evidence = (getattr(docs, "evidence", []) + [{
-        "alert": says["alert"], "words": says["words"], "kept": says["kept"]}])[:5]
+    handle = _section(page).element_handle(timeout=_READ_MS)
+    controls = _bill_controls(page)
+    if says["none"] or any(seen.kind == "statement"
+                           and controls.nth(seen.index).evaluate("(el, sec) => sec.contains(el)", handle)
+                           for seen in look):
+        return
+    _tick(docs, "empty")
+    _keep_message(docs, says)
 
 
 def _read_extras(page, docs, box, labels, label: str, shown: str) -> None:
@@ -2636,7 +2694,7 @@ def _read_extras(page, docs, box, labels, label: str, shown: str) -> None:
         def read() -> None:
             if expand_all(page, True) is False:
                 raise _not_read("a Show more in the period's view did not go through")
-            scroll_full_page(page)
+            scroll_full_page(page, watched=True)
             looked.append(_survey(page))
             showed = _unproven(page, box, labels, expected)
             if showed:
@@ -2654,8 +2712,7 @@ def _read_extras(page, docs, box, labels, label: str, shown: str) -> None:
             if period != _RECENT and any(seen.kind == "statement"
                                          and not seen.iso.startswith(period + "-") for seen in look):
                 raise _not_read("the statement dates do not match the chosen period")
-            _add_documents(docs, look, label, period)
-            _judge_view(page, docs, look)
+            _add_view(page, docs, look, label, period)
         except soft as exc:
             _soft(docs, exc)
             _close_quietly(page)
@@ -2696,15 +2753,10 @@ def _read_account(page, docs: _Found, box, labels, label: str) -> None:
 
 
 def _add_opening(page, docs, look, label, shown) -> None:
-    if _period_unread(page):
-        _tick(docs, "not_read")
-        return
-    _add_documents(docs, look, label, shown)
-    if shown:
-        try:
-            _judge_view(page, docs, look)
-        except (PeriodNotRead, _playwright_error()) as exc:
-            _soft(docs, exc)
+    try:
+        _add_view(page, docs, look, label, shown)
+    except (PeriodNotRead, _playwright_error()) as exc:
+        _soft(docs, exc)
 
 
 def _opening_period(page, docs) -> str:
@@ -2720,13 +2772,9 @@ def _opening_period(page, docs) -> str:
         return ""
 
 
-def _collect_chosen(page, only: list) -> List[RawDoc]:
-    """The documents of the accounts only_accounts names, and of no other
-    (#221). The picker's entries are read first, the one press being the
-    one that opens the picker, as it always was. Every last four has to be
-    the last four of exactly one entry, or nothing is chosen and nothing
-    is read. Stops and the log say counts only, never a label or a digit."""
-    box, labels = account_picker(page)
+def _chosen_accounts(labels, only: list) -> list:
+    """Only the accounts named in only_accounts, in the picker's order.
+    Every last four has to name exactly one entry before any is chosen."""
     if len(labels) <= 1:
         raise pressing.Stop("read the accounts", "the page showed no picker of several accounts", [
             "only_accounts in this app's config.json is set, and no account picker of "
@@ -2735,7 +2783,6 @@ def _collect_chosen(page, only: list) -> List[RawDoc]:
             "at the window and run this again. For a sign-in of one account, leave "
             "only_accounts empty, []."],
             {"picker_entries": len(labels)})
-    _no_twins(labels)
     tails = [account_tail(label) for label in labels]
     if any(tails.count(want) != 1 for want in only):
         raise pressing.Stop("read the accounts", "the picker has no account ending in a number given in the settings", [
@@ -2746,15 +2793,7 @@ def _collect_chosen(page, only: list) -> List[RawDoc]:
             {"picker_entries": len(labels), "only_accounts": len(only)})
     chosen = [label for label in labels if account_tail(label) in only]
     log.info("%d of %d accounts in the picker chosen by only_accounts", len(chosen), len(labels))
-    docs = _Found()
-    docs.accounts = {"only_accounts": True, "picker_entries": len(labels),
-                     "chosen": len(chosen)}
-    with _keeping(docs):
-        for label in chosen:
-            _choose(page, label)
-            _read_account(page, docs, box, labels, label)
-    _say_what_was_left(docs)
-    return docs
+    return chosen
 
 
 def _say_what_was_left(docs: _Found) -> None:
@@ -3474,8 +3513,10 @@ def survey(page, dwell_ms: int = 4000, max_follow: int = 6) -> dict:
                     continue
                 before = page.url
                 tabs_before = set(page.context.pages)
-                link.click(timeout=5000)
-                page.wait_for_timeout(dwell_ms)
+                _press_is_safe(link, page)
+                with _StaysOnHost(page, document=True):
+                    link.click(timeout=5000)
+                    page.wait_for_timeout(dwell_ms)
                 # A control that opened a new tab (a document vendor behind
                 # a single sign-on, a PDF) is surveyed there, then the tab
                 # is closed. Off the provider's hosts it is still recorded,

@@ -114,7 +114,7 @@ def on_this_machine(monkeypatch):
     """The page is set here rather than opened at wellsfargo.com, and it has
     nothing to expand or scroll."""
     monkeypatch.setattr(site, "goto_documents", lambda pg: True)
-    monkeypatch.setattr(site, "expand_all", lambda pg: None)
+    monkeypatch.setattr(site, "expand_all", lambda pg, before=None: None)
     monkeypatch.setattr(site, "scroll_full_page", lambda pg, *a, **k: None)
 
 
@@ -1382,6 +1382,7 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, capsys, mode
     monkeypatch.setattr(site, "expand_all", REAL_EXPAND)
     monkeypatch.setattr(site, "account_picker", lambda page: (None, []))
     monkeypatch.setattr(site, "_find_picker", lambda page: None)
+    monkeypatch.setattr(site, "_section", lambda page: None)
     row = site._Seen(index=0, name=STATEMENT, href="", iso=DAY, kind="statement", row=1)
     monkeypatch.setattr(site, "_survey", lambda page: site._Survey([row]))
 
