@@ -44,9 +44,12 @@ each list by its own address and follows verified account tab links. It
 waits for rows to settle, scrolls the list so rows that load on scrolling
 appear, and reads them. You can apply ING's maximum-period filter yourself
 when prompted. The app checks the response and reads the table it puts on
-screen. Each filtered download lookup uses a fresh response from you
-applying the filter, with no reload. It checks that the list's metadata and
-row order remain the same. A successful fetch may mark that row as read.
+screen. The filter stays confirmed while the same account's Postbox or
+archive remains open. If a second link is needed, reload that view once
+when prompted. PaperPull verifies that the reload is a GET of the same
+ten-year list, then uses that exact GET to refresh the links. It checks
+that the list's metadata and row order remain the same. A successful
+fetch may mark that row as read.
 When unread documents are included, only that change is accepted in the
 next response. Each PDF is fetched with a GET from inside the signed-in
 page, so the session cookies stay in the browser. A ZIP holding one PDF is
@@ -146,11 +149,13 @@ card, never the whole number and never the subject.
 - For ten years of documents, use the CLI so you can see the prompts.
   When prompted during discovery, clear search, choose all accounts and
   document types, select the maximum period and press Filter anwenden
-  yourself within ten seconds. Leave it alone to use ING's default range.
-  For each filtered download and any retry, apply the filter when asked.
-  You have up to two minutes for each of those prompts. Leave the bank tab
-  alone between prompts. PaperPull uses the resulting table directly and
-  stops if it cannot verify the list. Your existing date settings
+  yourself within fifteen seconds. Leave it alone to use ING's default range.
+  Apply the filter again when a download group opens another account or
+  view. When asked to confirm a reload, press Ctrl+F5 yourself in the same
+  view and cancel any form resubmission prompt. You have up to two minutes
+  for each download prompt. Leave the bank tab alone between prompts.
+  PaperPull stops if the reload loses the filter or the list cannot be
+  verified. Your existing date settings
   (`--year`, `--start-date`, `--end-date`, `default_start_date`) still
   determine which documents are recorded and downloaded.
 - `read_marked_account_row`, `false` by default. Turn it on only if your

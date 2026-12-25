@@ -102,6 +102,8 @@ class TabbedBank(Bank):
         self.answer = None
 
     def goto(self, url, **kw):
+        if self.list_session is not None:
+            return super().goto(url, **kw)
         m = TAB_HREF.search(urlsplit(url).query) if urlsplit(url).query else None
         area = site._list_area(url)
         if m and area:

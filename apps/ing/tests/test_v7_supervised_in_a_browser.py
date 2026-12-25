@@ -34,7 +34,7 @@ def rows(version, read_first=False, changed=False):
 
 @pytest.fixture
 def synthetic(monkeypatch):
-    state = {"version": 0, "read_first": False, "changed": False}
+    state = {"version": 0, "read_first": False, "changed": False, "filtered": False}
     requests = []
     site.remember_home("")
     # A shorter poll for static synthetic HTML. No guard is bypassed.
@@ -55,7 +55,8 @@ def synthetic(monkeypatch):
                 route.fulfill(content_type="text/xml", body="<ok/>")
             elif request.method == "GET":
                 fields = dict(FIELDS)
-                fields["erweiterterFilter:zeitraum:zeitraum"] = "MONATE12"
+                if not state["filtered"]:
+                    fields["erweiterterFilter:zeitraum:zeitraum"] = "MONATE12"
                 inputs = "".join('<input name="%s" value="%s">' % item
                                  for item in fields.items())
                 route.fulfill(content_type="text/html; charset=utf-8",
@@ -118,7 +119,7 @@ def test_holder_filter_keeps_the_callback_address_without_reloading(synthetic):
 
 
 @pytest.mark.parametrize("scenario", ["unchanged", "read_first", "changed"])
-def test_browser_reads_a_fresh_holder_response_without_reloading(synthetic, scenario):
+def test_browser_reads_a_fresh_response_from_the_confirmed_get(synthetic, scenario):
     page, state, requests, holder, filter_action = synthetic
     config = {"include_unread": True, "read_archive": False}
     holder(filter_action)
@@ -127,22 +128,26 @@ def test_browser_reads_a_fresh_holder_response_without_reloading(synthetic, scen
     key = site._view_key(page, "postbox", "", config)
     row = {"source": "postbox", "tab": ""}
     site._listing.update(page=page, rows=[row], key=site._listing_key(config),
-                         manual_views={key: area["manual_sample"]})
-    # The holder reapplies the filter in the open account for downloads.
+                         manual_views={key: area["manual_sample"]},
+                         manual_on_screen=(key, area["manual_view"]))
+
+    def reload_filtered():
+        state["filtered"] = True
+        page.reload(wait_until="domcontentloaded")
+        state["changed"] = scenario == "changed"
+
     with site.guarded_download_batch(page, config):
         site.activate_guarded_download_area(page, "postbox", "", config)
         first = site._read_area(page, "postbox", config)
+        holder(reload_filtered)
         if scenario == "read_first":
             site._guarded_batch["view"]["read_row"] = 0
             state["read_first"] = True
         if scenario == "changed":
-            state["changed"] = True
             with pytest.raises(site.ListStopped, match="filtered list changed"):
                 site._read_area(page, "postbox", config)
         else:
             second = site._read_area(page, "postbox", config)
             assert [r["unread"] for r in second["rows"]] == [scenario != "read_first", True]
             assert first["rows"][0]["hrefs"] != second["rows"][0]["hrefs"]
-    plain = site.URLS["documents"]
-    assert requests == [("GET", ADDRESS), ("POST", ADDRESS), ("GET", plain),
-                        ("POST", plain), ("POST", plain)]
+    assert requests == [("GET", ADDRESS), ("POST", ADDRESS), ("GET", ADDRESS), ("GET", ADDRESS)]

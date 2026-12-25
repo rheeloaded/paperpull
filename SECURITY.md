@@ -335,12 +335,13 @@ The `.gitignore` already blocks all of the following. Do not override it.
     PaperPull observes the account holder's own maximum-period filter request.
     It checks that the matched main-frame response finishes and replaces the
     table on the same account and browser document with the expected filter
-    fields. Each filtered download lookup uses a fresh response from the
-    holder, reads the links shown in the resulting table and checks the list
-    metadata and order. If downloading marks a row read, only the change to
-    the row just saved is accepted in the next response. PaperPull never
-    presses or submits the filter, reloads its address for confirmation or
-    saves filter request bodies.
+    fields. For later links in the same account and view, the holder
+    confirms a reload that preserves the full ten-year list. PaperPull
+    repeats only the exact bodyless GET to the ING banking host and refuses
+    redirects before they are followed. It verifies the same account,
+    filter, list metadata and order before taking a link. If downloading
+    marks a row read, only the change to the row just saved is accepted.
+    PaperPull never presses or submits the filter or saves its request body.
 - **Every browser starts inside its sandbox.** A browser an app starts
   itself goes through the core, which always asks for Chromium's sandbox,
   refuses any setting that would turn it off, takes no switch it has not

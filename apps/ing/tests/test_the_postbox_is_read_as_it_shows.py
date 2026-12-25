@@ -83,6 +83,8 @@ class Page(SupervisedPage):
         self.init_supervised()
 
     def goto(self, url, **_):
+        if self.list_session is not None:
+            return self.list_session.navigate(url)
         self.gotos.append(url)
         self.version += 1
         self.url = self.lands.get(url, url)
@@ -703,28 +705,28 @@ def versioned(page):
 
 def test_a_link_that_answers_with_a_page_is_read_again_from_the_list_opened_afresh(tmp_path):
     page = Page(url=OBLIGO, areas={"postbox": versioned})
-    page.files[f"{POSTBOX}?5-1.-rows-0-download"] = file_answer(pdf("d1"))
+    page.files[f"{POSTBOX}?4-1.-rows-0-download"] = file_answer(pdf("d1"))
     assert fetch_one(page, tmp_path / "doc.pdf")
     assert (tmp_path / "doc.pdf").read_bytes() == pdf("d1")
-    # The listing opens the list, then each try at the document opens it
-    # afresh before its link is read, the second after the first answered
-    # with a page.
-    assert page.fetched == [f"{POSTBOX}?4-1.-rows-0-download", f"{POSTBOX}?5-1.-rows-0-download"]
-    assert page.gotos == [POSTBOX, POSTBOX]
-    assert len(page.manual_filters) == 3
+    # The first link comes from the holder's filter and the retry comes
+    # from the guarded GET after the holder's reload.
+    assert page.fetched == [f"{POSTBOX}?2-1.-rows-0-download", f"{POSTBOX}?4-1.-rows-0-download"]
+    assert page.gotos == [POSTBOX]
+    assert len(page.manual_filters) == 1
+    assert page.list_requests == [{"method": "GET", "url": POSTBOX}]
 
 
 def test_each_document_reads_its_link_from_its_list_opened_afresh(tmp_path):
     # A link read from the page an earlier document left on screen may name
     # its row by a place in the list that has moved since.
     page = Page(url=POSTBOX, areas={"postbox": versioned})
-    page.files[f"{POSTBOX}?4-1.-rows-0-download"] = file_answer(pdf("d1"))
+    page.files[f"{POSTBOX}?2-1.-rows-0-download"] = file_answer(pdf("d1"))
     site._all_rows(page, {"read_archive": False}, fresh=True)
     page.gotos.clear()
     assert fetch_one(page, tmp_path / "doc.pdf")
-    assert page.gotos == [POSTBOX]
-    assert len(page.manual_filters) == 2
-    assert page.fetched == [f"{POSTBOX}?4-1.-rows-0-download"]
+    assert page.gotos == []
+    assert len(page.manual_filters) == 1
+    assert page.fetched == [f"{POSTBOX}?2-1.-rows-0-download"]
 
 
 @pytest.mark.parametrize("second_link", ["fresh", "unchanged", "already requested"])
@@ -760,8 +762,9 @@ def test_only_the_next_document_needs_a_new_filtered_link(tmp_path, second_link)
                                        category=site.ACCOUNT, number_rows=numbered, config=config)
             assert page.fetched == [first] and not output.exists()
         assert (tmp_path / "a.pdf").read_bytes() == pdf("a")
-    assert len(page.manual_filters) == 3
-    assert page.gotos == [POSTBOX, POSTBOX]
+    assert len(page.manual_filters) == 1
+    assert page.gotos == [POSTBOX]
+    assert page.list_requests == [{"method": "GET", "url": POSTBOX}]
 
 
 def test_a_filtered_download_does_not_request_the_account_callback_again(tmp_path):
@@ -772,10 +775,81 @@ def test_a_filtered_download_does_not_request_the_account_callback_again(tmp_pat
 
     assert fetch_one(page, tmp_path / "doc.pdf")
 
-    assert len(page.manual_filters) == 2
+    assert len(page.manual_filters) == 1
     assert page.url == callback
-    assert page.gotos == [POSTBOX, POSTBOX]
+    assert page.gotos == [POSTBOX]
+    assert page.list_requests == []
     assert len(page.fetched) == 1 and page.fetched[0] != callback
+
+
+@pytest.mark.parametrize("failure", [None, "reordered", "shortened", "redirect",
+                                     "refused", "unexpected answer", "foreign host",
+                                     "POST", "body", "changed query"])
+def test_filtered_downloads_reuse_only_the_confirmed_get(tmp_path, failure):
+    address = POSTBOX + "?x=filtered%2Dlist&x=second"
+    subjects = [f"Kontoauszug {n}/2026" for n in (1, 2, 3)]
+
+    def listing(page):
+        rows = [row(subject=subject, hrefs=[f"{POSTBOX}?{page.version}-1.-rows-{n}-download"])
+                for n, subject in enumerate(subjects)]
+        return look(*(rows[::-1] if failure == "reordered" and page.list_requests else rows))
+
+    page = Page(areas={"postbox": listing})
+    page.lands[POSTBOX] = address
+    # Respond to any synthetic PDF link. The requested version is checked below.
+    page.files = {f"{POSTBOX}?{version}-1.-rows-{n}-download": file_answer(pdf(str(n)))
+                  for version in range(1, 10) for n in range(3)}
+    config = {"read_archive": False}
+    site._all_rows(page, config, fresh=True)
+    page.refresh_shortened = failure == "shortened"
+    if failure in ("redirect", "refused"):
+        page.refresh_status = 302 if failure == "redirect" else 403
+    if failure == "unexpected answer":
+        page.refresh_content_type = "text/xml"
+    page.refresh_request = {
+        "foreign host": {"url": address.replace("banking.ing.de", "elsewhere.example")},
+        "POST": {"method": "POST"},
+        "body": {"hasPostData": True},
+        "changed query": {"url": address + "&extra=1"},
+    }.get(failure, {})
+
+    def download(n):
+        return site.download_document(page, subjects[n], "2026-01-31", tmp_path / f"{n}.pdf",
+                                      category=site.ACCOUNT, number_rows=numbered, config=config)
+
+    with site.guarded_download_batch(page, config):
+        site.activate_guarded_download_area(page, "postbox", "", config)
+        assert download(0)
+        first_version = page.version
+        if failure is None:
+            assert download(1) and download(2)
+        else:
+            with pytest.raises(site.ListStopped):
+                download(1)
+            assert not (tmp_path / "1.pdf").exists()
+
+    assert page.manual_filters == [("postbox", "")]
+    assert page.manual_gets == [address]
+    accepted = 2 if failure is None else 0 if page.refresh_request else 1
+    assert page.list_requests == [{"method": "GET", "url": address}] * accepted
+    if failure in ("redirect", "refused", "unexpected answer"):
+        # Only the holder's reload reached the page after the first download.
+        assert page.version == first_version + 1
+    assert len(page.fetched) == (3 if failure is None else 1)
+    assert len(set(page.fetched)) == len(page.fetched)
+    assert "rows" not in site._listing
+
+
+def test_the_optional_filter_wait_gives_the_holder_fifteen_seconds(monkeypatch):
+    page = Page(areas={"postbox": look(row())})
+    original = page.expect_response
+
+    def expect_response(matching, timeout):
+        assert timeout == 15000
+        return original(matching, timeout)
+
+    monkeypatch.setattr(page, "expect_response", expect_response)
+    assert site._read_area(page, "postbox", just_opened=True, manual=True)["rows"]
 
 
 def test_a_document_that_twice_answers_with_a_page_fails_and_saves_nothing(tmp_path):

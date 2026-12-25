@@ -16,6 +16,7 @@ else:
 sys.path[:0]=[str(HERE),str(CORE)]
 import ing_site as site
 import ing_docs as docs
+from supervised_page import Element, SupervisedPage
 from paperpull_core.run_reporting import ListNotRead
 from pypdf import PdfWriter, PdfReader
 
@@ -30,7 +31,7 @@ def raw_area(rows):
     return {"table_present":True,"settled":True,"truncated":False,"pagination":0,
             "empty":not rows,"rows":rows}
 
-class Bank:
+class Bank(SupervisedPage):
     def __init__(self):
         # two indistinguishable metadata in Postbox/archive on purpose;
         # globally numbered as two occurrences, not one each.
@@ -43,6 +44,17 @@ class Bank:
         self.active=("postbox",""); self.origin=1; self.url=site.URLS["documents"]
         self.filters=[]; self.fetches=[]; self.history=[]; self.fail_activate=None; self.changed=None
         self.fail_fetch=None; self.read_effect=None
+        self.init_supervised()
+    @property
+    def version(self):
+        return self.origin
+    @version.setter
+    def version(self, value):
+        self.origin = value
+    def goto(self, url, **_):
+        return self.list_session.navigate(url)
+    def wait_for_timeout(self, _ms):
+        pass
     def move(self,source,tab):
         self.active=(source,tab); self.origin+=1; self.url=site._AREAS[source]+f"?{self.origin}"
     def accounts(self,page,source,*,require_readable=False):
@@ -62,6 +74,7 @@ class Bank:
         if self.fail_activate==self.active and self.filters.count(self.active)>1:
             raise site.ListStopped("simulated filter confirmation failure")
         self.origin+=1; self.url=site._AREAS[source]+f"?{self.origin}"
+        self.maximum_address = self.url
         if self.changed==self.active and self.filters.count(self.active)>1:
             self.lists[self.active].append(candidate("unexpected"))
         element = MagicMock()
@@ -108,7 +121,9 @@ class Flow(unittest.TestCase):
             "_enter_account":self.bank.enter,"_manual_identity":self.bank.identity,
             "_manual_view_matches":self.bank.matches,"_manual_refresh":self.bank.refresh,
             "_look":self.bank.look,"_fetch":self.bank.fetch,
-            "_document_origin":lambda p:self.bank.origin,"_filter_is_max":lambda p:True,
+            "_document_origin":lambda p:self.bank.origin,
+            "_filter_is_max":lambda p:p.maximum_address == p.url,
+            "_list_element":Element,
             "looks_signed_out":lambda p:False,"detect_security_challenge":lambda p:None,
             "ensure_statements":lambda p:True,
         }.items(): self.stack.enter_context(patch.object(site,name,value))
@@ -128,7 +143,7 @@ class Flow(unittest.TestCase):
         self.assertEqual(len(list(self.out.rglob("*.pdf"))),6)
         self.assertEqual({PdfReader(p).metadata.subject for p in self.out.rglob("*.pdf")},
                          {"document "+x for x in ("p1","p2","a1","a2","c1","c2")})
-        self.assertEqual(len(self.bank.filters),10)
+        self.assertEqual(len(self.bank.filters),8)
         self.bank.fetches.clear()
         self.assertEqual(self.run_app("--all","--yes"),0)
         self.assertFalse(self.bank.fetches)
@@ -148,7 +163,26 @@ class Flow(unittest.TestCase):
             "Home": {"document p1", "document p2", "document a1", "document a2"},
             "Child": {"document c1", "document c2"},
         })
-        self.assertEqual(len(self.bank.filters), 10)
+        self.assertEqual(len(self.bank.filters), 8)
+
+    def test_switching_holder_or_view_confirms_the_new_filter(self):
+        self.assertEqual(self.run_app("--all", "--yes"), 0)
+
+        self.assertEqual(self.bank.history[4:], [
+            ("filter", ("postbox", "Child")), ("fetch", ("postbox", "Child")),
+            ("filter", ("postbox", "")), ("fetch", ("postbox", "")), ("fetch", ("postbox", "")),
+            ("filter", ("archive", "")), ("fetch", ("archive", "")), ("fetch", ("archive", "")),
+            ("filter", ("archive", "Child")), ("fetch", ("archive", "Child")),
+        ])
+
+    def test_a_refused_refresh_leaves_the_listing_incomplete(self):
+        self.bank.refresh_status = 403
+        with self.assertRaises(ListNotRead):
+            self.run_app("--all", "--yes")
+        self.assertEqual(self.bank.fetches, ["c1", "p2"])
+        self.assertEqual(len(list(self.out.rglob("*.pdf"))), 2)
+        self.assertFalse(json.loads((self.out / "last-listing.json").read_text())["complete"])
+        self.assertIsNone(site._guarded_batch)
 
     def test_filtered_group_stops_if_the_holder_leaves_ing(self):
         activate = site.activate_guarded_download_area
@@ -229,7 +263,7 @@ class Flow(unittest.TestCase):
         self.cfg.write_text(json.dumps(cfg))
         self.assertEqual(self.run_app("--all","--yes"),0)
         self.assertEqual(set(self.bank.fetches),{"p1","p2","a1","a2","c1","c2"})
-        self.assertEqual(len(self.bank.filters),10)
+        self.assertEqual(len(self.bank.filters),8)
     def test_native_exact_range(self):
         self.assertEqual(self.run_app("--all","--yes","--start-date","2026-02-01","--end-date","2026-02-28"),0)
         self.assertEqual(self.bank.fetches,["p2"])

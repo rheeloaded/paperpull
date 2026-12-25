@@ -16,20 +16,72 @@ FORM = dict(FIELDS, **{"erweiterterFilter:filtern": "1"})
 
 
 class Request:
-    def __init__(self, address, frame):
+    def __init__(self, address, frame, method="POST"):
         self.url = address
-        self.method = "POST"
+        self.method = method
         self.frame = frame
-        self.resource_type = "xhr"
-        self.post_data = urlencode(FORM)
+        self.resource_type = "xhr" if method == "POST" else "document"
+        self.post_data = urlencode(FORM) if method == "POST" else None
         self.redirected_from = None
+
+    def is_navigation_request(self):
+        return self.resource_type == "document"
 
 
 class Response:
     def __init__(self, req):
         self.request, self.url = req, req.url
         self.status = 200
-        self.headers = {"content-type": "text/xml"}
+        self.from_service_worker = False
+        self.headers = {"content-type": "text/xml" if req.method == "POST" else "text/html"}
+
+
+class ListGetSession:
+    def __init__(self, page):
+        self.page = page
+        self.events = {}
+        self.decision = None
+
+    def on(self, name, callback):
+        assert name not in self.events
+        self.events[name] = callback
+
+    def send(self, command, args=None):
+        if command == "Page.getFrameTree":
+            return {"frameTree": {"frame": {"id": self.page.main_frame}}}
+        if command in ("Fetch.continueRequest", "Fetch.failRequest"):
+            self.decision = command
+            return
+        assert command in ("Network.enable", "Network.setCacheDisabled", "Network.setBypassServiceWorker", "Fetch.enable",
+                           "Fetch.disable", "Network.disable", "Page.stopLoading")
+
+    def detach(self):
+        self.page.list_session = None
+
+    def navigate(self, address):
+        page = self.page
+        request = {"method": "GET", "url": address}
+        event = {"frameId": page.main_frame, "resourceType": "Document", "requestId": "req",
+                 "networkId": "net", "request": dict(request, **page.refresh_request)}
+        self.events["Fetch.requestPaused"](event)
+        if self.decision != "Fetch.continueRequest":
+            raise RuntimeError("fixture request refused")
+        page.list_requests.append(event["request"])
+        self.decision = None
+        headers = [{"name": "Content-Type", "value": page.refresh_content_type}]
+        self.events["Fetch.requestPaused"](dict(event, responseStatusCode=page.refresh_status,
+                                               responseHeaders=headers))
+        if self.decision != "Fetch.continueRequest":
+            raise RuntimeError("fixture response refused")
+        self.events["Network.responseReceived"]({
+            "requestId": "net", "type": "Document",
+            "response": {"url": address, "status": page.refresh_status}})
+        page.version += 1
+        if page.refresh_shortened:
+            page.maximum_address = None
+        response = Response(Request(address, page.main_frame, "GET"))
+        response.headers["content-type"] = page.refresh_content_type
+        return response
 
 
 class Element:
@@ -45,12 +97,20 @@ class SupervisedPage:
     main_frame = "main"
 
     def init_supervised(self):
+        self.context = self
         self.listeners = {}
         self.table_epoch = 0
         self.maximum_address = None
         self.manual_filters = []
         self.apply_filter = True
         self.finish_filter = True
+        self.manual_gets = []
+        self.list_session = None
+        self.list_requests = []
+        self.refresh_status = 200
+        self.refresh_content_type = "text/html"
+        self.refresh_shortened = False
+        self.refresh_request = {}
 
     def supervised_evaluate(self, js, arg=None):
         if js == "() => performance.timeOrigin":
@@ -69,7 +129,7 @@ class SupervisedPage:
 
     @contextmanager
     def expect_response(self, matching, timeout):
-        assert timeout in (10000, 120000)
+        assert timeout in (10000, 15000, 120000)
         pending = SimpleNamespace(value=None)
         yield pending
         if not self.apply_filter:
@@ -79,7 +139,17 @@ class SupervisedPage:
         request = Request(self.url, self.main_frame)
         self.listeners["request"](request)
         response = Response(request)
-        assert matching(response)
+        if not matching(response):
+            request = Request(self.url, self.main_frame, "GET")
+            self.listeners["request"](request)
+            response = Response(request)
+            assert matching(response)
+            assert self.maximum_address == self.url
+            self.manual_gets.append(self.url)
+            self.version += 1
+            pending.value = response
+            self.listeners["requestfinished"](request)
+            return
         self.table_epoch += 1
         self.version += 1
         self.manual_filters.append((area, getattr(self, "current", "")))
@@ -91,3 +161,11 @@ class SupervisedPage:
         if self.finish_filter:
             self.listeners["requestfinished"](request)
         pending.value = response
+
+    def wait_for_load_state(self, state, timeout):
+        assert state == "domcontentloaded" and timeout == 30000
+
+    def new_cdp_session(self, page):
+        assert page is self and self.list_session is None
+        self.list_session = ListGetSession(self)
+        return self.list_session

@@ -134,6 +134,8 @@ class Bank(SupervisedPage):
         self.init_supervised()
 
     def goto(self, url, **_):
+        if self.list_session is not None:
+            return self.list_session.navigate(url)
         self.gotos.append(url)
         self.version += 1
         self.url = url
@@ -781,7 +783,8 @@ def test_a_document_answered_as_signed_out_while_the_list_still_reads_fails_alon
     assert "signed out" not in said
     assert home.bank.gotos == [POSTBOX, ARCHIVE, POSTBOX]
     assert [area for area, _ in home.bank.manual_filters] == [
-        "postbox", "archive", "postbox", "postbox", "postbox", "postbox"]
+        "postbox", "archive", "postbox"]
+    assert home.bank.list_requests == [{"method": "GET", "url": POSTBOX}] * 3
     assert home.bank.stale == []
     del home.bank.answer_with["P2"]
     code, _said = home.run_all()

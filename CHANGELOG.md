@@ -22,6 +22,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
 - The panel reports a partial ING list when only the home account could be read.
 - When ING reads only the home account, the panel also reports failed downloads
   and explains how to read the list again.
+- ING reuses the confirmed ten-year filter for consecutive downloads in the
+  same account's Postbox or archive.
 
 ## [0.82.0] - 2026-12-23
 
