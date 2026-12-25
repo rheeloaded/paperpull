@@ -1127,6 +1127,7 @@ class App:
 
     def process(self, docs: List[Document], dry_run: bool = False):
         for i, doc in enumerate(docs, 1):
+            self._finished = i - 1
             print(f"\n[{i}/{len(docs)}] {doc.date or '(no date)'}  "
                   f"{doc.category}  {doc.summary}")
             if self._already_done(doc):
@@ -1459,11 +1460,31 @@ class App:
         docs = self._select(limit=0)
         limit = self.args.max_docs
         if limit:
-            waiting = sum(not self._already_done(doc) for doc in docs[limit:])
+            waiting = sum(not self._already_done(doc) and not self._no_longer_shared(doc)
+                          for doc in docs[limit:])
             docs = docs[:limit]
             listing.say_waiting(waiting)
         print(f"\nDownloading {len(docs)} document(s)...")
-        self.process(docs, dry_run=self.args.dry_run)
+        self._take(docs)
+
+    def _take(self, docs: List[Document]):
+        """Download for a full run or a Resume. Stopped with Ctrl+C, it says
+        how many documents in scope are still to take, the ones the limit
+        left out and the ones this run had not finished (#414)."""
+        try:
+            self.process(docs, dry_run=self.args.dry_run)
+        except KeyboardInterrupt:
+            # With --redownload nothing counts as done, so what this run
+            # finished is the documents before the one it stopped on.
+            finished = (set(d.key for d in docs[:getattr(self, "_finished", 0)])
+                        if getattr(self.args, "redownload", False) else set())
+            waiting = sum(d.key not in finished and not self._already_done(d)
+                          and not self._no_longer_shared(d)
+                          for d in self._select(limit=0))
+            if waiting:
+                noun = "document" if waiting == 1 else "documents"
+                print(f"Stopped with {waiting} {noun} still to take.")
+            raise
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
@@ -1483,10 +1504,12 @@ class App:
         a stopped run, so Resume reads the lists first, the way Pilot and Run
         do (#36, review). Lists read whole here let the run finish clean."""
         self.cmd_discover(quiet=True)
-        docs, waiting = listing.resume_batch(self)
+        pending = [d for d in self._select(limit=0)
+                   if not self._already_done(d) and not self._no_longer_shared(d)]
+        docs, waiting = listing.resume_batch(self, pending)
         print(f"The lists, read again, leave {len(docs)} document(s) to take.")
         listing.say_waiting(waiting)
-        self.process(docs, dry_run=self.args.dry_run)
+        self._take(docs)
 
 
     def cmd_rename(self):

@@ -544,3 +544,20 @@ def test_wsl_can_launch_an_app_with_only_a_windows_venv(root, monkeypatch):
 
     monkeypatch.setattr(paperpull, "run", run)
     assert paperpull.main(["--root", str(root), "chase", "verify"]) == 7
+
+
+def test_setup_from_wsl_leaves_a_windows_venv_alone(root, monkeypatch, capsys):
+    monkeypatch.setattr(paperpull, "_is_wsl", lambda: True)
+    app = root / "chase"
+    python = app / ".venv" / "Scripts" / "python.exe"
+    python.parent.mkdir(parents=True)
+    python.touch()
+
+    def call(*args, **kwargs):
+        raise AssertionError("setup ran a command: %r" % (args,))
+
+    monkeypatch.setattr(paperpull.subprocess, "call", call)
+    assert paperpull.main(["--root", str(root), "chase", "setup"]) == 1
+    out = capsys.readouterr().out
+    assert "cannot update from WSL" in out and "from Windows" in out
+    assert not (app / ".venv" / "bin").exists()

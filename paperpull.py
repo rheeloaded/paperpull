@@ -323,6 +323,13 @@ def setup(app_dir: Path) -> int:
         if venv_py is None:
             print("Setup did not finish: the new .venv in %s has no Python in it" % app_dir.name)
             return 1
+    elif _is_wsl() and venv_py.suffix == ".exe":
+        # Windows Python reads a WSL path such as /mnt/c/... as C:\mnt\c\...,
+        # and a Linux venv made over this one would break it for Windows.
+        print("%s has a .venv made by Windows, which setup cannot update from WSL, "
+              "so nothing was changed.\nRun setup.bat in %s from Windows instead."
+              % (app_dir.name, app_dir.name))
+        return 1
     else:
         print("Reusing .venv in %s" % app_dir.name)
     steps = [
