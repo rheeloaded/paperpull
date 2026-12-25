@@ -349,10 +349,12 @@ def _get_token(page, force: bool = False) -> str:
         """async (p) => {
              const ppTarget = new URL(p, location.href);
              if (ppTarget.protocol !== "https:" || !["client.schwab.com", "ausgateway.schwab.com"].includes(ppTarget.hostname) || ppTarget.username || ppTarget.password || (ppTarget.port && ppTarget.port !== "443")) throw new Error("Refusing an off-host document request");
-             const r = await fetch(p, {redirect: 'error', credentials: 'include',
+             const signal = AbortSignal.timeout(30000);
+             const r = await fetch(p, {redirect: 'error', credentials: 'include', signal,
                                        headers: {'Accept': 'application/json'}});
              let j = null;
              try { j = await r.json(); } catch (e) {}
+             signal.throwIfAborted();
              return {status: r.status, token: (j && j.token) || ''};
            }""", API["token"])
     tok = (res or {}).get("token") or ""
@@ -414,10 +416,10 @@ def _gateway_json(page, url: str, token: str, extra_headers: Dict[str, str],
 
 def _gateway_call(page, url: str, extra_headers: Dict[str, str],
                   post_body: Optional[dict] = None):
-    token = _get_token(page)
-    if not token:
-        return {"status": 0, "body": None, "size": 0}
     try:
+        token = _get_token(page)
+        if not token:
+            return {"status": 0, "body": None, "size": 0}
         res = _gateway_json(page, url, token, extra_headers, post_body)
         if res.get("status") in (401, 403):
             token = _get_token(page, force=True)

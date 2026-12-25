@@ -134,6 +134,7 @@ def migrate_legacy_keys(records: dict) -> int:
 
 
 class App:
+    listing_scope_flags = ("type", "account")
     _journal = None
     _requests = None
 
@@ -471,6 +472,10 @@ class App:
                 self._distinguish_bank_accounts(accounts)
             else:
                 accounts = [a for a in accounts if not a["banking"]]
+            account = getattr(self.args, "account", None)
+            if account:
+                last4 = str(account).strip()[-4:]
+                accounts = [a for a in accounts if a["account_id"][-4:] == last4]
             raw = site.collect_documents(page, accounts)
         except site.ListStopped as stop:
             # Nothing of this list is recorded, and the listing stays noted as
@@ -503,7 +508,7 @@ class App:
         alike = ("doc_type", "title", "date", "account")
         for d, (occ, sure), place in zip(raw, _told_apart(
                 raw, self.discovery.data, fields=alike, saved=self.progress.data,
-                key_of=listed_key), _places(raw, fields=alike)):
+                key_of=listed_key, distinguish_by=("period",)), _places(raw, fields=alike)):
             d["occurrence"] = occ
             d["place"] = place
             n_new += self._record_schwab_doc(d, charitable_ids, sure)

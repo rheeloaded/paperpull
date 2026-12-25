@@ -139,6 +139,13 @@ def scoped(app) -> bool:
     return any(getattr(args, flag, None) for flag in SCOPE_FLAGS)
 
 
+def _listing_scoped(app) -> bool:
+    # Some apps can also limit what they ask for by account or type.
+    args = getattr(app, "args", None)
+    return scoped(app) or any(getattr(args, flag, None)
+                              for flag in getattr(app, "listing_scope_flags", ()))
+
+
 _NOT_STARTED = object()
 
 
@@ -182,7 +189,7 @@ def started(app) -> None:
         app._listing_before = _NOT_STARTED
     except Exception:
         pass
-    if _note(app, False, before=before, scoped=scoped(app), **{WHOLE_AT: _whole_at(app)}):
+    if _note(app, False, before=before, scoped=_listing_scoped(app), **{WHOLE_AT: _whole_at(app)}):
         try:
             app._listing_before = before
         except Exception:
@@ -204,7 +211,7 @@ def read_whole(app) -> None:
     unmapped, unaliased = _new_unnamed(app, _new_account_names(app))
     _say_new_accounts(unmapped)
     _say_new_unaliased(unaliased)
-    if not scoped(app):
+    if not _listing_scoped(app):
         at = now_iso()
         _write(app, {"complete": True, "at": at, WHOLE_AT: at})
         return

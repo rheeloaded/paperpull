@@ -23,6 +23,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   tax forms by year. Unnamed bank accounts use Checking or Savings,
   and gateway logs show only status and response size on errors.
   Brokerage-only runs skip bank document requests, and stalled lists time out.
+- Schwab keeps previously saved tax forms matched by year, requests documents
+  only for selected accounts, and keeps partial runs from marking the full
+  listing complete. Stalled token refreshes time out.
 - Schwab stops and asks you to sign in again when its session prompt appears (#411).
 - **PayPal no longer skips the later of two reports with the same dates
   (#384).** A report made before its period ended can hold less than one made

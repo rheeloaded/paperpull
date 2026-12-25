@@ -316,6 +316,46 @@ def test_refreshed_bank_tax_forms_follow_their_tax_year(
         assert "Tax Forms" not in caplog.text
 
 
+def test_rediscovery_keeps_the_saved_tax_year_when_a_new_year_is_listed_first(
+        schwab_app, blank_pdf, monkeypatch):
+    cfg, out = schwab_app
+    listed = [dict(tax_form(CHECKING), documentId="OLD-2023", taxYear=2023)]
+    taken = []
+
+    def gateway(_page, url, _headers):
+        if url == site.API["accounts"]:
+            return accounts_answer(brokerage=False, savings=False)
+        return {"status": 200, "body": {"documents": listed}}
+
+    def fetch(_page, row):
+        taken.append(row["documentId"])
+        return 200, blank_pdf
+
+    monkeypatch.setattr(site, "_gateway_call", gateway)
+    monkeypatch.setattr(site, "fetch_pdf", fetch)
+    args = ["--config", str(cfg), "--all", "--yes"]
+    docs.main(args)
+    history = out / "progress.json"
+    old_key, = json.loads(history.read_text(encoding="utf-8"))
+
+    listed[:] = [dict(tax_form(CHECKING), documentId=f"NEW-{year}", taxYear=year)
+                 for year in (2024, 2023)]
+    docs.main(args)
+    assert taken == ["OLD-2023", "NEW-2024"]
+    found = json.loads((out / "discovery.json").read_text(encoding="utf-8"))
+    assert found[old_key]["document_id"] == "NEW-2023"
+    assert {row["period"]: row["document_id"] for row in found.values()} == {
+        "2023": "NEW-2023", "2024": "NEW-2024",
+    }
+    assert len(list(out.rglob("*.pdf"))) == 2
+
+    listed[:] = [dict(tax_form(CHECKING), documentId="NEW-2022", taxYear=2022)]
+    docs.main(args)
+    assert taken == ["OLD-2023", "NEW-2024", "NEW-2022"]
+    saved = json.loads(history.read_text(encoding="utf-8"))
+    assert {row["period"] for row in saved.values()} == {"2022", "2023", "2024"}
+
+
 def test_bank_account_name_is_kept_out_of_the_index(schwab_app, blank_pdf, monkeypatch):
     cfg, out = schwab_app
     answer = accounts_answer(brokerage=False, savings=False)
@@ -381,7 +421,57 @@ def test_a_letter_run_does_not_ask_the_bank_for_documents(
     assert bank_calls == []
     saved, = json.loads((out / "progress.json").read_text(encoding="utf-8")).values()
     assert saved["category"] == "Letter" and saved["downloaded_ok"]
-    assert json.loads((out / "last-listing.json").read_text(encoding="utf-8"))["complete"] is True
+    note = out / "last-listing.json"
+    if type_flag:
+        assert not note.exists()
+    else:
+        assert json.loads(note.read_text(encoding="utf-8"))["complete"] is True
+
+
+def test_a_letter_run_leaves_a_stopped_full_listing_incomplete(
+        schwab_app, blank_pdf, monkeypatch):
+    cfg, out = schwab_app
+
+    def gateway(_page, url, _headers):
+        if url == site.API["accounts"]:
+            return accounts_answer()
+        if url.startswith(site.API["banking_documents"] + "?"):
+            return {"status": 500, "body": None}
+        letter = dict(statement(BROKERAGE, banking=False), type="Letters",
+                      documentName="Account Letter", onDemandDocumentType="Letters")
+        return {"status": 200, "body": {"documents": [letter]}}
+
+    monkeypatch.setattr(site, "_gateway_call", gateway)
+    monkeypatch.setattr(site, "fetch_pdf", lambda *_: (200, blank_pdf))
+    args = ["--config", str(cfg)]
+    with pytest.raises(SystemExit) as stopped:
+        docs.main(args + ["--discover"])
+    assert stopped.value.code == 1
+    docs.main(args + ["--all", "--yes", "--type", "Letter"])
+    assert json.loads((out / "last-listing.json").read_text(encoding="utf-8"))["complete"] is False
+    with pytest.raises(docs.listing.ListNotRead):
+        docs.main(args + ["--resume"])
+
+
+def test_an_account_run_only_requests_documents_for_the_selected_account(
+        schwab_app, monkeypatch):
+    cfg, out = schwab_app
+    gateway = Gateway(monkeypatch)
+    calls = []
+
+    def answer(page, url, headers, post_body=None):
+        if url != site.API["accounts"]:
+            calls.append((url.split("?")[0], headers["schwab-client-ids"]))
+        if url.startswith(site.API["banking_documents"] + "?"):
+            return {"status": 500, "body": None}
+        return gateway.call(page, url, headers, post_body)
+
+    monkeypatch.setattr(site, "_gateway_call", answer)
+    docs.main(["--config", str(cfg), "--discover", "--account", "8888"])
+    assert calls == [(site.API["brokerage_documents"], BROKERAGE)]
+    found, = json.loads((out / "discovery.json").read_text(encoding="utf-8")).values()
+    assert found["account_id"] == BROKERAGE
+    assert not (out / "last-listing.json").exists()
 
 
 def test_the_gateway_fetch_has_a_deadline_for_reading_the_body(monkeypatch):
@@ -404,6 +494,30 @@ def test_the_gateway_fetch_has_a_deadline_for_reading_the_body(monkeypatch):
     deadline = re.search(r"signal:\s*AbortSignal\.timeout\((\d+)\)", js)
     assert deadline and 0 < int(deadline[1]) <= 30_000
     assert "await fetch(url, opts)" in js and "await r.text()" in js
+
+
+def test_a_forced_token_refresh_uses_the_list_request_deadline(monkeypatch):
+    from playwright.sync_api import Error as PlaywrightError
+
+    snippets = []
+
+    def evaluate(js, args):
+        snippets.append(js)
+        if args == site.API["token"]:
+            raise PlaywrightError("TimeoutError reading the response body")
+        return {"status": 401, "body": None}
+
+    page = SimpleNamespace(evaluate=evaluate)
+    monkeypatch.setitem(site._token_cache, id(page), ("test-token", site._time.time()))
+    with pytest.raises(site.ListStopped, match="^the gateway answer could not be read$"):
+        site.list_documents(page, [{"account_id": CHECKING, "charitable": False, "banking": True}])
+
+    request, refresh = snippets
+    deadline = re.search(r"signal:\s*AbortSignal\.timeout\((\d+)\)", request)
+    refreshed = re.search(r"const signal = AbortSignal\.timeout\((\d+)\)", refresh)
+    assert deadline and refreshed and deadline[1] == refreshed[1]
+    assert re.search(r"await fetch\(p, \{[^}]*, signal,", refresh)
+    assert refresh.index("await r.json()") < refresh.index("signal.throwIfAborted()")
 
 
 def test_resume_uses_the_banking_list_and_keeps_brokerage_history(schwab_app, blank_pdf, monkeypatch):
