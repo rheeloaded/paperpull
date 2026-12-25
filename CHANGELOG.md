@@ -16,6 +16,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   longer causes PaperPull to skip a new report or resume the wrong one.
 - Rename and Move keep files in their account folders and preserve the layout
   when a filename pattern reuses a former documents folder.
+- AOK reports more counts when it cannot recognize the open Postfach or read
+  all its pages (#303).
 
 ## [0.82.0] - 2026-12-23
 

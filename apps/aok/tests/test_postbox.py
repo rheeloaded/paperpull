@@ -2212,8 +2212,9 @@ def test_issue_303_reports_the_query_shape_when_no_page_field_is_identified(
     assert report["extra"]["list_pages"] == pages
     assert report["extra"]["query_fields"] == [
         {"entry": site.NAMED_QUERY_PARAMS.index("size") + 1, "kind": "number", "size": True},
-        {"entry": 0, "kind": "word"},
-        {"entry": 44, "kind": "other"},
+        {"entry": 0, "kind": "word", "postbox_words": 1},
+        {"entry": 44, "kind": "other",
+         "sort_shape": {"fields": 1, "directions": 1, "other_words": 0, "brackets": 2}},
     ]
     assert "exampleMode" not in written and "createdAt" not in written
     assert not page.context.request.gets
@@ -2227,6 +2228,28 @@ def test_issue_303_does_not_page_a_filtered_or_ambiguous_list(query):
     with pytest.raises(site.ListStopped):
         site.list_documents(page)
     assert not page.context.request.gets
+
+
+def test_issue_303_reports_more_about_a_two_page_query_without_replaying_it(tmp_path, monkeypatch):
+    url = LIST_URL.replace("size=50", "mockMailbox=postfach&page=0&sort=createdAt%5Basc%5D")
+    first = _issue_303_page(0, _issue_303_entries(100, 10), pages=2, total=13)
+    page = Page(answers=[Resp(url, first)])
+
+    with pytest.raises(SystemExit):
+        _docs_app(tmp_path, monkeypatch, page, "--all", "--yes")
+    report, written = the_failure_file(tmp_path)
+    extra = report["extra"]
+    assert extra["list_query_unknown"] is True
+    assert extra["list_pages"] == 2 and extra["entries"] == 10
+    assert extra["query_fields"] == [
+        {"entry": 0, "kind": "word", "postbox_words": 1},
+        {"entry": site.NAMED_QUERY_PARAMS.index("page") + 1, "kind": "number", "page": True},
+        {"entry": site.NAMED_QUERY_PARAMS.index("sort") + 1, "kind": "other",
+         "sort_shape": {"fields": 1, "directions": 1, "other_words": 0, "brackets": 2}},
+    ]
+    assert extra["query_named"] == extra["query_fields"][::2]
+    assert "mockMailbox" not in written and "createdAt[asc]" not in written
+    assert not page.context.request.gets and site.shown_read() is None
 
 
 def test_run_all_stops_when_the_postfach_shifts_between_pages(tmp_path, monkeypatch):
@@ -2561,7 +2584,8 @@ def test_a_tab_that_stays_elsewhere_stops_with_the_page_it_was_on_in_counts_only
     page = Page("https://meine.aok.de/mein/profil/daten?x=1", answers=[served_list()])
     stops(page, "postbox_not_open")
     facts = site.shape_facts()
-    assert facts == {"tab_path_segments": 3, "tab_ends_in_inbox": False, "tab_has_a_query": True}
+    assert facts == {"tab_path_segments": 3, "tab_ends_in_inbox": False, "tab_has_a_query": True,
+                     "tab_postbox_route_counts": {"path": 0, "query": 0, "fragment": 0}}
     assert not page.asked
     assert "profil" not in repr(facts)
 
@@ -2588,6 +2612,35 @@ def test_the_failure_file_of_a_tab_that_stayed_away_says_the_address_in_counts_a
     assert report["extra"]["tab_path_segments"] == 3
     assert report["extra"]["tab_ends_in_inbox"] is False
     assert "profil" not in text
+
+
+@pytest.mark.parametrize("suffix, segments, has_query, parts, headings", [
+    ("/?view=%2Fmade-up-route%2Fpostfach", 0, True, (0, 1, 0), 0),
+    ("/postfach", 1, False, (1, 0, 0), 1),
+    ("/made-up-shell#/postfach/inbox", 1, False, (0, 0, 2), 1),
+], ids=["root-with-query", "one-path-part", "one-path-part-with-fragment"])
+def test_issue_303_reports_postfach_hints_for_a_tab_it_will_not_reload(
+        suffix, segments, has_query, parts, headings, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    page = Page(site.BASE + suffix, answers=[served_list()])
+
+    def get_by_role(role, *, name):
+        assert role == "heading" and name.fullmatch("Postfach")
+        return SimpleNamespace(count=lambda: headings)
+
+    monkeypatch.setattr(page, "get_by_role", get_by_role, raising=False)
+    with pytest.raises(SystemExit):
+        _docs_app(tmp_path, monkeypatch, page, "--all", "--yes")
+    report, written = the_failure_file(tmp_path)
+    extra = report["extra"]
+    assert extra["postbox_not_open"] is True
+    assert extra["tab_path_segments"] == segments and extra["tab_has_a_query"] is has_query
+    assert extra["tab_ends_in_inbox"] is False
+    assert extra["tab_postbox_route_counts"] == dict(zip(("path", "query", "fragment"), parts))
+    assert extra["tab_postbox_headings"] == headings
+    assert "made-up-" not in written and suffix not in written
+    assert not page.asked and not page.context.request.gets
 
 
 @pytest.mark.parametrize("value, explained", [
