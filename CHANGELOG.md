@@ -14,7 +14,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
 - Record steps writes a person's name made of listed words, "June Bill", as
   its shape. Masked are two or more adjacent capitalized words, all capitals
   included, joined by spaces, a hyphen, an underscore or a comma, when every
-  one is on a short list of words that are also names or is a single initial.
+  one is on a short list of words that are also names or is a single initial
+  written apart. Dates and month ranges, "AT&T Bill" and "E-Bill" are kept.
   This covers control labels, options, locators (test ids, ids and name
   attributes too) and downloaded file names. A run with any other word, such
   as "View Bill" or "Next Page", is kept as before, so a name beside such a

@@ -936,6 +936,14 @@ lang li page price root roth so street strong way will
 dean frank grant hope joy mark rose
 """.split())
 
+# A run made only of month and weekday names is a date or a range, Sunday,
+# March 7 or April-June, and stays. "April May" stays with it (review).
+_CALENDAR = frozenset("""
+january february march april may june july august september october november
+december jan feb mar apr jun jul aug sep sept oct nov dec
+monday tuesday wednesday thursday friday saturday sunday
+""".split())
+
 _WORD_RE = re.compile(r"[^\W_]+")
 
 # What may stand between two words of one name. Spaces, one - or _, and a
@@ -953,6 +961,13 @@ def _name_runs(text: str) -> list:
     for m in _WORD_RE.finditer(text):
         word = m.group()
         capital = word.isalpha() and word[0].isupper()
+        if capital and len(word) == 1:
+            # A letter alone is an initial only when it stands apart and
+            # takes a period or a space: the T of AT&T, the E of E-Bill or
+            # PG&E is part of a company or a product (review).
+            before = text[m.start() - 1] if m.start() else " "
+            after = text[m.end()] if m.end() < len(text) else ""
+            capital = before.isspace() and (after == "." or after.isspace())
         if run:
             gap = text[run[-1].end():m.start()]
             joined = _NAME_JOIN_RE.fullmatch(gap) or (
@@ -963,10 +978,17 @@ def _name_runs(text: str) -> list:
         if capital:
             run.append(m)
     runs.append(run)
-    return [(r[0].start(), r[-1].end()) for r in runs
-            if len(r) > 1
-            and any(len(m.group()) > 1 for m in r)
-            and all(len(m.group()) == 1 or m.group().lower() in _NAME_CAPABLE for m in r)]
+    kept = []
+    for r in runs:
+        # An initial ends a name only with its period: Page A is a page.
+        while r and len(r[-1].group()) == 1 and text[r[-1].end():r[-1].end() + 1] != ".":
+            r = r[:-1]
+        words = [m.group().lower() for m in r if len(m.group()) > 1]
+        if (len(r) > 1 and words
+                and all(len(m.group()) == 1 or m.group().lower() in _NAME_CAPABLE for m in r)
+                and not all(w in _CALENDAR for w in words)):
+            kept.append((r[0].start(), r[-1].end()))
+    return kept
 
 
 def _shape(text: str, words: frozenset, collapse: bool, private: tuple,
