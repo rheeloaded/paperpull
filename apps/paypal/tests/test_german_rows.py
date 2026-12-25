@@ -74,12 +74,11 @@ def test_each_of_the_four_durations_is_read(written, period):
     assert got == period
 
 
-def test_the_running_period_is_read_as_the_us_one_is():
-    """Bis 20:29 is a time of day after the days, as Until 5:59 PM is, and is
-    left out the same way. The period is the days that precede it."""
+def test_the_german_running_period_keeps_its_end_time():
     german = site.period_of({"duration": "01.10.26 - 08.12.26 Bis 20:29"})
     us = site.period_of({"duration": "10/01/26 - 12/08/26 Until 8:29 PM"})
-    assert german == us == site.Period("2026-10-01", "2026-12-08")
+    assert german == site.Period("2026-10-01", "2026-12-08", end_time="20:29")
+    assert us == site.Period("2026-10-01", "2026-12-08")
     row = {"fileFormat": "PDF", "reportStatus": "COMPLETED",
            "duration": "01.10.26 - 08.12.26 Bis 20:29"}
     assert site.read_row(row) == (site.READY, german)
@@ -91,7 +90,7 @@ def test_the_four_periods_have_their_own_identities_and_names():
     assert len({p.title() for p in PERIODS}) == 4
     assert len({p.identity() for p in PERIODS}) == 4
     assert PERIODS[2].title() == "Monthly Statement - October 2026"
-    assert PERIODS[1].title() == "Statement - 2026-10-01 to 2026-12-08"
+    assert PERIODS[1].title() == "Statement - 2026-10-01 to 2026-12-08 20:29"
     assert PERIODS[2].covers() != PERIODS[1].covers()
 
 
@@ -222,15 +221,15 @@ def test_two_rows_that_both_hold_the_made_day_press_nothing():
 
 
 def test_the_ranges_of_a_row_are_taken_out_whatever_their_spelling():
-    for text, ranges in [
-        ("a 10/01/26 - 12/08/26 Until 5:59 PM b", [("2026-10-01", "2026-12-08")]),
-        ("a 01.10.26 - 08.12.26 Bis 20:29 b", [("2026-10-01", "2026-12-08")]),
-        ("a Oct 1, 2026 to Dec 8, 2026 b", [("2026-10-01", "2026-12-08")]),
-        ("a 2026-10-01 - 2026-12-08 b", [("2026-10-01", "2026-12-08")]),
-        ("12/08/26 10:00 AM 10/01/2026 - 12/08/2026", [("2026-10-01", "2026-12-08")]),
+    for text, end_time in [
+        ("a 10/01/26 - 12/08/26 Until 5:59 PM b", ""),
+        ("a 01.10.26 - 08.12.26 Bis 20:29 b", "20:29"),
+        ("a Oct 1, 2026 to Dec 8, 2026 b", ""),
+        ("a 2026-10-01 - 2026-12-08 b", ""),
+        ("12/08/26 10:00 AM 10/01/2026 - 12/08/2026", ""),
     ]:
         got, rest = site.split_ranges(text)
-        assert got == ranges, text
+        assert got == [("2026-10-01", "2026-12-08", end_time)], text
         assert "12/08/2026" not in rest and "08.12.26" not in rest and "Until" not in rest, rest
 
 
@@ -274,7 +273,7 @@ def test_the_other_writings_of_a_made_day_still_count(cell):
 def test_a_range_in_iso_timestamps_is_a_range_and_its_days_are_no_made_day():
     text = "2031-08-01T07:00:00Z/2031-08-31T23:59:59Z Sep 2, 2031 PDF"
     ranges, rest = site.split_ranges(text)
-    assert ranges == [("2031-08-01", "2031-08-31")] and "2031-08-31" not in rest
+    assert ranges == [("2031-08-01", "2031-08-31", "")] and "2031-08-31" not in rest
     assert site.Period(created="2031-08-31").named_in(text) == 0
     assert site.Period(created="2031-09-02").named_in(text) == 2
 
@@ -282,7 +281,7 @@ def test_a_range_in_iso_timestamps_is_a_range_and_its_days_are_no_made_day():
 @pytest.mark.parametrize("gap", [" - ", "/", " to "])
 def test_a_range_of_times_after_a_space_is_a_range_too(gap):
     shown = "2026-10-31 00:00:00" + gap + "2026-11-30 23:59:59 PDF Ready Download"
-    assert site.split_ranges(shown)[0] == [("2026-10-31", "2026-11-30")]
+    assert site.split_ranges(shown)[0] == [("2026-10-31", "2026-11-30", "")]
     november = site.Period("2026-11-01", "2026-11-30")
     assert site.choose_row([shown], november) == (-1, 0, site.NO_ROW)
     assert site.Period("2026-10-31", "2026-11-30").named_in(shown) == 2
