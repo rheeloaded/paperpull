@@ -571,11 +571,39 @@ def _omit_access_query(record: logging.LogRecord) -> bool:
             or not isinstance(record.args, tuple) or len(record.args) != 5):
         return False
     client, method, target, version, status = record.args
+    if not isinstance(target, str):
+        return False
     record.args = (client, method, target.partition("?")[0], version, status)
     return True
 
 
+def _omit_websocket_query(record: logging.LogRecord) -> bool:
+    """Keep handshake paths in the log without their private fields."""
+    if record.msg not in ('%s - "WebSocket %s" [accepted]',
+                          '%s - "WebSocket %s" 403',
+                          '%s - "WebSocket %s" %d'):
+        return True
+    if not isinstance(record.args, tuple) or len(record.args) < 2:
+        return False
+    client, target, *rest = record.args
+    if not isinstance(target, str):
+        return False
+    record.args = (client, target.partition("?")[0], *rest)
+    return True
+
+
+def _omit_trace_query(record: logging.LogRecord) -> bool:
+    """Keep the trace scope's query out of the log."""
+    if record.msg == "%s [%d] Started scope=%s":
+        prefix, number, scope = record.args
+        if scope.get("query_string"):
+            record.args = (prefix, number, dict(scope, query_string=b""))
+    return True
+
+
 logging.getLogger("uvicorn.access").addFilter(_omit_access_query)
+logging.getLogger("uvicorn.error").addFilter(_omit_websocket_query)
+logging.getLogger("uvicorn.asgi").addFilter(_omit_trace_query)
 
 
 # FastAPI serves /docs, /docs/oauth2-redirect, /redoc and /openapi.json

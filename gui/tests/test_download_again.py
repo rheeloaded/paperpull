@@ -568,6 +568,49 @@ def test_run_query_stays_out_of_the_access_log(base, shop, dates, flags, caplog,
     assert all(line.endswith(' - "GET /api/run HTTP/1.1" 200') for line in access)
 
 
+def test_access_log_refuses_a_bytes_target():
+    logger = logging.getLogger("uvicorn.access")
+    record = logging.LogRecord(logger.name, logging.INFO, __file__, 0,
+                               '%s - "%s %s HTTP/%s" %d',
+                               ("127.0.0.1", "GET", b"/api/run?year=2025", "1.1", 200), None)
+    assert not logger.filter(record)
+
+
+@pytest.mark.parametrize(("ending", "args", "shown"), [
+    (" [accepted]", (), " [accepted]"),
+    (" 403", (), " 403"),
+    (" %d", (401,), " 401"),
+])
+def test_run_query_stays_out_of_websocket_handshake_logs(ending, args, shown, caplog, monkeypatch):
+    logger = logging.getLogger("uvicorn.error")
+    monkeypatch.setattr(logger, "propagate", True)
+    with caplog.at_level(logging.INFO, logger=logger.name):
+        logger.info('%s - "WebSocket %s"' + ending, "127.0.0.1",
+                    "/api/run?app=Demo&account=test&year=2025", *args)
+        logger.info("connection closed")
+    assert [r.getMessage() for r in caplog.records if r.name == logger.name] == [
+        '127.0.0.1 - "WebSocket /api/run"' + shown, "connection closed",
+    ]
+
+
+def test_run_query_stays_out_of_asgi_trace_logs(caplog):
+    from uvicorn.logging import TRACE_LOG_LEVEL
+    from uvicorn.middleware.message_logger import MessageLoggerMiddleware
+
+    scope = {"type": "http", "path": "/api/run",
+             "query_string": b"app=Demo&account=test&year=2025"}
+
+    async def run(asked, receive, send):
+        assert asked == scope and asked["query_string"]
+
+    with caplog.at_level(TRACE_LOG_LEVEL, logger="uvicorn.asgi"):
+        asyncio.run(MessageLoggerMiddleware(run)(scope, None, None))
+    trace = [r.getMessage() for r in caplog.records if r.name == "uvicorn.asgi"]
+    assert any("Started scope" in line and "/api/run" in line for line in trace)
+    assert all("app=Demo" not in line and "account=test" not in line
+               and "year=2025" not in line for line in trace)
+
+
 def test_over_http_nothing_starts_on_a_refusal(base, shop):
     refused = [
         ask(base + "/api/run", "POST", again("all", {})),
