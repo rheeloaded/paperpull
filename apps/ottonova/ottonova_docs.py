@@ -967,9 +967,10 @@ class App:
             self.process(left, dry_run=self.args.dry_run)
             self.write_settlement_index()
 
-        listing.resume(self, docs, take, waiting=waiting)
+        # The shared Resume can stop on an unread list even with nothing left to take.
         if not docs:
             self.write_settlement_index()
+        listing.resume(self, docs, take, waiting=waiting)
 
     def cmd_rename(self):
         """Rename what is already downloaded, without downloading it again.
@@ -982,8 +983,14 @@ class App:
         private = under_panel()
         result = renaming.run_for(self, apply_changes=applied, as_saved=("summary",),
                                   say=(lambda *_: None) if private else print)
-        if private and applied:
-            print(f"Filed {result.renamed} file(s). {result.failed} could not be filed.")
+        if private:
+            if applied:
+                print(f"Filed {result.renamed} file(s). {result.failed} could not be filed.")
+            elif result.proposed:
+                print(f"Proposed changes for {result.proposed} file(s).")
+            else:
+                # The panel uses this line to keep Apply disabled.
+                print("No changes proposed.")
         if applied:
             # The index names each settlement's file, and Rename changed it.
             self.write_settlement_index()

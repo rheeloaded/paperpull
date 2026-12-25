@@ -20,6 +20,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
 - Ottonova keeps settlement details out of run logs, protects existing PDFs,
   and uses its own sign-in port. Resumed runs and imported history keep
   settlements with the right family member.
+- Ottonova refreshes its settlement index on Resume even if the list is
+  incomplete and all known PDFs are saved. Empty Ottonova previews keep Apply
+  disabled. Files can be refiled on drives that only support ordinary renames.
 
 ## [0.82.0] - 2026-12-23
 

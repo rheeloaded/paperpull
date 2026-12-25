@@ -2450,8 +2450,8 @@ def refile(path: Path, directory: Path, filename, max_path_length: int = 240,
     file's own folder, which is one of a pattern's folders when the
     pattern names some, so the name's folders would have been made inside
     them again. The file does not stand in its own way, a name already its
-    own leaves it where it is, and it is never moved over another file. A
-    folder of a pattern's it leaves empty is taken away, and so is one
+    own leaves it where it is, and a taken name is refused as in move_new.
+    A folder of a pattern's it leaves empty is taken away, and so is one
     made for it when the move is refused, whose OSError is raised."""
     if not isinstance(path, Path):
         path = Path(path)
@@ -2460,7 +2460,7 @@ def refile(path: Path, directory: Path, filename, max_path_length: int = 240,
     if target.name == path.name and _one_folder(target.parent, path.parent):
         return path
     try:
-        shared_folder.move_new(path, target, staged=False, strict=True)
+        shared_folder.move_new(path, target, staged=False)
     except OSError:
         remove_empty(target.parent, [directory])
         raise

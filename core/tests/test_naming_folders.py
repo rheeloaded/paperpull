@@ -352,14 +352,13 @@ def test_refile_never_replaces_a_file_that_arrives_at_the_move(base, monkeypatch
     assert (base / "Testco" / "Checking 1111" / old.name).read_bytes() == b"%PDF- theirs"
 
 
-def test_refile_leaves_a_saved_file_when_the_drive_cannot_move_it_exclusively(base, monkeypatch):
+def test_refile_moves_a_saved_file_when_the_drive_cannot_move_it_exclusively(base, monkeypatch):
     old = filed(base, named(account="List Account"))
     old.write_bytes(b"%PDF- ours")
     monkeypatch.setattr(storage.shared_folder, "_move_exclusive", lambda *a: False)
-    with pytest.raises(OSError):
-        storage.refile(old, base, named(account="Checking 1111"), limit_for(base))
-    assert old.read_bytes() == b"%PDF- ours"
-    assert not (base / "Testco" / "Checking 1111").exists()
+    new = storage.refile(old, base, named(account="Checking 1111"), limit_for(base))
+    assert new == base / "Testco" / "Checking 1111" / old.name
+    assert new.read_bytes() == b"%PDF- ours" and not old.exists()
 
 
 def test_an_empty_folder_is_taken_away_and_nothing_else(base):

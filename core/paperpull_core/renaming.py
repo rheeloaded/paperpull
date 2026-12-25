@@ -138,6 +138,7 @@ class Result:
     # Each folder a rename made for a pattern's folders, the outermost first,
     # so one left with nothing in it can be taken away (tidy).
     made: list = field(default_factory=list)
+    proposed: int = 0
 
 
 # Why a row naming something on disk is left out of a rename, when that
@@ -1999,10 +2000,11 @@ def run_for(app, apply_changes: bool = False, say=print,
                   or (c.reason or "").startswith("its destination could not be read"))
 
     if not apply_changes:
-        if any(c.renaming for c in changes):
+        proposed = sum(c.renaming for c in changes)
+        if proposed:
             say("")
             say("Nothing has been changed. Run this again with --apply to do it.")
-        return Result()
+        return Result(proposed=proposed)
     if not any(c.renaming and c.new_path for c in changes):
         return Result(failed=blocked)
 

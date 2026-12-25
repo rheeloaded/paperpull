@@ -357,12 +357,35 @@ def test_rename_under_the_panel_reports_counts_without_file_names(tmp_path, monk
     one.pdf_path, one.pdf_filename = str(original), original.name
     app._record(one, app_mod.State.COMPLETED)
     app._write_row(one, "Downloaded", "Completed")
+    app.args.apply = False
+    app.cmd_rename()
+    assert capsys.readouterr().out.strip() == "Proposed changes for 1 file(s)."
+    assert original.is_file()
+
+    app.args.apply = True
     app.cmd_rename()
     record = app.progress.get(one.key)
     assert not original.exists() and Path(record["pdf_path"]).is_file()
     shown = capsys.readouterr().out
     assert "1 file(s)" in shown
     assert original.name not in shown and record["pdf_filename"] not in shown
+
+    app.args.apply = False
+    app.cmd_rename()
+    assert capsys.readouterr().out.strip() == "No changes proposed."
+
+
+@pytest.mark.parametrize("move", [False, True])
+def test_an_empty_preview_under_the_panel_says_there_are_no_changes(
+        tmp_path, monkeypatch, capsys, move):
+    from paperpull_core.run_reporting import MARK_ENV
+
+    app = make_app(tmp_path, "--rename")
+    monkeypatch.setenv(MARK_ENV, "f" * 32)
+    if move:
+        monkeypatch.setenv(app_mod.renaming.MOVE_DOCUMENTS_ENV, "1")
+    app.cmd_rename()
+    assert capsys.readouterr().out.strip() == "No changes proposed."
 
 
 def test_the_settlement_index_follows_a_renamed_file(tmp_path):
@@ -887,6 +910,35 @@ def test_resume_after_a_partial_list_checks_profiles_and_indexes_what_it_saves(
     assert got == [PROFILE]
     result = (app.paths.root / storage.SETTLEMENT_INDEX_NAME).read_text(encoding="utf-8")
     assert "Invented settlement.pdf" in result and ident(100) in result
+
+
+def test_resume_refreshes_claims_in_the_index_before_stopping_with_no_pdf_pending(
+        tmp_path, monkeypatch):
+    from paperpull_core.run_reporting import ListNotRead
+
+    app = make_app(tmp_path, "--resume")
+    broken = [listed(PROFILE, "documents", [doc(1)]), listed(PROFILE, "claims", CLAIMS),
+              listed(OTHER, "documents", [doc(2)]), listed(OTHER, "claims", [], status=503)]
+    monkeypatch.setattr(app, "page", lambda: Page(broken))
+    app.cmd_discover()
+    saved, = app._select()
+    saved.pdf_filename = "Invented settlement.pdf"
+    app._record(saved, app_mod.State.COMPLETED)
+    app.write_settlement_index()
+    index = app.paths.root / storage.SETTLEMENT_INDEX_NAME
+    old, = csv.DictReader(index.read_text(encoding="utf-8").splitlines())
+    assert old["Payout Amount EUR"] == "0.08"
+
+    claims = [dict(CLAIMS[0], resolution_document_details={"disbursement_amount": 12})]
+    refreshed = [broken[0], listed(PROFILE, "claims", claims), *broken[2:]]
+    app = make_app(tmp_path, "--resume")
+    monkeypatch.setattr(app, "page", lambda: Page(refreshed))
+    monkeypatch.setattr(app, "process", lambda *a, **kw: pytest.fail("no PDF is pending"))
+    with pytest.raises(ListNotRead):
+        app.cmd_resume()
+    new, = csv.DictReader(index.read_text(encoding="utf-8").splitlines())
+    assert new["Payout Amount EUR"] == "0.12"
+    assert new["Settlement File"] == saved.pdf_filename
 
 
 @pytest.mark.parametrize("has_provider_tab", [False, True])
