@@ -11,6 +11,7 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- Run dates, providers and accounts stay out of the panel's access log.
 - Rename and Move keep files in their account folders and preserve the layout
   when a filename pattern reuses a former documents folder.
 

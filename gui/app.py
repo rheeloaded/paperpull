@@ -32,6 +32,7 @@ import io
 import hashlib
 import html
 import json
+import logging
 import mimetypes
 import os
 from datetime import date, datetime, timedelta
@@ -560,6 +561,22 @@ def _run_request(body) -> dict:
         if not asked.get(key):
             raise HTTPException(400, "a run needs its %s" % key)
     return asked
+
+
+def _omit_access_query(record: logging.LogRecord) -> bool:
+    """Keep request paths in the access log without their private fields."""
+    # The formatter receives the address as a separate argument.
+    # Refuse a record in an unfamiliar format since it may carry the query.
+    if (record.msg != '%s - "%s %s HTTP/%s" %d'
+            or not isinstance(record.args, tuple) or len(record.args) != 5):
+        return False
+    client, method, target, version, status = record.args
+    record.args = (client, method, target.partition("?")[0], version, status)
+    return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_omit_access_query)
+
 
 # FastAPI serves /docs, /docs/oauth2-redirect, /redoc and /openapi.json
 # unless it is told not to. /docs and /redoc load their script from

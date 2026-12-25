@@ -18,6 +18,7 @@ down the arguments it was started with.
 import asyncio
 import io
 import json
+import logging
 import re
 import socket
 import sys
@@ -547,6 +548,24 @@ def test_over_http_the_box_is_all_that_adds_it(base, shop):
                                            "year": "2024"})[0] == 200
     assert ask(base + "/api/run?app=Shop%20Docs&action=pilot&year=2024")[0] == 200
     assert arguments(shop) == [["--pilot", "--year", "2024"], ["--pilot", "--year", "2024"]]
+
+
+@pytest.mark.parametrize(("dates", "flags"), [
+    ("year=2025", ["--year", "2025"]),
+    ("start=2025-01-01&end=2025-06-30", ["--start-date", "2025-01-01", "--end-date", "2025-06-30"]),
+])
+def test_run_query_stays_out_of_the_access_log(base, shop, dates, flags, caplog, monkeypatch):
+    # The fixture starts the panel with access logging enabled. Let its
+    # access records also reach the handler that captures them here.
+    logger = logging.getLogger("uvicorn.access")
+    monkeypatch.setattr(logger, "propagate", True)
+    with caplog.at_level(logging.INFO, logger=logger.name):
+        status, out = ask(base + "/api/run?app=Shop%20Docs&account=primary&action=pilot&" + dates)
+    assert status == 200 and "event: done\ndata: 0" in out
+    assert arguments(shop) == [["--pilot", *flags]]
+    access = [r.getMessage() for r in caplog.records if r.name == logger.name]
+    assert access
+    assert all(line.endswith(' - "GET /api/run HTTP/1.1" 200') for line in access)
 
 
 def test_over_http_nothing_starts_on_a_refusal(base, shop):
