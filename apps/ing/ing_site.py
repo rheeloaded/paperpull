@@ -1315,18 +1315,17 @@ def _home_bar(page, *, require_readable: bool = False) -> Optional[dict]:
     return bar
 
 
-def _enter_account(page, source: str, tab: str, *, require_readable: bool = False) -> list:
+def _enter_account(page, source: str, tab: str, *, require_readable: bool = False) -> Optional[str]:
     """With `source`'s list opened by its plain address, have `tab`'s list
-    on screen, "" for the home account, and answer the labels of the tabs
-    shown (none when there is no tab bar). Every tab is checked on the way:
-    the plain address opens the home account, and a tab followed lands with
-    exactly that tab selected among the same tabs in the same order. Any
-    other answer raises ListStopped, and nothing of that list is read.
+    on screen and return the query of the tab link followed, or None for
+    the home account. The plain address opens the home account, and a tab
+    followed lands with exactly that tab selected among the same tabs in the
+    same order. Any other answer raises ListStopped before the list is read.
     For the home account, tabs that cannot be read leave it read as it
     always was unless a named home folder is required (_home_bar)."""
     if not tab:
-        bar = _home_bar(page, require_readable=require_readable)
-        return bar["labels"] if bar else []
+        _home_bar(page, require_readable=require_readable)
+        return None
     bar = account_tabs(page)
     if not bar["labels"]:
         raise ListStopped("the Postbox no longer shows the account tabs")
@@ -1395,7 +1394,7 @@ def _enter_account(page, source: str, tab: str, *, require_readable: bool = Fals
         raise ListStopped("the Postbox no longer shows the account tabs")
     if now["labels"] != bar["labels"] or now["selected"] != mine[0]:
         raise ListStopped("the account shown is not the one whose tab was followed")
-    return bar["labels"]
+    return urlsplit(href).query
 
 
 def _flat(text) -> str:
@@ -1760,6 +1759,11 @@ def _confirm_list_get(page, source, tab, config, previous, scroll):
     address = previous["page_url"]
     if not _safe_list_get(address, source) or address in previous["sample"][1].values():
         raise ListStopped("the filtered list address was refused by the GET guard")
+    query = urlsplit(address).query
+    # A child tab's opaque callback can stay in the address bar.
+    if tab and query and previous.get("account_query") in (None, query):
+        raise ListStopped("the child account has no confirmed list address. "
+                          "Apply the maximum-period filter again on the next run")
     started, finished = set(), set()
 
     def note(request):
@@ -1789,7 +1793,7 @@ def _confirm_list_get(page, source, tab, config, previous, scroll):
         if started != {response.request}:
             raise ListStopped("another list request appeared during GET confirmation")
         return view
-    except ListStopped:
+    except (ListStopped, SessionExpired):
         raise
     except Exception:
         raise ListStopped("the filtered list GET could not be confirmed") from None
@@ -1894,7 +1898,7 @@ def _refresh_confirmed_list(page, source, tab, config, previous, scroll):
             if not guard.verified():
                 raise ListStopped("the exact list GET could not be verified")
         return view, area
-    except ListStopped:
+    except (ListStopped, SessionExpired):
         raise
     except Exception:
         raise ListStopped("the confirmed list GET was refused or could not be completed") from None
@@ -2022,7 +2026,7 @@ def _read_area(page, source: str, config: Optional[dict] = None, navigate: bool 
                 raise ListStopped("the filtered list changed before the document lookup")
             previous["used"] = True
             return area
-    seen = None
+    seen, account_query = None, None
     if navigate:
         required = batch is not None and key in batch["snapshots"]
         if just_opened and not tab:
@@ -2034,8 +2038,8 @@ def _read_area(page, source: str, config: Optional[dict] = None, navigate: bool 
             opened = _open_area(page, source, again=again or bool(tab))
             if not opened and account_tabs(page)["labels"]:
                 opened = _open_area(page, source, again=True)
-            _enter_account(page, source, tab,
-                           require_readable=bool((config or {}).get("home_account_folder")))
+            account_query = _enter_account(
+                page, source, tab, require_readable=bool((config or {}).get("home_account_folder")))
         if manual and not tabs_not_read():
             view, seen = _manual_refresh(page, tab, source, required=required, scroll=scroll)
     elif looks_signed_out(page):
@@ -2055,7 +2059,8 @@ def _read_area(page, source: str, config: Optional[dict] = None, navigate: bool 
             if snapshot != batch["snapshots"][key]:
                 raise ListStopped("the account tabs or filtered list changed since discovery")
             batch.update(active=key, view=view)
-        view.update(sample=sample, requested=set(), downloaded=set(), used=False)
+        view.update(sample=sample, requested=set(), downloaded=set(), used=False,
+                    account_query=account_query)
         area["manual_sample"] = snapshot
         area["manual_view"] = view
         where = "the Postbox archive" if source == "archive" else "the Postbox"

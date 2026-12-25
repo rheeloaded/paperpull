@@ -24,6 +24,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   and explains how to read the list again.
 - ING reuses the confirmed ten-year filter for consecutive downloads in the
   same account's Postbox or archive.
+- ING asks you to sign in again if your session ends during a filtered list
+  refresh, or to reapply the filter if a child account's list cannot be
+  reloaded safely.
 
 ## [0.82.0] - 2026-12-23
 

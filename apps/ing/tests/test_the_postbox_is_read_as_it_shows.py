@@ -716,9 +716,8 @@ def test_a_link_that_answers_with_a_page_is_read_again_from_the_list_opened_afre
     assert page.list_requests == [{"method": "GET", "url": POSTBOX}]
 
 
-def test_each_document_reads_its_link_from_its_list_opened_afresh(tmp_path):
-    # A link read from the page an earlier document left on screen may name
-    # its row by a place in the list that has moved since.
+def test_the_first_download_uses_the_filtered_list_already_on_screen(tmp_path):
+    # The holder's confirmed filter supplies the first link without a reload.
     page = Page(url=POSTBOX, areas={"postbox": versioned})
     page.files[f"{POSTBOX}?2-1.-rows-0-download"] = file_answer(pdf("d1"))
     site._all_rows(page, {"read_archive": False}, fresh=True)
@@ -767,19 +766,85 @@ def test_only_the_next_document_needs_a_new_filtered_link(tmp_path, second_link)
     assert page.list_requests == [{"method": "GET", "url": POSTBOX}]
 
 
-def test_a_filtered_download_does_not_request_the_account_callback_again(tmp_path):
-    callback = POSTBOX + "?account-callback"
-    page = Page(url=OBLIGO, areas={"postbox": look(row("d1"))},
-                files={link("d1"): file_answer(pdf("d1"))})
-    page.lands[POSTBOX] = callback
+def test_a_filtered_download_does_not_request_the_account_callback_again(tmp_path, monkeypatch):
+    from test_account_tabs import MIA, OWN, TabbedBank, statement, whose
 
-    assert fetch_one(page, tmp_path / "doc.pdf")
+    monkeypatch.setattr(site, "_home", site._home.copy())
+    site.remember_home("")
+    page = TabbedBank(accounts=(OWN, MIA))
+    page.by_account[MIA]["postbox"] = [statement("a", 1), statement("b", 2)]
+    goto = page.goto
 
-    assert len(page.manual_filters) == 1
+    def stay_at_callback(address, **kwargs):
+        response = goto(address, **kwargs)
+        if page.tab_gotos and address == page.tab_gotos[-1]:
+            page.url = address
+        return response
+
+    monkeypatch.setattr(page, "goto", stay_at_callback)
+    config = {"read_archive": False}
+    site._all_rows(page, config, fresh=True)
+    callback, = page.tab_gotos
     assert page.url == callback
-    assert page.gotos == [POSTBOX]
-    assert page.list_requests == []
-    assert len(page.fetched) == 1 and page.fetched[0] != callback
+
+    def download(month):
+        return site.download_document(page, f"Kontoauszug {month:02d}/2026",
+                                      f"2026-{month:02d}-28", tmp_path / f"{month}.pdf",
+                                      tab=MIA, category=site.ACCOUNT,
+                                      number_rows=numbered, config=config)
+
+    with site.guarded_download_batch(page, config):
+        site.activate_guarded_download_area(page, "postbox", MIA, config)
+        assert download(1)
+        with pytest.raises(site.ListStopped, match="Apply the maximum-period filter again"):
+            download(2)
+
+    assert whose((tmp_path / "1.pdf").read_bytes()) == "a"
+    assert not (tmp_path / "2.pdf").exists()
+    assert page.tab_gotos == [callback]
+    assert page.manual_gets == page.list_requests == []
+    assert page.fetched == ["a"]
+
+
+@pytest.mark.parametrize("when", ["holder reload", "guarded replay", "refused document"])
+def test_a_session_that_ends_during_filtered_refresh_stops_as_signed_out(tmp_path, monkeypatch, when):
+    first, second = link("a"), link("b")
+    refused = when == "refused document"
+    page = Page(areas={"postbox": look(row("a"), row("b", subject="Kontoauszug 2/2026"))},
+                files={first: {"state": "status", "status": 403} if refused else file_answer(pdf("a")),
+                       second: file_answer(pdf("b"))})
+    config = {"read_archive": False}
+    site._all_rows(page, config, fresh=True)
+    goto = page.goto
+
+    def sign_out_on_replay(address, **kwargs):
+        response = goto(address, **kwargs)
+        page.password = True
+        return response
+
+    def sign_out_on_reload(state, timeout):
+        page.password = True
+
+    if when == "holder reload":
+        monkeypatch.setattr(page, "wait_for_load_state", sign_out_on_reload)
+    else:
+        monkeypatch.setattr(page, "goto", sign_out_on_replay)
+
+    def download(month):
+        return site.download_document(page, f"Kontoauszug {month}/2026", "2026-01-31",
+                                      tmp_path / f"{month}.pdf", category=site.ACCOUNT,
+                                      number_rows=numbered, config=config)
+
+    with site.guarded_download_batch(page, config):
+        site.activate_guarded_download_area(page, "postbox", "", config)
+        if not refused:
+            assert download(1)
+        with pytest.raises(site.SessionExpired, match="sign-in page"):
+            download(1 if refused else 2)
+    assert page.manual_gets == [POSTBOX]
+    assert len(page.list_requests) == (0 if when == "holder reload" else 1)
+    assert len(page.fetched) == 1
+    assert sorted(p.name for p in tmp_path.glob("*.pdf")) == ([] if refused else ["1.pdf"])
 
 
 @pytest.mark.parametrize("failure", [None, "reordered", "shortened", "redirect",
