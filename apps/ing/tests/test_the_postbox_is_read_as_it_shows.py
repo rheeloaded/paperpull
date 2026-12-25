@@ -1085,3 +1085,71 @@ def test_nothing_on_the_page_is_pressed_typed_into_or_changed():
         for word in ("click", "submit", "focus(", "innerHTML", ".remove(", ".value =",
                      "setAttribute", "classList.add", "classList.remove"):
             assert word not in js, word
+
+
+class _ClosedTab:
+    """A tab the holder closed: it still says its last address, and every
+    question put to the page itself fails."""
+
+    def __init__(self, url):
+        self.url = url
+
+    def locator(self, _selector):
+        raise RuntimeError("Target page, context or browser has been closed")
+
+
+class _CountedPage:
+    def __init__(self, url, passwords):
+        self.url, self._passwords = url, passwords
+
+    def locator(self, _selector):
+        page = self
+
+        class _L:
+            def count(self):
+                return page._passwords
+        return _L()
+
+
+@pytest.mark.parametrize("page, signed_out", [
+    (_ClosedTab(POSTBOX), False),
+    (_ClosedTab("chrome-error://chromewebdata/"), False),
+    (_CountedPage("chrome-error://chromewebdata/", 1), False),
+    (_CountedPage(POSTBOX, 0), False),
+    (_CountedPage("https://example.com/", 0), False),
+    (_CountedPage("https://access.ing.de/delogin/w/login", 0), True),
+    (_CountedPage("https://banking.ing.de/app/logout", 0), True),
+    (_CountedPage(POSTBOX, 1), True),
+])
+def test_a_refresh_calls_a_session_ended_only_on_evidence_of_sign_in(page, signed_out):
+    """A closed or crashed tab, the browser's own error page or another
+    site says nothing of the session: the refresh stays a stopped list and
+    is not reported as a sign-out (review)."""
+    assert site._refresh_shows_sign_in(page) is signed_out
+
+
+def test_a_tab_closed_during_the_holder_reload_stops_the_list_not_the_session(tmp_path, monkeypatch):
+    page = Page(areas={"postbox": look(row("a"), row("b", subject="Kontoauszug 2/2026"))},
+                files={link("a"): file_answer(pdf("a"))})
+    config = {"read_archive": False}
+    site._all_rows(page, config, fresh=True)
+
+    @contextmanager
+    def closed(matching, timeout):
+        monkeypatch.setattr(page, "locator", _ClosedTab(POSTBOX).locator)
+        raise RuntimeError("Target page, context or browser has been closed")
+        yield  # pragma: no cover
+
+    def download(month):
+        return site.download_document(page, f"Kontoauszug {month}/2026", "2026-01-31",
+                                      tmp_path / f"{month}.pdf", category=site.ACCOUNT,
+                                      number_rows=numbered, config=config)
+
+    with site.guarded_download_batch(page, config):
+        site.activate_guarded_download_area(page, "postbox", "", config)
+        assert download(1)
+        monkeypatch.setattr(page, "expect_response", closed)
+        with pytest.raises(site.ListStopped) as stopped:
+            download(2)
+    assert not isinstance(stopped.value, site.SessionExpired)
+    assert not (tmp_path / "2.pdf").exists()

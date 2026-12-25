@@ -942,17 +942,30 @@ class App:
                 total = sum(len(group) for group in groups.values())
                 offset = 0
                 account_stop = None
-                for i, ((source, tab), group) in enumerate(groups.items(), 1):
-                    print(f"\nING: confirming download list {i}/{len(groups)} ({source}, {len(group)} documents).")
-                    site.activate_guarded_download_area(page, source, tab, self.config)
-                    try:
-                        self._process_documents(group, offset=offset, total=total)
-                    except site.AccountListStopped as stop:
-                        account_stop = stop
-                        left = sum(not self._already_done(doc) for doc in group)
-                        print(f"\n!! Documents left in this account's list: {left}. To get them, apply")
-                        print("   the maximum-period filter again on the next run.")
-                    offset += len(group)
+                try:
+                    for i, ((source, tab), group) in enumerate(groups.items(), 1):
+                        print(f"\nING: confirming download list {i}/{len(groups)} ({source}, {len(group)} documents).")
+                        site.activate_guarded_download_area(page, source, tab, self.config)
+                        try:
+                            self._process_documents(group, offset=offset, total=total)
+                        except site.AccountListStopped as stop:
+                            account_stop = stop
+                            if getattr(self.args, "redownload", False):
+                                print("\n!! Some documents in this account's list were not taken. To get them, apply")
+                            else:
+                                left = sum(not self._already_done(doc) for doc in group)
+                                print(f"\n!! Documents left in this account's list: {left}. To get them, apply")
+                            print("   the maximum-period filter again on the next run.")
+                        offset += len(group)
+                except site.ListStopped:
+                    # list_changed notes the listing as stopped.
+                    raise
+                except BaseException:
+                    # A sign-out, Ctrl+C or any other end after an account's
+                    # list stopped must not leave the listing noted whole.
+                    if account_stop is not None:
+                        listing.started(self)
+                    raise
                 # The other lists are done, so the run now ends as stopped.
                 if account_stop is not None:
                     self.list_changed(account_stop)

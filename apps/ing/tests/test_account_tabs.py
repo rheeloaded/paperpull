@@ -2420,3 +2420,40 @@ def test_a_child_list_that_cannot_be_reloaded_stops_only_that_account(home, monk
     assert isinstance(home.stopped, ListNotRead), said
     assert len(b.tab_gotos) == len(set(b.tab_gotos))
     assert not home.listed_whole()
+
+
+@pytest.mark.parametrize("end", [site.SessionExpired, KeyboardInterrupt])
+def test_a_later_end_after_a_child_list_stopped_never_leaves_the_listing_whole(home, monkeypatch, end):
+    """After one account's list stopped, a sign-out or Ctrl+C in a later
+    account's list still leaves the listing noted as one that stopped
+    (review)."""
+    home.configure(read_archive=False)
+    b = home.bank
+    b.by_account[MIA]["postbox"] = [statement("M1", 3), statement("M2", 2)]
+    b.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    goto = b.goto
+
+    def stay_at_callback(address, **kwargs):
+        response = goto(address, **kwargs)
+        if b.tab_gotos and address == b.tab_gotos[-1]:
+            b.url = address
+        return response
+
+    monkeypatch.setattr(b, "goto", stay_at_callback)
+    activate = site.activate_guarded_download_area
+    opened = []
+
+    def ends_at_the_second_list(*args, **kwargs):
+        opened.append(args[1:3])
+        if len(opened) == 2:
+            raise end("the session ended")
+        return activate(*args, **kwargs)
+
+    monkeypatch.setattr(site, "activate_guarded_download_area", ends_at_the_second_list)
+    try:
+        _code, said = home.run_all()
+    except KeyboardInterrupt:
+        pass
+    assert len(opened) == 2
+    assert sorted(home.files().values()) == ["M1"]
+    assert not home.listed_whole()

@@ -240,14 +240,27 @@ def looks_signed_out(page) -> bool:
 
 
 def _refresh_shows_sign_in(page) -> bool:
-    """looks_signed_out, but not for the browser's own error page, which a
-    refused or failed request leaves and which says nothing of the session."""
+    """True only on positive evidence of ING's sign-in during a refresh:
+    the sign-in host, a sign-in or sign-out address on the bank, or a
+    password field that was actually counted. The browser's own error page,
+    a closed or crashed tab, or a probe that fails says nothing of the
+    session, and the refresh stays a list that stopped (review)."""
     try:
-        if (page.url or "").startswith("chrome-error:"):
-            return False
+        address = page.url or ""
+        parts = urlsplit(address)
+        host = parts.hostname
     except Exception:
-        pass
-    return looks_signed_out(page)
+        return False
+    if address.startswith("chrome-error:"):
+        return False
+    if host == "access.ing.de":
+        return True
+    if host == urlsplit(BASE).hostname and any(m in address.lower() for m in LOGIN_URL_MARKERS):
+        return True
+    try:
+        return page.locator("input[type='password']").count() > 0
+    except Exception:
+        return False
 
 
 def _redirects_to_sign_in(address: str, status, headers) -> bool:
