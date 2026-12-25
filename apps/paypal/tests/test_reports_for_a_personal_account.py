@@ -1607,6 +1607,354 @@ def test_reports_that_can_be_taken_keep_one_record_and_one_download(tmp_path, mo
     assert app._already_done(doc)
 
 
+def test_reports_with_different_end_times_are_saved_beside_the_existing_report(
+        tmp_path, monkeypatch):
+    dates = "01.08.31 - 31.08.31"
+    times = ["20:29", "21:29"]
+    timed = [dict(READY, id=f"r{i}", duration=f"{dates} Bis {end}")
+             for i, end in enumerate(times, 2)]
+    controls = [_El("Herunterladen") for _ in times]
+    pressed = []
+    for end, control in zip(times, controls):
+        control.click = lambda timeout=None, end=end: pressed.append(end)
+    tab = _Table(controls)
+    table_rows = [_Row([control]) for control in controls]
+    monkeypatch.setattr(tab, "nth", lambda i: table_rows[i])
+    rows = [f"{dates}\nBis {end} PDF Bereit Herunterladen" for end in times]
+    monkeypatch.setattr(site, "_drawn_rows", lambda page: rows)
+    monkeypatch.setattr(site, "_table_drawn", lambda page: True)
+    monkeypatch.setattr(site.blob_capture, "arm", lambda page: True)
+    monkeypatch.setattr(site, "show_report_page", lambda page, view, target: True)
+    view = _view(*reversed(timed), READY, page=tab)
+    app = _app(tmp_path, monkeypatch, site.listing_of(view))
+    monkeypatch.setattr(app, "_on_its_site", lambda: tab)
+    monkeypatch.setattr(app, "check_session", lambda page: None)
+    monkeypatch.setattr(app, "_business_view", lambda page: view)
+
+    old_key = "Statement:2031-08-31:Monthly Statement - August 2031:Unnamed"
+    old_raw, = site.listing_of(_view(READY))
+    app._record_rawdoc(old_raw, site.REPORTS_PAGE)
+    old, = app._select()
+    assert old.key == old_key
+    folder = app.paths.folder_for(old.category)
+    saved = folder / "2031-08-31 PayPal Monthly Statement.pdf"
+    old_pdf = text_pdf(["PayPal", "Statement period 01.08.2031 to 31.08.2031"])
+    saved.write_bytes(old_pdf)
+    old.pdf_path, old.pdf_filename = str(saved), saved.name
+    app._record(old, paypal_docs.State.COMPLETED)
+    old_record = app.progress.get(old_key).copy()
+
+    pdfs = {end: text_pdf(["PayPal", f"Zeitraum 01.08.2031 bis 31.08.2031 Bis {end}"])
+            for end in times}
+
+    def deliver(page, request, path, **kwargs):
+        request.trigger()
+        return paypal_docs.delivery.place(pdfs[pressed[-1]], path, expect=request.expect)
+
+    monkeypatch.setattr(paypal_docs.delivery, "deliver", deliver)
+    app._dl_dir = tmp_path
+    app.args.yes = True
+    app.cmd_run("all")
+
+    assert pressed == times[::-1]
+    assert app.progress.get(old_key) == old_record
+    assert len(app.progress.data) == 3
+    assert {r["period"] for r in app.progress.data.values()} == {
+        "2031-08-01 to 2031-08-31", *(f"2031-08-01 to 2031-08-31 {end}" for end in times)}
+    for end in times:
+        filename = f"2031-08-31 PayPal Monthly Statement 2031-08-01 {end.replace(':', '-')}.pdf"
+        assert (folder / filename).read_bytes() == pdfs[end]
+    assert saved.read_bytes() == old_pdf
+    assert site.choose_row(rows + [f"{dates} PDF Bereit Herunterladen"],
+                           site.business_ref(old.href)) == (2, 2, "")
+    app.cmd_run("all")
+    assert pressed == times[::-1]
+
+
+def test_a_timed_row_already_named_by_the_list_is_not_the_date_only_reports_row(monkeypatch):
+    dates = "01.08.31-31.08.31"
+    timed = dict(READY, id="r2", duration=f"{dates} Bis 21:29")
+    control = _El("Herunterladen")
+    tab = _Table([control])
+    view = _view(READY, timed, page=tab)
+    timed_row = f"{dates} Bis 21:29 PDF Herunterladen"
+    tab.rows = [timed_row]
+    monkeypatch.setattr(site, "show_report_page", lambda page, view, target: True)
+    monkeypatch.setattr(site, "_table_drawn", lambda page: True)
+    monkeypatch.setattr(site, "_drawn_rows", lambda page: page.rows)
+    monkeypatch.setattr(site.blob_capture, "arm", lambda page: None)
+
+    request, why = site.statement_request(tab, site.period_of(timed), view)
+    assert request is not None, why
+    assert site.statement_request(tab, site.period_of(READY), view) == (None, site.NO_ROW)
+    tab.rows = [f"{dates} PDF Herunterladen"]
+    request, why = site.statement_request(tab, site.period_of(READY), view)
+    assert request is not None, why
+    tab.rows = [timed_row]
+    with pytest.raises(RuntimeError, match="the rows no longer choose"):
+        request.trigger()
+    assert not control.clicked
+    tab.rows = [f"{dates} Bis 20:29 {timed_row}"]
+    assert site.statement_request(tab, site.period_of(timed), view) == (None, site.NO_ROW)
+
+
+def test_a_table_cutoff_must_still_match_at_the_press(monkeypatch):
+    dates = "01.08.31-31.08.31"
+    control = _El("Herunterladen")
+    monkeypatch.setattr(control, "click", lambda timeout=None: pytest.fail("pressed another report"))
+    tab = _Table([control])
+    tab.rows = [f"{dates} Bis 20:29 PDF Herunterladen"]
+    view = _view(READY, page=tab)
+    monkeypatch.setattr(site, "show_report_page", lambda page, view, target: True)
+    monkeypatch.setattr(site, "_table_drawn", lambda page: True)
+    monkeypatch.setattr(site, "_drawn_rows", lambda page: page.rows)
+    monkeypatch.setattr(site.blob_capture, "arm", lambda page: None)
+
+    request, why = site.statement_request(tab, site.period_of(READY), view)
+    assert request is not None, why
+    tab.rows = [f"{dates} Bis 21:29 PDF Herunterladen"]
+    with pytest.raises(RuntimeError, match="the rows no longer choose"):
+        request.trigger()
+
+
+@pytest.mark.parametrize("printed,rival_status,cutoff_in,outcome", [
+    (" Bis 21:29", "Ready", "list", "destroy"),
+    (" Bis 21:29", "", "list", "review"),
+    ("\n01.07.2031 bis 31.07.2031 Bis 20:29", "Ready", "list", "review"),
+    (" Bis 20:29\n01.08.2031 bis 31.08.2031 Bis 21:29", "Ready", "list", "review"),
+    (" Bis 21:29", "", "table", "destroy"),
+    (" Bis 21:29", "Ready", "PDF", "destroy"),
+    (" Bis 21:29", "Expired", "PDF", "destroy"),
+    (" Bis 20:29\n01.08.2031 bis 31.08.2031 Bis 21:29", "Ready", "PDF", "unclear"),
+])
+def test_a_pdf_must_not_pass_on_shared_days_when_its_cutoff_disagrees_or_is_unclear(
+        tmp_path, monkeypatch, printed, rival_status, cutoff_in, outcome):
+    dates = "01.08.31-31.08.31"
+    target = dict(READY, duration=f"{dates} Bis 20:29") if cutoff_in == "list" else READY
+    rival = dict(READY, id="r2", duration=f"{dates} Bis 21:29", reportStatus=rival_status)
+    tab = _Table([_El("Herunterladen")])
+    view = _view(*([target, rival] if rival_status else [target]), page=tab)
+    app = _app(tmp_path, monkeypatch, site.listing_of(view))
+    app.config["refuse_wrong_documents"] = outcome != "review"
+    app.cmd_discover()
+    doc = app._select()[0]
+    monkeypatch.setattr(app, "_business_view", lambda page: view)
+    monkeypatch.setattr(site, "show_report_page", lambda page, view, target: True)
+    monkeypatch.setattr(site, "_table_drawn", lambda page: True)
+    shown = dates if cutoff_in == "PDF" else f"{dates} Bis 20:29"
+    monkeypatch.setattr(site, "_drawn_rows", lambda page: [f"{shown} PDF Herunterladen"])
+    pdf = text_pdf(["PayPal", *f"Zeitraum 01.08.2031 bis 31.08.2031{printed}".splitlines()])
+
+    def deliver(page, request, path, **kwargs):
+        return paypal_docs.delivery.place(pdf, path, expect=request.expect, rivals=kwargs["rivals"])
+
+    monkeypatch.setattr(paypal_docs.delivery, "deliver", deliver)
+    app._dl_dir = tmp_path
+    out_path = app.paths.folder_for(doc.category) / "Statement.pdf"
+    assert app._take_business(tab, doc, site.business_ref(doc.href), out_path) is None
+    assert not out_path.exists()
+    assert app.progress.get(doc.key)["state"] == paypal_docs.State.NEEDS_MANUAL_REVIEW.value
+    if outcome == "destroy":
+        assert app.stats["wrong_document"] == 1
+        assert not list(app.paths.manual_review.glob("*.pdf"))
+    else:
+        review, = app.paths.manual_review.glob("*.pdf")
+        assert review.read_bytes() == pdf
+
+
+@pytest.mark.parametrize("old_list,shown,printed", [
+    (False, "", ""),
+    (True, "", " Bis 20:29"),
+    (False, "", " Bis 21:29"),
+    (False, " Bis 21:29", " Bis 21:29"),
+], ids=["date only beside timed", "cached before upgrade", "time in PDF", "time in table and PDF"])
+def test_resume_finishes_a_report_discovered_without_a_cutoff(
+        tmp_path, monkeypatch, old_list, shown, printed):
+    dates = "01.08.31-31.08.31"
+    timed = dict(READY, id="r2", duration=f"{dates} Bis 20:29")
+    timed_control, date_control = _El("Herunterladen"), _El("Herunterladen")
+    for control in (timed_control, date_control):
+        monkeypatch.setattr(control, "click", lambda timeout=None, click=control.click: click())
+    tab = _Table([timed_control])
+    tab.rows = [f"{dates} Bis 20:29 PDF Herunterladen"]
+    table_rows = [_Row([timed_control]), _Row([date_control])]
+    monkeypatch.setattr(tab, "nth", lambda i: table_rows[i])
+    if not old_list:
+        tab.rows.append(f"{dates}{shown} PDF Herunterladen")
+    listed = (timed,) if old_list else (READY, timed)
+    view = _view(*listed, page=tab)
+    app = _app(tmp_path, monkeypatch, site.listing_of(_view(READY) if old_list else view))
+    app.cmd_discover()
+    doc = app._select()[0]
+    app.args.max_docs = 1
+    app.config["refuse_wrong_documents"] = True
+    app._dl_dir = tmp_path
+    monkeypatch.setattr(app, "_read_statements", lambda page: pytest.fail("ran discovery"))
+    monkeypatch.setattr(app, "_on_its_site", lambda: tab)
+    monkeypatch.setattr(app, "check_session", lambda page: None)
+    monkeypatch.setattr(app, "_business_view", lambda page: view)
+    monkeypatch.setattr(site, "show_report_page", lambda page, view, target: True)
+    monkeypatch.setattr(site, "_table_drawn", lambda page: True)
+    monkeypatch.setattr(site, "_drawn_rows", lambda page: page.rows)
+    monkeypatch.setattr(site.blob_capture, "arm", lambda page: None)
+    period = "Zeitraum 01.08.2031 bis 31.08.2031" + printed
+    pdf = text_pdf(["PayPal", period])
+
+    def deliver(page, request, path, **kwargs):
+        request.trigger()
+        return paypal_docs.delivery.place(pdf, path, expect=request.expect, rivals=kwargs["rivals"])
+
+    monkeypatch.setattr(paypal_docs.delivery, "deliver", deliver)
+    app.cmd_resume()
+
+    assert (timed_control.clicked, date_control.clicked) == ((1, 0) if old_list else (0, 1))
+    assert app.progress.get(doc.key)["state"] == paypal_docs.State.COMPLETED.value
+    saved, = app.paths.folder_for(doc.category).glob("*.pdf")
+    assert saved.read_bytes() == pdf
+
+
+def test_resume_never_substitutes_a_ready_report_for_an_expired_one(tmp_path, monkeypatch):
+    tab = _PagingTable(_El("Herunterladen"))
+    timed = dict(READY, id="r2", duration="01.08.31-31.08.31 Bis 21:29")
+    tab.rows = [timed["duration"] + " PDF Herunterladen"]
+    app = _app(tmp_path, monkeypatch, site.listing_of(_view(READY)))
+    app.cmd_discover()
+    cached, = app._select()
+    app._reports = _view(dict(READY, reportStatus="Expired"), timed, page=tab)
+    app._dl_dir = tmp_path
+    monkeypatch.setattr(app, "_on_its_site", lambda: tab)
+    monkeypatch.setattr(app, "check_session", lambda page: None)
+    monkeypatch.setattr(site, "_table_drawn", lambda page: True)
+    monkeypatch.setattr(paypal_docs.delivery, "deliver",
+                        lambda *a, **kw: pytest.fail("asked for another report"))
+
+    app.cmd_resume()
+
+    assert site.NOT_LISTED in app.progress.get(cached.key)["notes"]
+    assert not app._already_done(cached)
+
+
+def test_an_expired_report_can_be_the_one_already_saved(tmp_path, monkeypatch):
+    timed = dict(READY, id="r2", duration="01.08.31-31.08.31 Bis 21:29")
+    expired = dict(READY, reportStatus="Expired", duration="01.08.31-31.08.31 Bis 20:29")
+    view = _view(timed, more=True)
+    view.take([(200, [{"reports": [expired], "hasMore": False}])])
+    app = _app(tmp_path, monkeypatch, site.listing_of(view))
+    legacy, = site.listing_of(_view(READY))
+    app._record_rawdoc(legacy, site.REPORTS_PAGE)
+    old, = app._select()
+    old.downloaded_ok = True
+    app._record(old, paypal_docs.State.COMPLETED)
+    asked = []
+    monkeypatch.setattr(app, "_on_its_site", lambda: _AtReports())
+    monkeypatch.setattr(app, "download_one", lambda page, doc, filename: asked.append(doc.href))
+    app.args.yes = True
+    app.cmd_run("all")
+
+    assert asked == [site.period_of(timed).href()]
+    app.progress.load()
+    assert app._already_done(old)
+
+
+def test_a_failed_attempt_does_not_take_the_place_of_a_saved_report(tmp_path, monkeypatch):
+    first = dict(READY, duration="01.08.31-31.08.31 Bis 20:29")
+    second = dict(READY, id="r2", duration="01.08.31-31.08.31 Bis 21:29")
+    app = _app(tmp_path, monkeypatch, site.listing_of(_view(first, second)))
+    legacy, = site.listing_of(_view(READY))
+    app._record_rawdoc(legacy, site.REPORTS_PAGE)
+    old, = app._select()
+    old.downloaded_ok = True
+    app._record(old, paypal_docs.State.COMPLETED)
+    app.cmd_discover()
+    target = next(doc for doc in app._select() if doc.href == site.period_of(first).href())
+    assert not app._already_done(target)
+    app._record(target, paypal_docs.State.FAILED)
+
+    monkeypatch.setattr(app, "_read_statements", lambda page: site.listing_of(_view(first)))
+    app.cmd_discover()
+    app.progress.load()
+    assert app._already_done(target)
+    assert app.progress.get(target.key)["downloaded_ok"]
+    assert app.progress.get(old.key) is None
+
+
+@pytest.mark.parametrize("keep_pdf", [False, True], ids=["deleted PDF", "PDF with dates only"])
+def test_rediscovery_keeps_saved_progress_when_only_one_report_covers_the_days(
+        tmp_path, monkeypatch, keep_pdf):
+    timed = dict(READY, duration="01.08.31-31.08.31 Bis 20:29")
+    app = _app(tmp_path, monkeypatch, site.listing_of(_view(timed)))
+    legacy, = site.listing_of(_view(READY))
+    app._record_rawdoc(legacy, site.REPORTS_PAGE)
+    old, = app._select()
+    saved = app.paths.folder_for(old.category) / "Saved statement.pdf"
+    pdf = text_pdf(["PayPal", "Zeitraum 01.08.2031 bis 31.08.2031"])
+    saved.write_bytes(pdf)
+    old.pdf_path, old.pdf_filename = str(saved), saved.name
+    old.downloaded_ok = True
+    app._record(old, paypal_docs.State.COMPLETED)
+    if not keep_pdf:
+        saved.unlink()
+
+    app.args.yes = True
+    monkeypatch.setattr(app, "_on_its_site", lambda: pytest.fail("reached downloads"))
+    app.cmd_run("all")
+
+    carried, = app._select()
+    assert carried.href == site.period_of(timed).href()
+    assert app.progress.get(old.key) is None
+    app.progress.load()
+    assert app.progress.get(carried.key)["pdf_path"] == str(saved)
+    assert app._already_done(carried)
+    if keep_pdf:
+        assert saved.read_bytes() == pdf
+    else:
+        assert not saved.exists()
+
+
+@pytest.mark.parametrize("date_only_listed", [False, True])
+def test_rediscovery_carries_forward_the_saved_report_identified_by_its_printed_cutoff(
+        tmp_path, monkeypatch, date_only_listed):
+    dates = "01.08.31-31.08.31"
+    first = dict(READY, id="r2", duration=f"{dates} Bis 20:29")
+    second = dict(READY, id="r3", duration=f"{dates} Bis 21:29")
+    view = _view(first, second, *([READY] if date_only_listed else []))
+    app = _app(tmp_path, monkeypatch, site.listing_of(view))
+    legacy, = site.listing_of(_view(READY))
+    app._record_rawdoc(legacy, site.REPORTS_PAGE)
+    old, = app._select()
+    saved = app.paths.folder_for(old.category) / "Saved statement.pdf"
+    pdf = text_pdf(["PayPal", "Zeitraum 01.08.2031 bis 31.08.2031 Bis 20:29"])
+    saved.write_bytes(pdf)
+    old.pdf_path, old.pdf_filename = str(saved), saved.name
+    old.downloaded_ok = True
+    app._record(old, paypal_docs.State.COMPLETED)
+
+    asked = []
+    monkeypatch.setattr(app, "_on_its_site", lambda: _AtReports())
+    monkeypatch.setattr(app, "download_one", lambda page, doc, filename: asked.append(doc.href))
+    app.args.yes = True
+    app.cmd_run("all")
+
+    assert asked == ([old.href] if date_only_listed else []) + [site.period_of(second).href()]
+    carried = next(doc for doc in app._select() if doc.href == site.period_of(first).href())
+    assert app.progress.get(carried.key)["pdf_path"] == str(saved)
+    assert app.progress.get(old.key) is None
+    assert saved.read_bytes() == pdf
+    saved.unlink()
+    app.progress.load()
+    assert app._already_done(carried)
+
+
+def test_structured_durations_with_different_cutoffs_make_separate_discovery_records():
+    times = ["20:29", "21:29"]
+    rows = [dict(READY, id=f"r{i}", duration={"startDate": "01.08.31",
+                                             "endDate": f"31.08.31 Bis {end}"})
+            for i, end in enumerate(times)]
+    listing = site.listing_of(_view(*rows))
+    assert [site.business_ref(doc.href).end_time for doc in listing] == times
+    assert not listing.unread
+
+
 @pytest.mark.parametrize("press,asked", [
     ({"tag": "button", "type": "button", "inForm": False}, True),
     ({"tag": "button", "type": None, "inForm": True}, False),        # a form's Download submits
