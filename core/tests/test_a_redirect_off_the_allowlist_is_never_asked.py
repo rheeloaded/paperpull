@@ -127,6 +127,11 @@ class _Handler(BaseHTTPRequestHandler):
         if parts.path == "/page":
             self._send(200, PRESS_PAGE.encode(), "text/html; charset=utf-8")
             return
+        if parts.path == "/sign-in":
+            where = "/signed-in" if then == "hop" else (
+                "http://%s:%d/off-site" % (ELSEWHERE, port))
+            self._send(302, extra=[("Location", where)])
+            return
         if parts.path == "/signed-in":
             self._send(200, PLAIN_PAGE.encode(), "text/html; charset=utf-8")
             return
@@ -301,6 +306,20 @@ def site_of(slug: str):
 @pytest.fixture()
 def redirects():
     return importlib.import_module("paperpull_core.redirects")
+
+
+@pytest.mark.parametrize("then, opens", [("away", False), ("hop", True)])
+def test_sign_in_checks_the_next_host_before_navigating(then, opens, page, server, monkeypatch):
+    site = site_of("comdirect")
+    monkeypatch.setattr(site, "is_safe_url", guard_for(server))
+    monkeypatch.setitem(site.URLS, "login", base(server) + "/sign-in?then=" + then)
+
+    assert site.open_sign_in(page) is opens
+    assert any(a.host == PROVIDER and a.path == "/sign-in" for a in SITE.seen)
+    assert asked_elsewhere() == []
+    if opens:
+        assert page.url == base(server) + "/signed-in"
+        assert page.title() == "Signed in"
 
 
 def test_a_redirect_on_the_providers_own_host_is_followed(page, server, redirects):

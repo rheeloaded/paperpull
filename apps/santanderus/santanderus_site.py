@@ -294,16 +294,7 @@ def open_sign_in(page) -> bool:
     """Santander Bank's sign-in page, opened in a tab this run opened itself.
     Never in a tab of the person's, which is left where they put it. True
     when the tab ended on the site."""
-    if not is_safe_url(URLS["login"]):
-        return False
-    try:
-        page.goto(URLS["login"], wait_until="domcontentloaded", timeout=30000)
-    except Exception:
-        log.info("Could not load the sign-in page")
-    try:
-        return is_safe_url(page.url or "")
-    except Exception:
-        return False
+    return redirects.open_sign_in(page, URLS["login"], is_safe_url)
 
 
 # ---------------------------------------------------------------------------

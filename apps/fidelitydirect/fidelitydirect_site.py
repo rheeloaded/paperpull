@@ -13,6 +13,7 @@ from datetime import date
 from typing import Optional
 from urllib.parse import urlencode
 
+from paperpull_core import redirects
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here.
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
@@ -207,16 +208,7 @@ def open_sign_in(page) -> bool:
     """Fidelity Direct's sign-in page, opened in a tab this run opened
     itself. Never in a tab of the person's, which is left where they put it.
     True when the tab ended on the site."""
-    if not is_safe_url(URLS["login"]):
-        return False
-    try:
-        page.goto(URLS["login"], wait_until="domcontentloaded", timeout=30000)
-    except Exception:
-        log.info("The sign-in page did not finish loading.")
-    try:
-        return is_safe_url(page.url or "")
-    except Exception:
-        return False
+    return redirects.open_sign_in(page, URLS["login"], is_safe_url)
 
 
 _GET_JSON = """async ({url, origin, accountsOnly}) => {
