@@ -11,6 +11,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- Santander Bank waits for open statement requests and reports an incomplete
+  list if a request is still open after the wait.
+
 - Rename and Move keep files in their account folders and preserve the layout
   when a filename pattern reuses a former documents folder.
 

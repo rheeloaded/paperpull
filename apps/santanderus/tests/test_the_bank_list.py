@@ -16,8 +16,8 @@ import pytest
 from playwright.sync_api import Error
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_santanderus import (ROWS, Shared, browser, opened, page_html, pdf_of, quick, run,  # noqa: E402,F401
-                              site)
+from test_santanderus import (ROWS, Shared, browser, known, opened, page_html, pdf_of,  # noqa: E402,F401
+                              quick, run, site)
 import santanderus_docs as docs  # noqa: E402
 from paperpull_core import delivery, failure, intake, pressing, testkit  # noqa: E402
 from paperpull_core.run_reporting import ListNotRead  # noqa: E402
@@ -2307,6 +2307,50 @@ def test_a_list_shown_beside_a_failed_request_for_it_is_not_read_whole(opened, r
 
 
 API = "/api/v1/accounts/1/statements"
+
+
+@pytest.mark.parametrize("answers", [True, False])
+def test_a_list_waits_for_a_request_that_started_as_it_opened(opened, run, monkeypatch, answers):
+    extra = ("<script>fetch('%s').then(r => r.text()).then(row => "
+             "document.querySelector('tbody').insertAdjacentHTML('beforeend', row))</script>" % API)
+    page, at = two(opened, mortgage=page_html(rows=ROWS[:2], extra=extra))
+    at[API] = (200, "text/html", b'<tr><td>E-Statement</td><td><a href="#">900000001</a></td>'
+              b'<td>Sep 30, 2026</td></tr>', {})
+    shared = page.context.browser.new_browser_cdp_session()
+    give, wait = shared.give, page.wait_for_timeout
+    pending, pauses = [], []
+
+    def hold(asked, heads=None):
+        if shared.given[asked][1] == at[API][2]:
+            pending.append((asked, heads))
+        else:
+            give(asked, heads)
+
+    def wait_then_answer(ms):
+        if pending:
+            pauses.append(ms)
+            if answers and len(pauses) == 3:
+                give(*pending.pop())
+        wait(ms)
+
+    monkeypatch.setattr(shared, "give", hold)
+    monkeypatch.setattr(page, "wait_for_timeout", wait_then_answer)
+    if answers:
+        assert run(page, "--discover", pages=BOTH) == 0
+    else:
+        with pytest.raises(ListNotRead):
+            run(page, "--discover", pages=BOTH)
+    assert len(known(run)) == (5 if answers else 4)
+    assert listing_note(run)["complete"] is answers
+
+
+def test_a_list_with_an_open_request_is_not_called_missing(opened, run, capsys):
+    page, _ = two(opened, mortgage=page_html(rows=[], extra=fetches(API + "/stall/")))
+    with pytest.raises(ListNotRead):
+        run(page, "--discover", pages=BOTH)
+    said = capsys.readouterr().out
+    assert says_to_take_out("mortgage") not in said and "could not be read" in said
+    assert listing_note(run)["complete"] is False
 
 
 def fetches(path, after_ms=0, on_turn=False):
