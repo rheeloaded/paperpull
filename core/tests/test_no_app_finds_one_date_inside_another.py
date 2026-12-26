@@ -246,6 +246,7 @@ class Fn:
         pos = a.posonlyargs + a.args
         self.defaults = {x.arg: d for x, d in zip(pos[len(pos) - len(a.defaults):], a.defaults)}
         self.nodes = None
+        self.carriers = None
         self.bindings = None
 
 
@@ -261,6 +262,21 @@ def own_nodes(fn):
             stack.extend(ast.iter_child_nodes(n))
         fn.nodes = nodes
     return fn.nodes
+
+
+# Every kind of node Census._walk does something at.
+CARRIERS = (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.For, ast.AsyncFor, ast.With, ast.AsyncWith,
+            ast.Return, ast.Yield, ast.YieldFrom, ast.Call, ast.NamedExpr,
+            ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
+
+
+def carriers(fn):
+    """The nodes of own_nodes, in its order, that _walk does something at.
+    It goes over every function again for each round, so they are picked out
+    once and not asked about again."""
+    if fn.carriers is None:
+        fn.carriers = [n for n in own_nodes(fn) if isinstance(n, CARRIERS)]
+    return fn.carriers
 
 
 def _is_int(node):
@@ -831,7 +847,7 @@ class Census:
             if lab and not lab <= fn.env[p]:
                 fn.env[p] |= lab
                 self.changed = True
-        for node in own_nodes(fn):
+        for node in carriers(fn):
             if isinstance(node, ast.Assign):
                 lab = self.labels(fn, node.value)
                 for t in node.targets:
