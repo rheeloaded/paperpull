@@ -365,6 +365,7 @@ signin_watch._READ_READY_CDP_JS = %r + signin_watch._READ_READY_CDP_JS
 # Rocket Mortgage opens rocket.com, so it waits for a recording too (#387).
 # Huntington Bank and 1&1 also wait for a recording to show their account pages (#421, #306).
 CANNOT_TELL = {"aok", "applecard", "bofa", "check24", "cibc", "cloudflare", "fairfaxwater", "huntington",
+    "firstserviceresidential",
                "mypay", "paylocity", "officedepot", "oneandone", "progressive", "raisin", "republicservices",
                "rocketmortgage", "samsclub", "ukg"}
 # What each provider's own documents address reads as, of the ones with one,
