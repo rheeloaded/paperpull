@@ -28,10 +28,11 @@ import time as _time
 import unicodedata
 from pathlib import Path
 from typing import Dict, List, Optional
-from urllib.parse import parse_qs, unquote, urljoin, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from paperpull_core import shared_folder
 from paperpull_core import intake, refused
+from paperpull_core.redirects import leads_to
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here.
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
@@ -268,7 +269,7 @@ def _redirects_to_sign_in(address: str, status, headers) -> bool:
     try:
         if not 300 <= status < 400:
             return False
-        target = urlsplit(urljoin(address, headers.get("location") or ""))
+        target = urlsplit(leads_to(address, headers or {}))
         return (target.hostname == "access.ing.de"
                 or (target.hostname == urlsplit(BASE).hostname
                     and any(m in target.path.lower() for m in LOGIN_URL_MARKERS)))
