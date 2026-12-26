@@ -223,6 +223,14 @@ def fake_target(server, monkeypatch):
     monkeypatch.setattr(site, "trigger_print_receipt",
                         lambda page, control, timeout_ms=1000: real_trigger(page, control, 1000))
     monkeypatch.setattr(browser_launcher, "ask_or_none", lambda prompt: "")
+    # Every page here is whole once it has loaded or been pressed, none draws
+    # on a timer. So the app's one long wait after each step, 1.5 to 3
+    # seconds, is short. Its polls, 500 ms or less, keep their pace, since
+    # what they look for can come late on a slow machine.
+    from playwright.sync_api import Page
+    pause = Page.wait_for_timeout
+    monkeypatch.setattr(Page, "wait_for_timeout",
+                        lambda page, ms: pause(page, ms if ms <= 500 else 100))
     return SITE
 
 
