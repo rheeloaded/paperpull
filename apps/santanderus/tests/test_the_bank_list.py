@@ -2368,6 +2368,42 @@ def test_an_open_request_for_one_statement_pdf_does_not_hold_up_the_list(list_pa
     assert len(listed) == 1 and listed.unread is None
 
 
+@pytest.mark.parametrize("path", ["/list", "/search"])
+def test_a_failed_request_under_the_statements_path_leaves_the_list_partial(list_page, path):
+    with site._ListRequests(list_page) as heard:
+        request = ListRequest(API + path)
+        list_page.emit("request", request)
+        list_page.emit("response", SimpleNamespace(request=request, status=503))
+        list_page.emit("requestfinished", request)
+        listed = site.collect_documents(list_page, heard=heard)
+    assert len(listed) == 1 and listed.unread
+
+
+def test_a_request_begun_before_the_page_was_opened_is_not_heard(list_page):
+    """The page being left cancels it. Where the list is read it is heard."""
+    request = ListRequest()
+    request.failure = "net::ERR_ABORTED"
+    with site._ListRequests(list_page, new_only=True) as opening:
+        list_page.emit("requestfailed", request)
+    with site._ListRequests(list_page) as reading:
+        list_page.emit("requestfailed", request)
+    assert not opening.failed and reading.failed
+
+
+@pytest.mark.parametrize("fetched", [1, 2])
+def test_a_list_that_asks_for_each_page_is_read_whole(opened, run, fetched):
+    """One request is the turn's own, and a second one is a refresh."""
+    extra = fetches(API, on_turn=True) * fetched
+    page, at = two(opened, bank=bank_html(statements(22), extra=extra))
+    at[API] = (200, "application/json", b"{}", {})
+    if fetched == 1:
+        assert run(page, "--discover", pages=BOTH) == 0
+    else:
+        with pytest.raises(ListNotRead):
+            run(page, "--discover", pages=BOTH)
+    assert listing_note(run)["complete"] is (fetched == 1)
+
+
 @pytest.mark.parametrize("starts_before_press", [False, True])
 def test_a_refresh_that_finishes_as_the_list_turns_back_leaves_the_list_partial(
         list_page, monkeypatch, starts_before_press):
@@ -2452,7 +2488,7 @@ def test_a_list_waits_for_a_request_that_started_as_it_opened(opened, run, monke
 
 
 def test_a_list_with_an_open_request_is_not_called_missing(opened, run, capsys):
-    page, _ = two(opened, mortgage=page_html(rows=[], extra=fetches("/api/v1/accounts/1/stall/statements")))
+    page, _ = two(opened, mortgage=page_html(rows=[], extra=fetches(API + "/stall/")))
     with pytest.raises(ListNotRead):
         run(page, "--discover", pages=BOTH)
     said = capsys.readouterr().out

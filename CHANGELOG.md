@@ -15,8 +15,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   list if a request is still open after the wait.
 
 - Santander Bank reports an incomplete list if a statement list request fails,
-  is canceled, redirects away from the list, or overlaps a page turn. A PDF
-  request for one statement no longer holds up the list.
+  is canceled, redirects away from the list, or is a refresh during a page
+  turn, or if the first page changes while the list is read. The one request a
+  page turn makes itself is no fault. A PDF request for one statement no longer
+  holds up the list.
 
 - Rename and Move keep files in their account folders and preserve the layout
   when a filename pattern reuses a former documents folder.
