@@ -98,6 +98,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
   longer causes PaperPull to skip a new report or resume the wrong one.
 - Rename and Move keep files in their account folders and preserve the layout
   when a filename pattern reuses a former documents folder.
+- Rename and Move agree on which documents folder a document was filed in
+  after the documents folder, an account's folder or a filename pattern
+  changes more than once. The Move now notes that folder for each document
+  it files without kind folders, including for accounts whose index has no
+  Account column. Documents filed by an earlier version have no note and
+  are read from the folders they are in, as before (#429, #450).
+- A brief failure to read `documents-filed-flat.json` no longer lets the
+  next Move write the list without the documents it already held (#450).
 - Record steps no longer reads an answer from the provider's own host on
   another port, and Diagnose's survey reads nothing from a tab at an address
   the app does not read, and says so instead. The detailed file and the

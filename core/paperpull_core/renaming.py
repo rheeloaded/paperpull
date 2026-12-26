@@ -74,7 +74,8 @@ from .models import State
 from .storage import (DOCUMENT_KEY_COLUMN, FileName, FlatRoot, JsonStore, _collision_name,
                       _free_name, _names_on_disk, account_name,
                       build_pdf_filename, document_digest, filing_folder, fitted_name,
-                      flat_root, free_to_write, name_length, named_document_id, path_length,
+                      flat_root, folder_digest, free_to_write, name_length,
+                      named_document_id, path_length,
                       remove_empty, sanitize_component, title_case, unique_path)
 
 
@@ -287,7 +288,8 @@ class _Homes:
 
     def __init__(self, folders: Iterable[Path], flat: Iterable[Path] = (),
                  *, prefer_flat: bool = False, flat_history: Iterable[Path] = (),
-                 flat_destinations: Iterable[Path] = ()):
+                 flat_destinations: Iterable[Path] = (),
+                 filed_roots: Optional[Callable[[Path], List[str]]] = None):
         # Each folder as the app spells it, with where it really is.
         self._pairs = []
         for folder in folders:
@@ -301,6 +303,9 @@ class _Homes:
         self._flat_history = {where: (Path(folder), i) for i, folder in enumerate(flat_history)
                               if (where := self._where(folder)) is not None}
         self._flat_destinations = {self._where(folder) for folder in flat_destinations}
+        # The documents folders the Move wrote down for a file
+        # (storage.Paths.filed_roots), or None where none are read.
+        self._filed_roots = filed_roots
 
     def _where(self, path: Path) -> Optional[Path]:
         key = str(path)
@@ -347,6 +352,65 @@ class _Homes:
     def _filed_flat(self, home: Optional[Path], real: Path) -> bool:
         return any(where == home and _flat(where) and callable(where.holds)
                    and where.holds(real) for _folder, where in self._pairs)
+
+    def recorded_root(self, path: Path) -> Optional[Path]:
+        """The documents folder the Move wrote down for the file at `path`,
+        as the app spells it, or None when it wrote none that says.
+
+        It says only when it is one of the documents folders filed without
+        kind folders this app knows and the file is in it, so nothing
+        written in that list can name a folder the app did not have
+        already. The folders are written down by the file's bytes, so two
+        copies of one document filed in two folders that both hold this
+        file are not told apart, and neither is taken."""
+        real = self._where(path)
+        if real is None or self._filed_roots is None:
+            return None
+        # Under every spelling, since a folder listed under two, through a
+        # link say, was written down under either.
+        known = {folder_digest(folder): (folder, where) for folder, where in self._pairs
+                 if _flat(where) and where in real.parents}
+        if not known:
+            return None
+        found = {known[key][1]: known[key][0] for key in self._filed_roots(real) if key in known}
+        return next(iter(found.values())) if len(found) == 1 else None
+
+    def filing_root(self, path: Path, own=None, name=None) -> Optional[Path]:
+        """The documents folder without kind folders the file at `path` is
+        filed in, when the Move wrote that down, or None. Rename and the
+        Move both ask this first (#429), and with the same `own` and `name`
+        they are told the same folder. Once two documents folders nest, two
+        files in one folder can be filed in two of them, and neither the
+        folders in a path nor the order the folders were used in can say
+        which, so only a file with none written down is read from those.
+
+        `own` is the documents folder of the document's account now, and
+        `name` the name the document takes today, or what gives each when
+        asked. A file is filed in its own account's folder, whatever was
+        written down, when it is where it belongs there already, which the
+        Move leaves where it is and Rename names where it is. That is a file
+        inside the account's folder when that folder is inside the one
+        written down, as it was before folders were written down, and a
+        file in the very folder `name` files it in there. It holds for the
+        account's own folder alone, never for another account's the file
+        happens to be in."""
+        root = self.recorded_root(path)
+        if root is not None and callable(own):
+            own = own()             # asked only for a file with a folder written down
+        if root is None or own is None:
+            return root
+        outer, inner, real = self._where(root), self._where(own), self._where(path)
+        mine = next((folder for folder, where in self._pairs
+                     if where == inner and _flat(where)), None)
+        if mine is None or inner == outer or inner not in real.parents:
+            return root
+        if outer in inner.parents:
+            return mine
+        if callable(name):
+            name = name()
+        if name and self._where(inner / getattr(name, "folder", "")) == real.parent:
+            return mine
+        return root
 
     def flat_outer(self, home: Path, path: Path) -> Optional[Path]:
         """The deepest outer FlatRoot home holding `path` when `home` is a
@@ -397,11 +461,13 @@ class _Homes:
                 fallback = spelling
         return fallback
 
-    def placed(self, path: Path, name):
+    def placed(self, path: Path, name, own: Optional[Path] = None):
         """(the folder a file at `path` is filed in, the name it takes
         there). A name a pattern gave folders keeps them, unless the file
         is in a folder where files stay flat, where it is the name alone.
-        A file in none of the app's folders keeps the folder it is in."""
+        A file in none of the app's folders keeps the folder it is in.
+        `own` is the documents folder of the document's account
+        (filing_root)."""
         home = self.home(path)
         if home is None:
             return Path(path).parent, str(name)
@@ -416,6 +482,13 @@ class _Homes:
         # it is in the outer one, belongs to the outer home so Rename files
         # it at the documents root rather than nesting inside the old folder.
         if self._prefer_flat:
+            root = self.filing_root(path, own, name)
+            if root is not None:
+                # Spelled as the path spells it when it is the folder the
+                # file is in already, as it was before this was asked.
+                return (home if self._where(root) == self._where(home) else root), name
+            # Filed before the folder was written down, so it is read from
+            # the folders there are.
             outer = self.flat_outer(home, path)
             if outer is not None:
                 home = outer
@@ -445,6 +518,7 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
          recorded: Optional[_RecordedNames] = None,
          prefer_flat: bool = False,
          homes: Optional[_Homes] = None,
+         own_folder: Optional[Callable[[dict], Optional[Path]]] = None,
          destination_ok: Optional[Callable[[Path, str, Path, dict], bool]] = None) -> List[Change]:
     """What every file would be called, without touching anything.
 
@@ -484,6 +558,9 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
 
     `recorded` gives the names held by the account's records in each
     folder (recorded_names). Without it, the rows supply those names.
+    `own_folder` is handed a row and returns the documents folder of its
+    account, for a file whose documents folder was written down
+    (_Homes.filing_root).
     `destination_ok` can refuse a fallback location for an app that requires
     a particular folder, even when the generic filename rules would allow it.
     """
@@ -538,7 +615,9 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
             continue
         # The folder the file is filed in, and the folder the name files it
         # in there, a pattern's folders or that folder itself.
-        home, whole = homes.placed(old_path, new_name)
+        home, whole = homes.placed(
+            old_path, new_name,
+            (lambda row=row: own_folder(row)) if own_folder is not None else None)
         if moved_to is not None:
             # Asked with the row, since with an account map (#201) where a
             # folder's documents go depends on whose each document is.
@@ -1765,10 +1844,10 @@ def run_for(app, apply_changes: bool = False, say=print,
 
     # The ledger carrying a full path is the one that says where the files
     # are. Another carrying the name alone is corrected to match.
-    primary_rows = None
-    for _csv, rows in ledgers:
+    primary_rows = primary_csv = None
+    for csv, rows in ledgers:
         if rows and "PDF Full Path" in rows[0]:
-            primary_rows = rows
+            primary_rows, primary_csv = rows, csv
             break
     if primary_rows is None:
         say("Nothing downloaded yet, so there is nothing to rename.")
@@ -1843,7 +1922,9 @@ def run_for(app, apply_changes: bool = False, say=print,
     mode = os.environ.get(MOVE_DOCUMENTS_ENV, "").strip()
     documents = mode in ("1", "new")
     docs_roots = getattr(app.paths, "documents_roots", list)()
-    flat_roots = getattr(app.paths, "flat_documents_roots", list)()
+    # In the order each was first filed in without kind folders, which is
+    # what "recorded after" means where the folders are read (#429).
+    flat_roots = getattr(app.paths, "flat_documents_roots", lambda **how: [])(as_filed=True)
     prefer_flat = (
         not documents
         and not is_receipt_app
@@ -1855,12 +1936,15 @@ def run_for(app, apply_changes: bool = False, say=print,
     if (prefer_flat or flat_here) and not is_receipt_app:
         flat_destinations = [app.paths.documents, *account_documents.values()]
     homes = _Homes(folders, flat, prefer_flat=prefer_flat, flat_history=flat_roots,
-                   flat_destinations=flat_destinations)
+                   flat_destinations=flat_destinations,
+                   filed_roots=None if is_receipt_app
+                   else getattr(app.paths, "filed_roots", None))
 
     def filed_in(row, name) -> Path:
         """The folder a row's file is filed in under `name`, as plan and a
         download file it (storage.filing_folder)."""
-        home, name = homes.placed(Path((row.get("PDF Full Path") or "").strip()), name)
+        home, name = homes.placed(Path((row.get("PDF Full Path") or "").strip()), name,
+                                  lambda: _own_of(row))
         if rename_home is not None and not documents:
             home = rename_home(home, row) or home
         return filing_folder(home, name, limit)
@@ -1924,6 +2008,13 @@ def run_for(app, apply_changes: bool = False, say=print,
             return app.paths.documents
         return app.paths.documents_for(_account_of(row))
 
+    def _own_of(row) -> Optional[Path]:
+        """The documents folder of a row's account, for Rename as for the
+        Move, which alone has `mapped`."""
+        if not account_documents:
+            return getattr(app.paths, "documents", None)
+        return app.paths.documents_for(_account_of(row))
+
     def moved_to(home, row) -> Optional[Path]:
         """Where the folder `home` of a row's file goes, or None for where
         it is. A folder is known by where it is, never by its name."""
@@ -1966,7 +2057,14 @@ def run_for(app, apply_changes: bool = False, say=print,
             return ""
         row_doc_dir = _documents_of(row)
         outer = None
-        if flat_here and not is_receipt_app:
+        # The documents folder the Move wrote down for it, when it did
+        # (#429), and otherwise the folders it is in are read.
+        root = (homes.filing_root(path, row_doc_dir, lambda: build_name(row))
+                if flat_here and not is_receipt_app else None)
+        if root is not None:
+            if not _one_folder_of(root, home):
+                outer = root
+        elif flat_here and not is_receipt_app:
             outer = homes.flat_outer(home, path)
             outer = (homes.former_flat_outer(outer or home, path, lambda: build_name(row))
                      or outer)
@@ -1982,7 +2080,7 @@ def run_for(app, apply_changes: bool = False, say=print,
             if not _one_folder_of(outer, row_doc_dir):
                 home = outer
             else:
-                legacy_kind_root = (
+                legacy_kind_root = root is None and (
                     any(_one_folder_of(outer, r) for r in docs_roots)
                     and not any(_one_folder_of(outer, r) for r in flat_roots)
                 )
@@ -2061,7 +2159,7 @@ def run_for(app, apply_changes: bool = False, say=print,
                    recorded=recorded_names(
                        (row for _csv, rows in ledgers for row in rows),
                        getattr(app.progress, "data", None) or {}),
-                   homes=homes)
+                   homes=homes, own_folder=_own_of)
     describe(changes, say=say, limit=0 if apply_changes else 20, documents=documents)
     blocked = sum(1 for c in changes if c.reason == "its account folder could not be used"
                   or (c.reason or "").startswith("its destination could not be read"))
@@ -2094,17 +2192,23 @@ def run_for(app, apply_changes: bool = False, say=print,
     # run state, read while the file is still there to be compared.
     spellings = current.spellings(changes, [r for _csv, rows in ledgers for r in rows],
                                   getattr(app.progress, "data", None) or {})
+    going, pairs, leaving, doc_roots = [], [], [], []
     if flat_here:
         # Written down before anything moves, so each document filed in the
         # documents folder without kind folders is held there afterwards,
         # and nothing else in it ever is (storage.Paths.filed_here).
         doc_roots = [app.paths.documents] + list(mapped.values())
-        into = [c.old_path for c in changes if c.renaming and c.new_path
-                and any(_inside(c.new_path, d) for d in doc_roots)]
+        going = [c for c in changes if c.renaming and c.new_path
+                 and any(_inside(c.new_path, d) for d in doc_roots)]
+        into = [c.old_path for c in going]
+        # The documents folder written down for each that it is leaving,
+        # taken out in the same write, so no folder is written down for a
+        # file on its way (filed_where says where each ended up).
+        leaving = [homes.recorded_root(c.old_path) for c in going]
         remember = getattr(app.paths, "remember_filed", None)
         if into and remember is not None:
             try:
-                remember(into)
+                pairs = remember(into, leaving)
             except OSError as e:
                 say("")
                 say("Nothing was moved, since what the Move files in %s could not be written "
@@ -2117,10 +2221,51 @@ def run_for(app, apply_changes: bool = False, say=print,
     result = apply(changes, say=say)
     result.failed += blocked
     result.spellings = spellings
+
+    def filed_where(written: bool) -> None:
+        """Write down the documents folder each file the Move was to file is
+        filed in now (#429), the one its change was planned for, worked out
+        while its row still named the old path (#450), for a file that is
+        there and that the index names there, and the one it had for a file
+        that never left or went back. For any other, a file a failed undo
+        left moved while the index names it where it was, none, since the
+        person is told to rename it back by hand and may or may not.
+        `written` is whether the ledgers were written, and when they were
+        not, the index is read for what it names now."""
+        if not pairs or is_receipt_app:
+            return
+        named = set()
+        if not written:
+            try:
+                named = {_same_file(_text(r.get("PDF Full Path"))) for r in primary_csv.read_all()}
+            except Exception:           # not read, so none is said to be named
+                named = set()
+        now = []
+        for c, was in zip(going, leaving):
+            went = result.mapping.get(str(c.old_path)) == str(c.new_path)
+            if not went:
+                now.append(was)
+            elif written or (os.path.isfile(c.new_path)
+                             and _same_file(str(c.new_path)) in named):
+                now.append(c.home if any(_one_folder_of(c.home, d) for d in doc_roots)
+                           else None)
+            elif (not os.path.lexists(c.new_path) and os.path.isfile(c.old_path)
+                  and _same_file(str(c.old_path)) in named):
+                now.append(was)
+            else:
+                now.append(None)
+        try:
+            app.paths.remember_filed_roots(pairs, now)
+        except OSError as e:
+            say("%s could not be written (%s), so which documents folder these were filed "
+                "in is read from the folders they are in, as for documents filed before "
+                "it was written down." % (storage_filed_name(app.paths), type(e).__name__))
+
     # A file left under a temporary name while its own name holds another
     # file is in the mapping too, with nothing renamed perhaps.
     if not result.mapping:
         tidy(result, folders)
+        filed_where(True)
         _say_stranded(result, say)
         return result
     # The ledgers are written after the files move, and a write that cannot
@@ -2130,11 +2275,14 @@ def run_for(app, apply_changes: bool = False, say=print,
     # rows whose files were gone, said every file was already named the way
     # the app names it. Now every file goes back when a write fails, and a
     # folder made for one is taken away with it.
+    written = False
     try:
         _write_ledgers(app, ledgers, result, _numbered(changes, result), say=say,
                        note="moved to the documents folder" if documents else "renamed")
+        written = True
     finally:
         tidy(result, folders)
+        filed_where(written)
     if result.renamed and documents:
         # Nothing left in a folder of a kind the documents came out of.
         getattr(app.paths, "drop_empty_kind_folders", lambda: None)()

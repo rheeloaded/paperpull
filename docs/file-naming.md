@@ -124,7 +124,14 @@ becomes
   fingerprint of its bytes and never by its name, in
   `documents-filed-flat.json` in the provider's own folder, before it moves
   anything, so a document is still known after Rename gives it a new
-  name. Any other file there is left alone, even when a record names it.
+  name. Beside each it notes which documents folder it filed the document
+  in, by a fingerprint of the folder's path and never the path, once the
+  document is there. Rename and the Move both go by that note, so they
+  agree on where a document belongs after you change the documents folder,
+  an account's folder or a pattern, even when one of those folders is
+  inside another. A document filed by an earlier version has no note until
+  a Move files it again, and its folder is read from where it is.
+  Any other file there is left alone, even when a record names it.
   Documents filed this way by 0.69.0, before that file existed, are
   written down from the account's own saved records, and again on each
   run until each one there is read or found gone.
