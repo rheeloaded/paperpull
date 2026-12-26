@@ -973,11 +973,14 @@ def write_survey(diagnostics_dir, page=None, selectors=None, provider="",
     with the stop's own step, reason and facts under "stopped", words the
     app wrote in its source and counts (#27).
 
-    A tab that is not on the provider's site is not read (#431), and the
-    survey says only that. The check is `is_safe_url`, the app's own, or
-    the one its `requests` was made with, and with neither the page is not
-    read. An app whose `requests` watches fewer addresses than its pages
-    are on passes `is_safe_url`.
+    A tab at an address the check refuses is not read by the survey (#431),
+    which says so instead. The check is `is_safe_url`, or the one its
+    `requests` was made with, and with neither the page is not read. An app
+    whose `requests` check covers only some of its pages, as a list of the
+    addresses it may ask for does, passes `is_safe_url`.
+
+    This covers the survey only. An app's detailed file and screenshot are
+    taken by its own Diagnose, with no address check here.
     """
     facts = None
     if page is not None:
@@ -993,9 +996,9 @@ def write_survey(diagnostics_dir, page=None, selectors=None, provider="",
             extra = dict(extra or {})
             extra[Fixed("tab_off_the_providers_site")] = True
             say("")
-            say("  Diagnose did not read the open tab, because it is not on the")
-            say("  provider's own site. Go back to the provider's page and run")
-            say("  Diagnose again.")
+            say("  Diagnose's survey did not read the open tab, because it is not")
+            say("  at an address this app reads. If it shows a sign-in page, sign")
+            say("  in, then go to the provider's page and run Diagnose again.")
     if stopped is not None:
         extra = dict(extra or {})
         extra.pop("stopped", None)

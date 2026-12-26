@@ -198,6 +198,20 @@ def is_safe_url(url: str) -> bool:
     return True
 
 
+def is_on_site(url: str) -> bool:
+    """Is this tab on the configured tenant at all, whatever its path says?
+    For what Diagnose's survey may count (#431). Nothing is requested on its
+    say."""
+    from paperpull_core.urls import is_safe_url as _host_allows
+    if not BASE:
+        return False
+    try:
+        host = urlparse(BASE).hostname or ""
+    except ValueError:
+        return False
+    return _host_allows(url or "", {host}, subdomains=False)
+
+
 def looks_signed_out(page) -> bool:
     url = (page.url or "").lower()
     if any(m in url for m in LOGIN_URL_MARKERS):

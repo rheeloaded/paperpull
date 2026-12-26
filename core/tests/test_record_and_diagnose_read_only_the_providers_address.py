@@ -1,10 +1,13 @@
-"""Record and Diagnose read nothing from an address the app's allowlist
-refuses (#431). Record read the JSON a signed-in page fetched from its own
-host on another port, and Diagnose surveyed a tab that had left the
-provider. Every value here is invented.
+"""Record and Diagnose's survey read nothing from an address the app's
+check refuses (#431). Record read the JSON a signed-in page fetched from its
+own host on another port, and the survey read a tab that had left the
+provider. The detailed file Diagnose writes beside the survey is not covered.
+Every value here is invented.
 """
 import ast
+import importlib.util
 import json
+import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -122,6 +125,56 @@ def test_diagnose_reads_no_tab_it_has_no_check_for(tmp_path):
     assert tab.asked == 0 and "page" not in report
 
 
+def site_of(app, monkeypatch):
+    path = next((APPS / app).glob("*_site.py"))
+    monkeypatch.syspath_prepend(str(path.parent))
+    spec = importlib.util.spec_from_file_location("survey_" + path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+    return module
+
+
+# Their public front page, which the app's allowlist leaves out. The survey
+# does not read it.
+PUBLIC_SIGN_IN = {"anthem", "chasebusiness"}
+SURVEYED = sorted({p.parent.name for p in APPS.glob("*/*.py")
+                   if "failure.write_survey(" in p.read_text(encoding="utf-8")})
+
+
+@pytest.mark.parametrize("app", SURVEYED)
+def test_the_surveys_check_passes_the_apps_own_pages(app, monkeypatch):
+    site = site_of(app, monkeypatch)
+    if app == "ukg":  # its address is the customer's, given by the config
+        site.configure("https://tenant.example.test")
+    named = set()
+    for path in (APPS / app).glob("*.py"):
+        for call in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (isinstance(call, ast.Call)
+                    and ast.unparse(call.func) == "failure.write_survey"):
+                given = {k.arg: ast.unparse(k.value) for k in call.keywords}
+                named.add(given.get("is_safe_url", "site.is_safe_url"))
+    pages = [site.URLS[k] for k in ("documents", "login")
+             if k in site.URLS and not (k == "login" and app in PUBLIC_SIGN_IN)]
+    for name in named:
+        check = getattr(site, name.removeprefix("site."))
+        assert [u for u in pages if not check(u)] == []
+        assert not check(AWAY)
+
+
+@pytest.mark.parametrize("app, url", [
+    ("poppins", "https://app.poppinspayroll.com/login"),
+    ("ukg", "https://tenant.example.test/c/hcm/EDIT/Summary")])
+def test_the_survey_counts_a_page_on_the_site_that_is_never_asked_for(app, url, monkeypatch):
+    site = site_of(app, monkeypatch)
+    if app == "ukg":
+        site.configure("https://tenant.example.test")
+    assert not site.is_safe_url(url) and site.is_on_site(url)
+    for away in (AWAY, url.replace("https:", "http:"),
+                 url.replace(".test/", ".test:8443/").replace(".com/", ".com:8443/")):
+        assert not site.is_on_site(away)
+
+
 def test_every_app_gives_its_survey_the_check_its_pages_pass():
     missing = []
     for path in sorted(APPS.glob("*/*.py")):
@@ -136,7 +189,7 @@ def test_every_app_gives_its_survey_the_check_its_pages_pass():
             if ast.unparse(call.func) != "failure.write_survey":
                 continue
             given = {k.arg: ast.unparse(k.value) for k in call.keywords}
-            if not (given.get("is_safe_url") == "site.is_safe_url"
+            if not (given.get("is_safe_url") in ("site.is_safe_url", "site.is_on_site")
                     or (by_requests and given.get("requests") == "self._requests")):
                 missing.append(path.parent.name)
     assert not missing
