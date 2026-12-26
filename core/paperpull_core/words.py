@@ -962,12 +962,14 @@ def _name_runs(text: str) -> list:
         word = m.group()
         capital = word.isalpha() and word[0].isupper()
         if capital and len(word) == 1:
-            # A letter alone is an initial only when it stands apart and
-            # takes a period or a space: the T of AT&T, the E of E-Bill or
-            # PG&E is part of a company or a product (review).
+            # A letter glued to & or starting a hyphened word is part of a
+            # company or a product, the T of AT&T or PG&E and the E of
+            # E-Bill, not an initial. J.B. Will and June_B_Will keep theirs
+            # (review).
             before = text[m.start() - 1] if m.start() else " "
             after = text[m.end()] if m.end() < len(text) else ""
-            capital = before.isspace() and (after == "." or after.isspace())
+            capital = not ("&" in (before, after)
+                           or (after == "-" and before not in "-_"))
         if run:
             gap = text[run[-1].end():m.start()]
             joined = _NAME_JOIN_RE.fullmatch(gap) or (
@@ -986,7 +988,7 @@ def _name_runs(text: str) -> list:
         words = [m.group().lower() for m in r if len(m.group()) > 1]
         if (len(r) > 1 and words
                 and all(len(m.group()) == 1 or m.group().lower() in _NAME_CAPABLE for m in r)
-                and not all(w in _CALENDAR for w in words)):
+                and not (len(words) == len(r) and all(w in _CALENDAR for w in words))):
             kept.append((r[0].start(), r[-1].end()))
     return kept
 
