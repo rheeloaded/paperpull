@@ -1,4 +1,4 @@
-"""FirstService Residential presses nothing, and its sign-in, Login, Record and
+"""WelcomeLink presses nothing, and its sign-in, Login, Record and
 Diagnose read only.
 
 Discover attaches to the browser as every app's does, and with no browser
@@ -21,8 +21,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import storage  # noqa: F401  binds this provider's AppSpec
-import firstserviceresidential_docs as app_mod
-import firstserviceresidential_site as site
+import welcomelink_docs as app_mod
+import welcomelink_site as site
 from paperpull_core import run_reporting
 from paperpull_core.recorder import Recorder
 from paperpull_core.run_reporting import PREFIX
@@ -282,11 +282,11 @@ def test_record_will_not_start_on_the_sign_in_address_before_its_form_is_drawn()
     has no password field for its own backstop to see."""
     rec = Recorder(Page("https://estatements.welcomelink.com/login"),
                    is_safe_url=site.is_safe_url, looks_signed_out=site.looks_signed_out,
-                   is_safe_control=site.is_safe_control, provider="FirstService Residential")
+                   is_safe_control=site.is_safe_control, provider="WelcomeLink")
     assert "not signed in yet" in rec.refusal()
     signed_in = Recorder(Page("https://estatements.welcomelink.com/b"),
                          is_safe_url=site.is_safe_url, looks_signed_out=site.looks_signed_out,
-                         is_safe_control=site.is_safe_control, provider="FirstService Residential")
+                         is_safe_control=site.is_safe_control, provider="WelcomeLink")
     assert signed_in.refusal() is None
 
 

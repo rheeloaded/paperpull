@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-echo === FirstService Residential Documents setup ===
+echo === WelcomeLink Documents setup ===
 
 set "PYEXE="
 where py >nul 2>&1 && set "PYEXE=py -3"

@@ -4,18 +4,18 @@ rem  login.bat          -> your account (config.json, port 9351)
 rem  login.bat spouse   -> config.spouse.json (own folders, profile, port)
 if "%~1"=="" (set "CFG=") else (set "CFG=--config config.%~1.json")
 echo ============================================================
-echo  FirstService Residential Documents - sign in
+echo  WelcomeLink Documents - sign in
 echo ============================================================
 if not "%~1"=="" echo Account: %~1
 echo.
 echo A browser window with a profile of its own will open. Then:
-echo   1. Sign in to FirstService Residential (answer any code it sends yourself).
+echo   1. Sign in to WelcomeLink (answer any code it sends yourself).
 echo   2. Open the page with your documents on it.
 echo   3. LEAVE THAT BROWSER WINDOW OPEN - do not close it.
 echo   4. Then press Record steps in the panel and click to one document.
 if not "%~1"=="" echo      For this account, add  --account %~1
 echo.
-echo READ-ONLY. This first build presses nothing on FirstService Residential's pages.
+echo READ-ONLY. This first build presses nothing on WelcomeLink's pages.
 echo It never pays a bill, or changes any setting.
 echo.
 rem This app's own Python when setup.bat made one. Otherwise, in a
@@ -38,6 +38,6 @@ pause
 exit /b 1
 
 :run
-"%PY%" firstserviceresidential_docs.py --open-browser %CFG%
+"%PY%" welcomelink_docs.py --open-browser %CFG%
 echo.
 pause

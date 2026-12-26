@@ -24,12 +24,12 @@ if [ ! -x "$PY" ]; then
 fi
 
 echo '============================================================'
-echo 'FirstService Residential Documents - sign in'
+echo 'WelcomeLink Documents - sign in'
 echo '============================================================'
 echo 'A browser window with a profile of its own will open. Then:'
-echo '1. Sign in to FirstService Residential (answer any code it sends yourself)'
+echo '1. Sign in to WelcomeLink (answer any code it sends yourself)'
 echo '2. Open the page with your documents on it'
 echo '3. LEAVE THAT BROWSER WINDOW OPEN - do not close it'
 echo '4. Then press Record steps in the panel and click to one document'
 
-"$PY" firstserviceresidential_docs.py --open-browser $CFG
+"$PY" welcomelink_docs.py --open-browser $CFG

@@ -15,20 +15,34 @@ from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
 from paperpull_core.urls import is_safe_url as _host_allows
 
-log = logging.getLogger("firstserviceresidential_docs.site")
+log = logging.getLogger("welcomelink_docs.site")
 
 ALLOWED_HOSTS = ('estatements.welcomelink.com',)
 
 BASE = "https://estatements.welcomelink.com"
 URLS = {
     "home": BASE + "/",
-    # login.bat opens the site's own front page, and the person presses its
-    # own Sign in link. Where that link leads waits for a recording.
+    # The portal's front page signs in. A management company's branded
+    # front page adds ?b=<its code> (sign_in_url), set as portal_code.
     "login": BASE + "/",
 }
 
+# A management company's code on the portal, such as the one in
+# estatements.welcomelink.com/?b=<code>. Letters, digits, - and _ only, so
+# a setting can never turn the address into another one.
+_PORTAL_CODE_RE = re.compile(r"\A[A-Za-z0-9_-]{1,40}\Z")
+
+
+def sign_in_url(config: Optional[dict] = None) -> str:
+    """The sign-in address: the management company's branded front page
+    when config's portal_code is set and well formed, else the portal's own."""
+    code = str((config or {}).get("portal_code") or "").strip()
+    if code and _PORTAL_CODE_RE.match(code):
+        return BASE + "/?b=" + code
+    return URLS["login"]
+
 class SessionExpired(RuntimeError):
-    """FirstService Residential answered with a sign-in page instead of a document.
+    """WelcomeLink answered with a sign-in page instead of a document.
     Nothing in this shell raises it yet. The engine stops a run on it."""
 
 
@@ -149,11 +163,11 @@ def detect_security_challenge(page) -> Optional[str]:
     return None
 
 
-def open_sign_in(page) -> bool:
-    """FirstService Residential's sign-in page, opened in a tab this run opened itself. Never in
+def open_sign_in(page, config: Optional[dict] = None) -> bool:
+    """WelcomeLink's sign-in page, opened in a tab this run opened itself. Never in
     a tab of the person's, which is left where they put it. True when the
     tab ended on the site."""
-    return redirects.open_sign_in(page, URLS["login"], is_safe_url)
+    return redirects.open_sign_in(page, sign_in_url(config), is_safe_url)
 
 
 # -- the statement list and one statement's PDF ----------------------------------
@@ -247,7 +261,7 @@ def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[di
     cannot read, or an unknown link in the panel stops the run, and an empty
     panel is never taken for 'no statements'."""
     if page is None or not is_safe_url(page.url or "") or looks_signed_out(page):
-        raise ListNotRead("no signed-in FirstService Residential page is open")
+        raise ListNotRead("no signed-in WelcomeLink page is open")
     try:
         page.wait_for_selector("div.statement-list", timeout=15000)
     except Exception:

@@ -1,9 +1,9 @@
-"""What makes the FirstService Residential app different. Everything else is paperpull_core.
+"""What makes the WelcomeLink app different. Everything else is paperpull_core.
 
-This file holds FirstService Residential's own facts, the folders it files into, how a
+This file holds WelcomeLink's own facts, the folders it files into, how a
 document routes to one, its CSV columns, and its config defaults.
 
-To repair FirstService Residential's *page* behavior, edit `firstserviceresidential_site.py` instead.
+To repair WelcomeLink's *page* behavior, edit `welcomelink_site.py` instead.
 """
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ FALLBACK_SUMMARY = {
 }
 
 SPEC = AppSpec(
-    provider="FirstService Residential",
+    provider="WelcomeLink",
     countries=("US",),
     project_dir=Path(__file__).resolve().parent,
     kind=DOCUMENT,
@@ -47,7 +47,7 @@ SPEC = AppSpec(
     },
     default_route="other_documents",
     csv_files=[
-        CsvSpec("document_index_csv", "FirstService Residential Document Index.csv", DOCUMENT_INDEX_COLUMNS),
+        CsvSpec("document_index_csv", "WelcomeLink Document Index.csv", DOCUMENT_INDEX_COLUMNS),
     ],
     config_defaults={
         "pilot_count": 5,

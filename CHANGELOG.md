@@ -11,12 +11,15 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Added
 
-- **FirstService Residential, HOA account e-Statements (untested).** Lists
-  the statements in the e-Statements panel of the FirstService Residential
-  portal and saves each statement's PDF, fetched inside the page the way its
-  own link asks for it. It presses nothing, stops on a second property or a
-  list it cannot read whole, and saves only a PDF from the portal's own
-  statement folder.
+- **WelcomeLink, HOA account e-Statements (untested).** WelcomeLink's
+  e-Statements portal (estatements.welcomelink.com) is where several
+  community association managers send homeowners for their statements,
+  among them FirstService Residential and Brown Community Management. The
+  app lists the statements in the portal's e-Statements panel and saves each
+  statement's PDF, fetched inside the page the way its own link asks for it.
+  It presses nothing, stops on a second property or a list it cannot read
+  whole, and saves only a PDF from the portal's own statement folder. Run on
+  a FirstService Residential account; other managers' pages are untested.
 
 - **Huntington Bank and 1&1, first shells for testers (#421, thanks
   @sullivan190-dev, and #306, thanks @OberstK).** Add either from the panel,

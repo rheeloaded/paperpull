@@ -11,12 +11,12 @@ def test_provider_string_is_unchanged():
     """This string is embedded in every PDF filename."""
     storage.set_filename_owner("")
     assert storage.build_pdf_filename("2026-01-02", "thing", "Statement") == \
-        "2026-01-02 FirstService Residential Thing Statement.pdf"
+        "2026-01-02 WelcomeLink Thing Statement.pdf"
 
 
 def test_csv_filenames_are_unchanged(tmp_path):
     paths = storage.Paths(tmp_path)
-    assert paths.document_index_csv.name == "FirstService Residential Document Index.csv"
+    assert paths.document_index_csv.name == "WelcomeLink Document Index.csv"
 
 
 def test_precreated_folders_are_unchanged(tmp_path):
@@ -34,11 +34,11 @@ def test_every_declared_route_resolves(tmp_path):
 
 def test_the_orchestrator_imports():
     import importlib
-    module = importlib.import_module("firstserviceresidential_docs")
+    module = importlib.import_module("welcomelink_docs")
     assert hasattr(module, "main") and hasattr(module, "App")
 
 def test_only_the_named_hosts_and_the_exact_survey_label():
-    import firstserviceresidential_site as site
+    import welcomelink_site as site
     for host in site.ALLOWED_HOSTS:
         assert site.is_safe_url("https://" + host + "/")
         assert not site.is_safe_url("https://" + host + ".elsewhere.invalid/")

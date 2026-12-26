@@ -29,7 +29,7 @@ from typing import List, Optional
 
 from paperpull_core import doc_types, pressing, receipt_pdf, scope
 from paperpull_core import browser as browser_launcher
-import firstserviceresidential_site as site
+import welcomelink_site as site
 from paperpull_core.models import State
 from paperpull_core.keys import account_component as _account_component
 from paperpull_core.words import shape_tree, words_for, write_shaped
@@ -38,7 +38,7 @@ from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, JsonStore, Paths,
                      now_iso, sanitize_component, unique_path)
 
 from storage import ensure_owner, PROJECT_DIR, set_filename_owner
-log = logging.getLogger("firstserviceresidential_docs")
+log = logging.getLogger("welcomelink_docs")
 
 DONE_STATES = {State.COMPLETED.value, State.NO_RECEIPT_AVAILABLE.value}
 
@@ -53,7 +53,7 @@ def ask(prompt: str) -> str:
 
 
 class Document:
-    """One FirstService Residential document."""
+    """One WelcomeLink document."""
 
     def __init__(self, title="", category="", summary="", date="", period="",
                  href="", row_index=-1, confidence="", account="",
@@ -184,7 +184,7 @@ class App:
         if self._work_page is not None and not self._work_page.is_closed():
             return self._work_page
         if self._cdp_mode:
-            # Reuse the person's own tab on FirstService Residential's site, the page
+            # Reuse the person's own tab on WelcomeLink's site, the page
             # they left open for this. With none open, a tab of this run's
             # own is opened, never a tab of another site (tabs.new_tab).
             # Matched on the parsed host, never a substring, since
@@ -234,7 +234,7 @@ class App:
                 raise SystemExit(0)
         if site.looks_signed_out(page):
             self.progress.save(backup=True)
-            print("\n!! FirstService Residential appears to have signed you out.")
+            print("\n!! WelcomeLink appears to have signed you out.")
             print("Please sign in again in the open browser window.")
             if browser_launcher.ask_or_none(
                     "Press Enter after you are signed in... ") is None:
@@ -252,7 +252,7 @@ class App:
         """
         port = browser_launcher.port_from_cdp_url(self.config.get("cdp_url", ""), "9351")
         profile = self.config["profile_dir"]
-        url = site.URLS.get("login") or site.URLS["home"]
+        url = site.sign_in_url(self.config)
         name = browser_launcher.open_signin_browser(profile, port, url,
             # Prefer the person's browser.
             prefer_real=True,
@@ -267,14 +267,14 @@ class App:
 
     def cmd_login(self):
         """What the browser shows. Signed in is said only when the e-Statements
-        panel itself is on the page (firstserviceresidential_site.has_statement_list);
+        panel itself is on the page (welcomelink_site.has_statement_list);
         otherwise it names a sign-in page or a check, or says it cannot tell."""
-        print("Checking the connection to your FirstService Residential browser...\n")
+        print("Checking the connection to your WelcomeLink browser...\n")
         page = self.page()
         if not site.is_safe_url(page.url or "") and tabs.is_own(page):
             # No tab of the person's was on the site, so the one this run
             # opened is sent to the sign-in page.
-            site.open_sign_in(page)
+            site.open_sign_in(page, self.config)
         challenge = site.detect_security_challenge(page)
         if challenge:
             print(f"!! {challenge}\nResolve it in the browser, then re-run Login.")
@@ -398,12 +398,12 @@ class App:
     # -- processing --------------------------------------------------------
 
     def _on_its_site(self):
-        """The tab the next document is taken in, on FirstService Residential's own
+        """The tab the next document is taken in, on WelcomeLink's own
         site and never a tab of another site. How the site keeps a session is
         not known yet, so no page is opened by its address, and with no tab
         of the person's on the site the run stops and says so
         (tabs.on_its_site)."""
-        return tabs.on_its_site(self, site.is_safe_url, "FirstService Residential", None)
+        return tabs.on_its_site(self, site.is_safe_url, "WelcomeLink", None)
 
     def process(self, docs: List[Document], dry_run: bool = False):
         for i, doc in enumerate(docs, 1):
@@ -465,7 +465,7 @@ class App:
                                            account=doc.account,
                                            document_id=doc.document_id)
         except site.SessionExpired:
-            print("\n  !! FirstService Residential answered with a sign-in page instead of a document.")
+            print("\n  !! WelcomeLink answered with a sign-in page instead of a document.")
             print("     Your session has expired. Sign in again in the open")
             print("     browser, then run Resume.")
             self.stats["session_expired"] = 1
@@ -692,7 +692,7 @@ class App:
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal,
             requests=self._requests,
-            provider="FirstService Residential", text=text, extra=extra)
+            provider="WelcomeLink", text=text, extra=extra)
         if not path:
             return
         self.stats["failure_files"] = 1
@@ -719,12 +719,12 @@ class App:
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal,
             requests=self._requests,
-            provider="FirstService Residential",
+            provider="WelcomeLink",
             stopped=stopped or getattr(self, "_diagnose_stopped", None))
 
     def cmd_diagnose(self):
         self.stats["mode"] = "diagnose"
-        words = words_for("FirstService Residential", site)
+        words = words_for("WelcomeLink", site)
         page = self.page()
         info = {"timestamp": now_iso()}
         try:
@@ -736,7 +736,7 @@ class App:
             info["challenge"] = site.detect_security_challenge(page)
             info["mapped"] = not getattr(site, "NOT_MAPPED", "")
             # The page the person left open, read and nothing else. Nothing
-            # is followed or pressed (firstserviceresidential_site.survey).
+            # is followed or pressed (welcomelink_site.survey).
             info["survey"] = site.survey(page)
             try:
                 info["collected"] = len(site.collect_documents(
@@ -773,7 +773,7 @@ class App:
         self.stats["mode"] = "record"
         from paperpull_core.recorder import record_session
         if record_session(self.page(), site, self.paths.diagnostics,
-                          provider="FirstService Residential",
+                          provider="WelcomeLink",
                           owner=self.config.get("owner", "")) is None:
             raise SystemExit(NOTHING_RECORDED)
 
@@ -785,7 +785,7 @@ class App:
         dates = sorted(d for d in s["dates"] if d)
         new_files = s.get("new_files", [])
         atomic_write_text(self.paths.run_summary, "\n".join([
-            "FirstService Residential Documents - run summary",
+            "WelcomeLink Documents - run summary",
             "=" * 40,
             f"Run start:                 {s['started']}",
             f"Run end:                   {s['ended']}",
@@ -824,7 +824,7 @@ class App:
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        description="Local supervised FirstService Residential document downloader "
+        description="Local supervised WelcomeLink document downloader "
                     "(read-only, not built yet)")
     for name, help_text in [
             ("login", "check the connection to your browser"),
@@ -896,7 +896,7 @@ def main(argv=None):
     except pressing.Stop as stop:
         # The statement list stopped reading as expected while a statement
         # was sought, so the run stops here with the reason said and the
-        # failure file written (firstserviceresidential_site._page_stopped).
+        # failure file written (welcomelink_site._page_stopped).
         pressing.stop_run(app, stop)
     except KeyboardInterrupt:
         print("\nStopped by user. Progress saved.")

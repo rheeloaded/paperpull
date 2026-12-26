@@ -1,4 +1,4 @@
-"""FirstService Residential's statement list and one statement's PDF.
+"""WelcomeLink's statement list and one statement's PDF.
 
 The list is read off the open, signed-in page's statement panel, and fails
 closed: no panel, a second property, an empty panel, a row or link it does not
@@ -19,8 +19,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import storage  # noqa: F401  binds this provider's AppSpec
-import firstserviceresidential_docs as app_mod
-import firstserviceresidential_site as site
+import welcomelink_docs as app_mod
+import welcomelink_site as site
 
 SITE = "https://estatements.welcomelink.com/account.cfm?token=invented"
 G1 = "0a1b2c3d-1111-4a2b-8c3d-000000000001"
@@ -332,3 +332,22 @@ def test_a_list_that_stops_while_a_statement_is_sought_stops_the_whole_run(tmp_p
         app.process(docs)
     assert stop.value.list_unread
     assert page.fetch_args == [] and not list((tmp_path / "out").rglob("*.pdf"))
+
+
+# -- the management company's sign-in address --------------------------------------
+
+@pytest.mark.parametrize("code,url", [
+    ("", "https://estatements.welcomelink.com/"),
+    ("examplehoa", "https://estatements.welcomelink.com/?b=examplehoa"),
+    ("north-1_a", "https://estatements.welcomelink.com/?b=north-1_a"),
+    ("x&next=https://elsewhere.invalid", "https://estatements.welcomelink.com/"),
+    ("../../other", "https://estatements.welcomelink.com/"),
+    ("a b", "https://estatements.welcomelink.com/"),
+])
+def test_the_sign_in_address_is_the_companys_own_page_on_the_portal(code, url):
+    got = site.sign_in_url({"portal_code": code})
+    assert got == url and site.is_safe_url(got)
+
+
+def test_no_setting_opens_the_portals_front_page():
+    assert site.sign_in_url(None) == site.sign_in_url({}) == "https://estatements.welcomelink.com/"
