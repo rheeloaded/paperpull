@@ -4,7 +4,6 @@
   "output_dir": ".",
   "profile_dir": "./welcomelink-browser-profile",
   "cdp_url": "http://127.0.0.1:9351",
-  "portal_code": "",
   "document_types": [
     "Statement",
     "Other Document"

@@ -27,18 +27,17 @@ this app is the one to try, whoever your management company is. Pages for
 companies other than FirstService Residential have not been run yet. If you
 try one, please say how it went on the provider's issue.
 
-## Setting it up for your management company
+## Signing in at your management company's address
 
-In this app's `config.json`, set `portal_code` to the code in your
-company's WelcomeLink address, the part after `?b=` in
-`estatements.welcomelink.com/?b=<code>`, so the sign-in window opens your
-company's own page. Left empty, it opens the portal's front page.
+The sign-in window opens the portal's front page. If your management
+company gave you its own WelcomeLink address, such as
+`estatements.welcomelink.com/?b=<code>`, you can go there in that window
+instead, and sign in as you always do.
 
 ## How it works
 
-- Sign in yourself in the window PaperPull opens, at your management
-  company's WelcomeLink address, and leave the page that lists your
-  e-Statements open.
+- Sign in yourself in the window PaperPull opens, and leave the page that
+  lists your e-Statements open.
 - The app reads the statements in that panel: each row's year and month, and
   the statement's own id. Of the account number it keeps only the last four
   digits.

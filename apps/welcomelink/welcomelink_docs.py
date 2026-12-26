@@ -252,7 +252,7 @@ class App:
         """
         port = browser_launcher.port_from_cdp_url(self.config.get("cdp_url", ""), "9351")
         profile = self.config["profile_dir"]
-        url = site.sign_in_url(self.config)
+        url = site.URLS.get("login") or site.URLS["home"]
         name = browser_launcher.open_signin_browser(profile, port, url,
             # Prefer the person's browser.
             prefer_real=True,
@@ -274,7 +274,7 @@ class App:
         if not site.is_safe_url(page.url or "") and tabs.is_own(page):
             # No tab of the person's was on the site, so the one this run
             # opened is sent to the sign-in page.
-            site.open_sign_in(page, self.config)
+            site.open_sign_in(page)
         challenge = site.detect_security_challenge(page)
         if challenge:
             print(f"!! {challenge}\nResolve it in the browser, then re-run Login.")
@@ -348,8 +348,8 @@ class App:
             print("\nThis sign-in lists more than one property. Telling their statements")
             print("apart is not built yet, so nothing was listed. Everything saved is kept.")
             raise SystemExit(0)
-        except site.ListNotRead as e:
-            print(f"\nThe statement list could not be read whole ({e}).")
+        except site.ListNotRead:
+            print("\nThe statement list could not be read whole.")
             print("Open the page that lists your e-Statements in the signed-in window,")
             print("then run this again. Everything saved is kept.")
             raise SystemExit(0)
@@ -727,6 +727,7 @@ class App:
         words = words_for("WelcomeLink", site)
         page = self.page()
         info = {"timestamp": now_iso()}
+        stopped = None
         try:
             info["on_site"] = site.is_safe_url(page.url or "")
             info["signed_out"] = site.looks_signed_out(page)
@@ -741,6 +742,8 @@ class App:
             try:
                 info["collected"] = len(site.collect_documents(
                     page, keep=scope.period_filter(self.args, self.config), config=self.config))
+            except pressing.Stop:
+                raise
             except Exception as e:
                 # A count of none, and the error under a key of its own, so a
                 # report made on a sign-in page reads as one that collected
@@ -750,12 +753,24 @@ class App:
             # No screenshot. Its pages show balances, and a PNG of one
             # would sit in Diagnostics where it is easy to attach to a bug
             # report by accident.
+        except pressing.Stop as stop:
+            # A stop partway through the look ends it there, and the file
+            # still says what was seen and why it stopped.
+            stopped = stop
+            info["stopped"] = {"step": stop.step, "reason": stop.reason, "facts": stop.facts}
         except Exception as e:
             info["error"] = type(e).__name__
+        self._diagnose_stopped = stopped
         out = self.paths.diagnostics / "diagnose-documents.json"
         write_shaped(out, info, words)
+        if stopped is not None:
+            # The stop's own words, as a run says them (pressing.say).
+            pressing.say(stopped)
         print(f"Wrote {out}")
-        print("  Keep the detailed file private.")
+        print("  That is the detailed file, for repairing this provider. Any word")
+        print("  in it that is not on PaperPull's fixed list is written as its")
+        print("  shape, a for a letter and 9 for a digit, so it can be attached")
+        print("  too. Read it through first. No screenshot was taken.")
         sv = info.get("survey") or {}
         pages = sv.get("pages", [])
         print(f"Pages surveyed: {len(pages)}   "

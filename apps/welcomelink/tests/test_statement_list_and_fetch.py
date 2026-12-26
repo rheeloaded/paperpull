@@ -332,22 +332,3 @@ def test_a_list_that_stops_while_a_statement_is_sought_stops_the_whole_run(tmp_p
         app.process(docs)
     assert stop.value.list_unread
     assert page.fetch_args == [] and not list((tmp_path / "out").rglob("*.pdf"))
-
-
-# -- the management company's sign-in address --------------------------------------
-
-@pytest.mark.parametrize("code,url", [
-    ("", "https://estatements.welcomelink.com/"),
-    ("examplehoa", "https://estatements.welcomelink.com/?b=examplehoa"),
-    ("north-1_a", "https://estatements.welcomelink.com/?b=north-1_a"),
-    ("x&next=https://elsewhere.invalid", "https://estatements.welcomelink.com/"),
-    ("../../other", "https://estatements.welcomelink.com/"),
-    ("a b", "https://estatements.welcomelink.com/"),
-])
-def test_the_sign_in_address_is_the_companys_own_page_on_the_portal(code, url):
-    got = site.sign_in_url({"portal_code": code})
-    assert got == url and site.is_safe_url(got)
-
-
-def test_no_setting_opens_the_portals_front_page():
-    assert site.sign_in_url(None) == site.sign_in_url({}) == "https://estatements.welcomelink.com/"

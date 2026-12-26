@@ -23,23 +23,9 @@ BASE = "https://estatements.welcomelink.com"
 URLS = {
     "home": BASE + "/",
     # The portal's front page signs in. A management company's branded
-    # front page adds ?b=<its code> (sign_in_url), set as portal_code.
+    # page (?b=<its code>) is on the same host, and the person may use it.
     "login": BASE + "/",
 }
-
-# A management company's code on the portal, such as the one in
-# estatements.welcomelink.com/?b=<code>. Letters, digits, - and _ only, so
-# a setting can never turn the address into another one.
-_PORTAL_CODE_RE = re.compile(r"\A[A-Za-z0-9_-]{1,40}\Z")
-
-
-def sign_in_url(config: Optional[dict] = None) -> str:
-    """The sign-in address: the management company's branded front page
-    when config's portal_code is set and well formed, else the portal's own."""
-    code = str((config or {}).get("portal_code") or "").strip()
-    if code and _PORTAL_CODE_RE.match(code):
-        return BASE + "/?b=" + code
-    return URLS["login"]
 
 class SessionExpired(RuntimeError):
     """WelcomeLink answered with a sign-in page instead of a document.
@@ -163,11 +149,11 @@ def detect_security_challenge(page) -> Optional[str]:
     return None
 
 
-def open_sign_in(page, config: Optional[dict] = None) -> bool:
+def open_sign_in(page) -> bool:
     """WelcomeLink's sign-in page, opened in a tab this run opened itself. Never in
     a tab of the person's, which is left where they put it. True when the
     tab ended on the site."""
-    return redirects.open_sign_in(page, sign_in_url(config), is_safe_url)
+    return redirects.open_sign_in(page, URLS["login"], is_safe_url)
 
 
 # -- the statement list and one statement's PDF ----------------------------------
@@ -324,7 +310,7 @@ _FETCH_JS = r"""async (guid) => {
       return {b64: btoa(s), ct: ct, name: u.pathname.split('/').pop()};
     }
     if (!r.ok) return {err: 'status', status: r.status};
-    const html = await r.text();
+    const html = await ppText(r);
     // A direct link to the PDF, or the generating page's own next step.
     const pdf = html.match(/(?:https?:\/\/[^'"\s<>]+)?\/minLib\/couponPrototype\/[^'"\s<>?#]+\.pdf/i);
     const go = html.match(/location(?:\.href)?\s*=\s*['"]([^'"]+)['"]|location\.(?:replace|assign)\(\s*['"]([^'"]+)['"]/);
@@ -337,6 +323,11 @@ _FETCH_JS = r"""async (guid) => {
   }
   return {err: 'too-many-steps'};
 }"""
+
+
+# The fetch's own refusal codes, as the fixed words a log line may say.
+_REFUSALS = {"no-route": "no route", "off-site": "off site", "off-path": "off path",
+             "no-pdf": "no PDF", "status": "status", "too-many-steps": "too many steps"}
 
 
 def statement_date_from_name(name: str) -> str:
@@ -372,7 +363,8 @@ def download_document(page, title, date, out_path, occurrence=0, account="",
         log.info("statement fetch failed (%s)", type(e).__name__)
         return False
     if not got or got.get("err"):
-        log.info("statement fetch refused (%s)", (got or {}).get("err", "nothing"))
+        refusal = _REFUSALS.get((got or {}).get("err"), "nothing")
+        log.info("statement fetch refused (%s)", refusal)
         if (got or {}).get("err") == "no-pdf" and looks_signed_out(page):
             raise SessionExpired()
         return False
