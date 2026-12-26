@@ -8,6 +8,7 @@ and every receipt app's is
 test_no_receipt_resume_is_clean_after_a_list_it_did_not_read.py.
 """
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -185,6 +186,33 @@ def test_a_selector_with_its_own_limit_takes_turns_too(tmp_path, capsys):
     assert run() == ([stuck], 1)
     assert run() == ([older], 1)
     assert "others get a turn: 2024-02-29 Statement." in _said(capsys)
+
+
+def test_an_app_that_keeps_names_out_of_its_output_is_told_only_a_count(tmp_path, capsys):
+    """ottonova's run output holds only counts and fixed words, so a passed
+    over settlement is counted, never dated or named (review of #445)."""
+    stuck = SimpleNamespace(key="k1", date="2026-05-05", summary="Statement")
+    older = SimpleNamespace(key="k2", date="2026-04-04", summary="Correction")
+
+    def run():
+        app = _app(tmp_path)
+        app.NAMES_IN_RUN_OUTPUT = False
+        app.args = SimpleNamespace(max_docs=1)
+        app._already_done = lambda d: False
+        return listing.resume_batch(
+            app, select=lambda pending_for: pending_for([stuck, older])[:1])
+
+    assert run() == ([stuck], 1)
+    assert run() == ([older], 1)
+    said = _said(capsys)
+    assert "others get a turn: 1 document." in said
+    for word in ("2026-05-05", "2026-04-04", "Statement", "Correction"):
+        assert word not in said
+
+
+def test_ottonova_keeps_passed_over_settlements_out_of_its_output():
+    path = Path(__file__).resolve().parents[2] / "apps" / "ottonova" / "ottonova_docs.py"
+    assert "NAMES_IN_RUN_OUTPUT = False" in path.read_text(encoding="utf-8")
 
 
 def test_the_limit_is_reported_before_processing_can_stop(tmp_path, capsys):

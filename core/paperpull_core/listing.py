@@ -619,13 +619,19 @@ def _take_turns(app, turns: dict, first: list, batch: list) -> None:
     passed = [d for d in first if _turn_key(d) in turns and _turn_key(d) not in taken]
     if passed and not getattr(app, "_said_passed", False):
         app._said_passed = True
-        names = [_named(d) for d in passed[:5]]
-        if len(passed) > 5:
-            names.append("%d more" % (len(passed) - 5))
+        if getattr(app, "NAMES_IN_RUN_OUTPUT", True):
+            names = [_named(d) for d in passed[:5]]
+            if len(passed) > 5:
+                names.append("%d more" % (len(passed) - 5))
+            names = "; ".join(names)
+        else:
+            # An app whose run output holds only counts and fixed words
+            # (ottonova's settlements) is told only how many (review).
+            names = "%d document%s" % (len(passed), "" if len(passed) == 1 else "s")
         _say("Passed over this time, so that others get a turn: %s. An earlier "
              "%s with a document limit already chose %s. A run with no limit "
              "takes everything." % (
-                 "; ".join(names), "Continue" if under_panel() else "Resume",
+                 names, "Continue" if under_panel() else "Resume",
                  "it" if len(passed) == 1 else "them"))
     if getattr(app.args, "dry_run", False) or not taken:
         return
