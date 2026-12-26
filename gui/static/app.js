@@ -2014,6 +2014,7 @@ async function rmGo() {
   notice('Removed ' + removed + '. Its folder is now at ' + d.moved_to + (kept.length ? ', still holding ' + kept.join(', ') : '') +
     '. Nothing was deleted, and moving the folder back brings it back.', 'ok');
 }
+const NO_PROPOSED_CHANGES = 'No changes proposed.';
 let RN_PREVIEWED = false;
 function openRename(r) {
   DLG_ROW = r;
@@ -2031,9 +2032,10 @@ function rnRun(apply) {
   const started = startRun(DLG_ROW, apply ? 'rename_apply' : 'rename', {stay: true, sink: 'rn-log', onDone: code => {
     if (code !== '0') { $('rn-state').textContent = 'That did not finish. The list below says why.'; $('rn-prev').disabled = false; return; }
     if (apply) { $('rn-state').textContent = 'Renamed. The list below names each file.'; return; }
-    RN_PREVIEWED = true;
-    $('rn-apply').disabled = false; $('rn-prev').disabled = false;
-    $('rn-state').textContent = 'Preview done. Nothing has been changed. Read it below, then rename.';
+    RN_PREVIEWED = !RUN.lines.includes(NO_PROPOSED_CHANGES);
+    $('rn-apply').disabled = !RN_PREVIEWED; $('rn-prev').disabled = false;
+    $('rn-state').textContent = RN_PREVIEWED
+      ? 'Preview done. Nothing has been changed. Read it below, then rename.' : NO_PROPOSED_CHANGES;
   }});
   if (!started) {
     $('rn-state').textContent = 'Wait for the run going now to finish first.';
@@ -2952,7 +2954,7 @@ function nmRename(apply) {
   const log = $('nmlog');
   log.textContent = ''; log.hidden = false;
   $('nmprevbtn').disabled = true; $('nmapplybtn').disabled = true;
-  let i = 0;
+  let i = 0, proposed = false;
   const next = (code) => {
     if (code !== undefined && code !== '0') {
       $('nmofferstate').textContent = 'Stopped at ' + providerName(pairs[i - 1][0]) + (pairs[i - 1][1] === 'primary' ? '' : ', ' + pairs[i - 1][1]) +
@@ -2960,15 +2962,19 @@ function nmRename(apply) {
       $('nmprevbtn').disabled = false;
       return;
     }
+    // A preview can finish successfully with no files to rename.
+    if (!apply && code === '0' && RUN.lines.some(line =>
+      /^[1-9]\d* file\(s\) would be renamed\.$/.test(line) ||
+      /^Proposed changes for [1-9]\d* file\(s\)\.$/.test(line))) proposed = true;
     if (i >= pairs.length) {
       if (apply) {
         $('nmofferstate').textContent = 'Renamed. The list below names each file.';
         loadNaming();
       } else {
-        NM_PREVIEWED = true;
-        $('nmapplybtn').disabled = false; $('nmprevbtn').disabled = false;
-        log.textContent += '\n== That is the whole preview. Nothing has been changed. ==\n';
-        $('nmofferstate').textContent = 'Preview done. Read it below, then rename.';
+        NM_PREVIEWED = proposed;
+        $('nmapplybtn').disabled = !NM_PREVIEWED; $('nmprevbtn').disabled = false;
+        if (proposed) log.textContent += '\n== That is the whole preview. Nothing has been changed. ==\n';
+        $('nmofferstate').textContent = proposed ? 'Preview done. Read it below, then rename.' : NO_PROPOSED_CHANGES;
       }
       return;
     }
@@ -3358,8 +3364,9 @@ function dcMove(apply) {
     $('dcprevbtn').disabled = false;
     if (code !== undefined && code !== '0') { $('dcstate').textContent = 'That did not finish. The list below says why.'; return; }
     if (apply) { $('dcstate').textContent = 'Moved. The list below names each file.'; DC_PREVIEWED = false; dcLoad(); return; }
-    DC_PREVIEWED = true; $('dcmovebtn').disabled = false;
-    $('dcstate').textContent = 'Preview done. Read it below, then move.';
+    DC_PREVIEWED = !RUN.lines.includes(NO_PROPOSED_CHANGES);
+    $('dcmovebtn').disabled = !DC_PREVIEWED;
+    $('dcstate').textContent = DC_PREVIEWED ? 'Preview done. Read it below, then move.' : NO_PROPOSED_CHANGES;
   };
   if (!startRun(r, apply ? 'move_documents_apply' : 'move_documents', {stay: true, sink: 'dclog', onDone: done})) {
     $('dcstate').textContent = 'Wait for the run going now to finish first.';
