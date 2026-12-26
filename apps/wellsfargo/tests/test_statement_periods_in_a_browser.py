@@ -291,6 +291,20 @@ def browser():
     driver.stop()
 
 
+# Waits made shorter for a page that answers at once, so the suite stays
+# within CI's time: the gap between two looks at the picker, the unchanged
+# reads discovery wants of its list, and the time a list is given to draw.
+QUICK_WAITS = {"_POLL_MS": 50, "_QUIET_READS": 4, "_SETTLE_MS": 100}
+
+
+def _draws_or_sends_late(fake) -> bool:
+    """A page that does something on a timer of its own keeps the longer
+    waits, which are what the test is about."""
+    return (fake.cfg["variant"] in ("slow", "late", "delayed", "late_navigation")
+            or bool(fake.cfg["appear"])
+            or any(more.get("delayed") for more in fake.cfg["more"].values()))
+
+
 @pytest.fixture
 def open_site(browser, monkeypatch):
     contexts = []
@@ -303,6 +317,9 @@ def open_site(browser, monkeypatch):
         return by_page[pg].pdf(path)
 
     def opener(fake: Fake):
+        if not _draws_or_sends_late(fake):
+            for name, ms_or_reads in QUICK_WAITS.items():
+                monkeypatch.setattr(site, name, ms_or_reads)
         ctx = browser.new_context()
         contexts.append(ctx)
         ctx.route("**/*", fake.handle)

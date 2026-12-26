@@ -461,6 +461,9 @@ ACCOUNT_OPTION_FORBIDDEN_RE = re.compile(
 _SHOW_MS = 15000
 # How long an account's list is given to draw once its answer came.
 _SETTLE_MS = 1500
+# How long between two looks at the period picker while it is waited for, in
+# milliseconds. The tests shorten it.
+_POLL_MS = 250
 
 
 def account_label(name: str) -> str:
@@ -1798,7 +1801,7 @@ def _find_picker(page):
 def _picker_showing(page, wanted: str):
     """The picker once no spinner shows and it names `wanted`, waiting for
     Wells Fargo to draw it again after a period, or PeriodNotRead."""
-    for _ in range(max(1, _SHOW_MS // 250)):
+    for _ in range(max(1, _SHOW_MS // _POLL_MS)):
         try:
             if not page.locator(_SPINNER).count():
                 box = _find_picker(page)
@@ -1806,7 +1809,7 @@ def _picker_showing(page, wanted: str):
                     return box
         except PeriodNotRead:
             pass
-        page.wait_for_timeout(250)
+        page.wait_for_timeout(_POLL_MS)
     raise _not_read("the statement time period picker did not show the chosen period")
 
 
@@ -1858,7 +1861,7 @@ def _period_options(page, box, quiet: int = 2):
         pressing.click(page, box, css='[role="combobox"]', what="the statement time period picker",
                        words=_words(), step="read the statement periods")
         listbox, last, same, stated = None, None, 0, False
-        for _ in range(max(1, _SHOW_MS // 250)):
+        for _ in range(max(1, _SHOW_MS // _POLL_MS)):
             listbox = listbox or _period_listbox(page, box)
             names = None
             if listbox is not None and listbox.is_visible() and not page.locator(_SPINNER).count():
@@ -1876,7 +1879,7 @@ def _period_options(page, box, quiet: int = 2):
             last = names
             if same >= (2 if stated else quiet):
                 break
-            page.wait_for_timeout(250)
+            page.wait_for_timeout(_POLL_MS)
         else:
             raise _not_read("the statement time period options did not settle")
     if _RECENT not in names or shown not in names:
