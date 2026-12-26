@@ -39,6 +39,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
   refiles work on shares that only support ordinary renames.
 ### Fixed
 
+- Manual Review preserves existing files and reserved names and stops if a
+  drive cannot move a file safely (#412).
+- Manual Review keeps tax forms across failed retries, respects reserved ZIP
+  names, and reports when a file stayed in its original folder (#412).
+- Robinhood tax downloads stay within the path limit, and Rename can file
+  earlier retries even when the folder left no room for the full name (#412).
+- Manual Review keeps names reserved after you move and rename the path
+  column in the index (#412).
 - comdirect's failure reports now show which filter signals stopped the PostBox
   list and whether the page held hidden document rows.
 - E*TRADE reports how many documents the limit leaves for another run even
