@@ -8,6 +8,7 @@ and every receipt app's is
 test_no_receipt_resume_is_clean_after_a_list_it_did_not_read.py.
 """
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -136,6 +137,82 @@ def test_a_limit_can_leave_a_whole_batch_waiting(tmp_path, capsys):
     assert process.handed == []
     assert "2 documents left for another run because of the document limit." in said
     assert "everything in scope is complete" not in said
+
+
+def _next_run(tmp_path, docs, limit=1, **args):
+    """One limited Resume of a new run, where nothing gets finished."""
+    app = _app(tmp_path)
+    app.args = SimpleNamespace(max_docs=limit, **args)
+    return listing.resume_batch(app, list(docs))
+
+
+def test_a_document_that_cannot_finish_does_not_hold_the_limit(tmp_path, capsys):
+    """#388. Each new run takes the one that has waited longest."""
+    got = [_next_run(tmp_path, ["stuck", "older"])[0] for _ in range(3)]
+    assert got == [["stuck"], ["older"], ["stuck"]]
+    said = _said(capsys)
+    assert "Passed over this time, so that others get a turn: an undated document." in said
+
+
+def test_a_dry_run_or_an_unlimited_run_takes_no_turn(tmp_path, capsys):
+    assert _next_run(tmp_path, ["a", "b"], dry_run=True) == (["a"], 1)
+    assert _next_run(tmp_path, ["a", "b"], limit=0) == (["a", "b"], 0)
+    assert _next_run(tmp_path, ["a", "b"]) == (["a"], 1)
+    assert _next_run(tmp_path, ["a", "b"], limit=None) == (["a", "b"], 0)
+    assert "Passed over" not in _said(capsys)
+
+
+def test_choosing_again_in_the_same_run_gives_the_same_batch(tmp_path):
+    """E*TRADE chooses again once it has read its lists again."""
+    _next_run(tmp_path, ["a", "b", "c"])
+    app = _app(tmp_path)
+    app.args = SimpleNamespace(max_docs=1)
+    assert listing.resume_batch(app, ["a", "b", "c"])[0] == ["b"]
+    assert listing.resume_batch(app, ["a", "b", "c"])[0] == ["b"]
+    assert _next_run(tmp_path, ["a", "b", "c"])[0] == ["c"]
+
+
+def test_a_selector_with_its_own_limit_takes_turns_too(tmp_path, capsys):
+    stuck = SimpleNamespace(key="k1", date="2024-02-29", summary="Statement")
+    older = SimpleNamespace(key="k2", date="2024-01-31", summary="Statement")
+
+    def run():
+        app = _app(tmp_path)
+        app.args = SimpleNamespace(max_docs=1)
+        app._already_done = lambda d: False
+        return listing.resume_batch(
+            app, select=lambda pending_for: pending_for([stuck, older])[:1])
+
+    assert run() == ([stuck], 1)
+    assert run() == ([older], 1)
+    assert "others get a turn: 2024-02-29 Statement." in _said(capsys)
+
+
+def test_an_app_that_keeps_names_out_of_its_output_is_told_only_a_count(tmp_path, capsys):
+    """ottonova's run output holds only counts and fixed words, so a passed
+    over settlement is counted, never dated or named (review of #445)."""
+    stuck = SimpleNamespace(key="k1", date="2026-05-05", summary="Statement")
+    older = SimpleNamespace(key="k2", date="2026-04-04", summary="Correction")
+
+    def run():
+        app = _app(tmp_path)
+        app.NAMES_IN_RUN_OUTPUT = False
+        app.args = SimpleNamespace(max_docs=1)
+        app._already_done = lambda d: False
+        return listing.resume_batch(
+            app, select=lambda pending_for: pending_for([stuck, older])[:1])
+
+    assert run() == ([stuck], 1)
+    assert run() == ([older], 1)
+    said = _said(capsys)
+    assert "others get a turn: 1 document." in said
+    for word in ("2026-05-05", "2026-04-04", "Statement", "Correction"):
+        assert word not in said
+
+
+def test_ottonova_keeps_passed_over_settlements_out_of_its_output():
+    path = Path(__file__).resolve().parents[2] / "apps" / "ottonova" / "ottonova_docs.py"
+    assert "NAMES_IN_RUN_OUTPUT = False" in path.read_text(encoding="utf-8")
 
 
 def test_the_limit_is_reported_before_processing_can_stop(tmp_path, capsys):

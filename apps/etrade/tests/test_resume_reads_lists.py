@@ -85,3 +85,94 @@ def test_resume_with_nothing_ever_listed_stops_and_reads_nothing(tmp_path, capsy
         app.cmd_resume()
     assert calls == []
     assert "No ETRADE documents have been listed yet" in " ".join(capsys.readouterr().out.split())
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_interrupted_run_says_how_many_the_limit_leaves_waiting(tmp_path, capsys, resume):
+    docs = [_doc() for _ in range(3)]
+    for day, doc in enumerate(docs, 1):
+        doc.date = f"2025-10-0{day}"
+        doc.document_id = f"invented-id-{day}"
+    app, _ = _app(docs, tmp_path)
+    app.discovery.data = {doc.key: doc.to_dict() for doc in docs}
+    app.args.max_docs = 1
+    app.args.yes = True
+    app._in_scope = lambda doc: True
+    del app._select
+
+    def interrupt(batch, dry_run=False):
+        assert [doc.key for doc in batch] == [docs[-1].key]
+        raise KeyboardInterrupt
+
+    app.process = interrupt
+    with pytest.raises(KeyboardInterrupt):
+        if resume:
+            app.cmd_resume()
+        else:
+            app.cmd_run("all")
+    out = capsys.readouterr().out
+    assert "2 documents left for another run because of the document limit." in out
+    assert all(doc.title not in out and doc.document_id not in out for doc in docs)
+
+
+@pytest.mark.parametrize("resume", [False, True])
+@pytest.mark.parametrize("limit, done, left", [(1, 0, 3), (None, 0, 3), (None, 1, 2)])
+def test_interrupted_run_says_how_many_are_still_to_take(tmp_path, capsys, resume,
+                                                         limit, done, left):
+    docs = [_doc() for _ in range(3)]
+    for day, doc in enumerate(docs, 1):
+        doc.date = f"2025-10-0{day}"
+        doc.document_id = f"invented-id-{day}"
+    app, _ = _app(docs, tmp_path)
+    app.discovery.data = {doc.key: doc.to_dict() for doc in docs}
+    app.args.max_docs = limit
+    app.args.yes = True
+    app._in_scope = lambda doc: True
+    del app._select
+    finished = set()
+    app._already_done = lambda doc: doc.key in finished
+
+    def interrupt(batch, dry_run=False):
+        finished.update(doc.key for doc in batch[:done])
+        raise KeyboardInterrupt
+
+    app.process = interrupt
+    with pytest.raises(KeyboardInterrupt):
+        if resume:
+            app.cmd_resume()
+        else:
+            app.cmd_run("all")
+    assert f"Stopped with {left} documents still to take." in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_a_document_no_longer_shared_is_not_counted_as_waiting(tmp_path, capsys, resume):
+    current, obsolete = _doc(), _doc()
+    current.document_id = "invented-current"
+    obsolete.date = "2025-09-30"
+    obsolete.document_id = "invented-obsolete"
+    app, _ = _app([], tmp_path)
+    app.discovery.data = {doc.key: doc.to_dict() for doc in (current, obsolete)}
+    app.args.max_docs = 1
+    app.args.yes = True
+    app._in_scope = lambda doc: True
+    del app._select
+    app._no_longer_shared = lambda doc: doc.document_id == "invented-obsolete"
+    if resume:
+        app.cmd_resume()
+    else:
+        app.cmd_run("all")
+    assert "left for another run" not in capsys.readouterr().out
+
+
+def test_a_resume_that_stops_partway_has_said_what_the_limit_left(tmp_path, capsys):
+    app, _calls = _app([_doc(), _doc()], tmp_path)
+    app.args.max_docs = 1
+
+    def stop(docs, dry_run=False):
+        raise SystemExit(0)
+
+    app.process = stop
+    with pytest.raises(SystemExit):
+        app.cmd_resume()
+    assert "1 document left for another run" in " ".join(capsys.readouterr().out.split())

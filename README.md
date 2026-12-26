@@ -16,7 +16,10 @@ computer or a server at home, and turns your purchases and transactions
 into spreadsheets. You sign in yourself, typing your password and
 answering the two-factor prompt in a real browser window. From there
 PaperPull **only downloads**. It never pays a bill, moves money or changes
-a setting (see [how that is enforced](#read-only-by-construction)). Free and
+a setting (see [how that is enforced](#read-only-by-construction)).
+**PaperPull is not an AI tool or an AI agent.** It is a Python program that
+follows the same written steps every time, and no AI model takes part when
+it runs (see [the FAQ](#is-paperpull-an-ai-tool-or-an-ai-agent)). Free and
 open source, no account, no cloud. Made for archiving (into
 [paperless-ngx](https://docs.paperless-ngx.com/) or a folder of your own)
 instead of clicking through each site by hand.
@@ -102,14 +105,16 @@ waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/2
 [#290](https://github.com/rheeloaded/paperpull/issues/290),
 [#173](https://github.com/rheeloaded/paperpull/issues/173),
 [#294](https://github.com/rheeloaded/paperpull/issues/294), Trade Republic and Raisin have no issue yet), and CIBC,
-MBNA, Progressive, Office Depot, Sam's Club and Rocket Mortgage are first
-shells waiting for a tester to Record a trip to a document
+MBNA, Progressive, Office Depot, Sam's Club, Rocket Mortgage, Huntington Bank
+and 1&1 are first shells waiting for a tester to Record a trip to a document
 ([#204](https://github.com/rheeloaded/paperpull/issues/204),
 [#205](https://github.com/rheeloaded/paperpull/issues/205),
 [#369](https://github.com/rheeloaded/paperpull/issues/369),
 [#370](https://github.com/rheeloaded/paperpull/issues/370),
 [#371](https://github.com/rheeloaded/paperpull/issues/371),
-[#387](https://github.com/rheeloaded/paperpull/issues/387)):
+[#387](https://github.com/rheeloaded/paperpull/issues/387),
+[#421](https://github.com/rheeloaded/paperpull/issues/421),
+[#306](https://github.com/rheeloaded/paperpull/issues/306)):
 
 <details>
 <summary>Every provider, with what it saves and how</summary>
@@ -155,6 +160,7 @@ shells waiting for a tester to Record a trip to a document
 | [`dkb`](apps/dkb) | DKB (Deutsche Kreditbank) | Germany | Kontoauszüge, Kreditkartenabrechnungen, Wertpapierdokumente, Steuerbescheinigungen, Vertragsinformationen and Mitteilungen, from the Postfach and its archive | **Contributed by [@tabacha](https://github.com/tabacha), 611 documents saved on a full run of the contributor's own account.** The Postfach's own API from inside the page, nothing clicked. DKB answers 500 for most archived securities documents, which its own page cannot open either |
 | [`dominion`](apps/dominion) | Dominion Energy (VA) | United States | Billing statements | Paginated MUI accordion; ~18-month limit |
 | [`ebay`](apps/ebay) | eBay | United States | Order receipts, ten years of purchase history | **Confirmed by [@jpfieber](https://github.com/jpfieber), every order back to 2017.** Order-details page rendered to PDF, nothing clicked but the order list's Show more, real Edge/Chrome. Requested in [#44](https://github.com/rheeloaded/paperpull/issues/44) |
+| [`huntington`](apps/huntington) | Huntington Bank | United States | None yet | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/huntington/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in so Record can follow one trip to a document. Requested in [#421](https://github.com/rheeloaded/paperpull/issues/421) |
 | [`ing`](apps/ing) | ING (ING-DiBa) | Germany | Kontoauszüge, Kreditkartenabrechnungen, Wertpapierdokumente, Steuerbescheinigungen, Vertragsinformationen and Mitteilungen, from the Postbox and its archive | **Contributed by [@MelleD](https://github.com/MelleD), run on the contributor's own account** ([#203](https://github.com/rheeloaded/paperpull/pull/203)). The Postbox rows are read from the page and each PDF fetched from inside it, nothing clicked. A populated archive and some document types have not been checked. Requested in [#169](https://github.com/rheeloaded/paperpull/issues/169) |
 | [`lowes`](apps/lowes) | Lowe's Home Improvement | United States | Store and online receipts, and returns | **Built on the maintainer's own account.** The purchase history read by address, each purchase's details page saved as the receipt, nothing clicked, real Edge/Chrome |
 | [`hanseatic`](apps/hanseatic) | Hanseatic Bank | Germany | Account and card statements, tax and other account documents | **Untested across all products.** One PDF verified in a live run. Reads the signed-in Postbox and expands older entries. Manual verification may be required. Requested in [#176](https://github.com/rheeloaded/paperpull/issues/176) |
@@ -192,6 +198,7 @@ shells waiting for a tester to Record a trip to a document
 | [`norisbank`](apps/norisbank) | norisbank | Germany | Account statements and other Postfach PDFs you have already opened | **Untested beyond the contributor's own account.** Contributed by [@MelleD](https://github.com/MelleD) ([#296](https://github.com/rheeloaded/paperpull/pull/296)). Each row's own Herunterladen menu entry in Nachrichten, taken once its title, date and account match one row of the list. A row shown as unread waits until you open it at norisbank. Requested in [#294](https://github.com/rheeloaded/paperpull/issues/294) |
 | [`nwnatural`](apps/nwnatural) | NW Natural (Oregon and Washington natural gas) | United States | Monthly bills, the whole history the payment portal keeps | **Built and run on a contributor's own account, 84 bills listed and the newest saved by a Pilot.** Read from the Paymentus portal's Bill History and each bill's View address, from inside the tab you signed in with, nothing clicked. One account at a time |
 | [`officedepot`](apps/officedepot) | Office Depot | United States | Receipts | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/officedepot/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in and nothing more, so Record can follow one trip to one receipt. Requested in [#370](https://github.com/rheeloaded/paperpull/issues/370) |
+| [`oneandone`](apps/oneandone) | 1&1 | Germany | None yet | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/oneandone/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in so Record can follow one trip to a document. Requested in [#306](https://github.com/rheeloaded/paperpull/issues/306) |
 | [`paylocity`](apps/paylocity) | Paylocity | United States | **Pay statements** | Escher JSON API, enqueue-poll-fetch PDF; nothing clicked |
 | [`pge`](apps/pge) | PG&E (Pacific Gas and Electric) | United States | Billing statements | Salesforce portal with a paginated history. Contributed by [@appchamp](https://github.com/appchamp). Repaired in 0.37.1 and confirmed on a real account by [@watling777](https://github.com/watling777) ([#33](https://github.com/rheeloaded/paperpull/issues/33)) |
 | [`poppins`](apps/poppins) | Poppins Payroll | United States | **Pay stubs, W-2, W-3, Schedule H** | Household employers, server pages read by address, nothing clicked |
@@ -876,6 +883,29 @@ The questions people ask most, answered briefly. The
 documents are kept, encryption, browser profiles, PaperPull Server's
 security, the spreadsheets and moving to a new computer.
 
+### Is PaperPull an AI tool or an AI agent?
+
+No. PaperPull is an ordinary program, written in Python, that runs on your
+own computer or server. No AI model takes part when it runs. There is no
+chatbot to instruct and no agent deciding what to do next. Each provider
+has its own app, a fixed set of steps written out in code you can read in
+this repository, and it does the same thing on every run. It opens that
+provider's document pages, lists what is there and downloads the PDFs.
+
+Banks have started warning customers not to give their login details to AI
+tools and agents, and not to let them make payments or change settings.
+That is good advice, and PaperPull is built so you never have to. You sign
+in yourself on the provider's own page, and PaperPull never asks for or
+stores your password. It has no code that pays, transfers or changes a setting, so
+there is nothing it could be talked into doing. Your documents are saved on
+your computer or your server and sent nowhere else.
+
+AI coding assistants help write and review PaperPull's code, and a
+volunteer may use one to build the app for a new provider. None of that is
+part of running PaperPull. Every change is reviewed and passes automated
+tests before it ships. Some provider apps have not yet been run on a real
+account, and the table of providers says which.
+
 ### Does PaperPull see or store my passwords?
 
 No. **Open sign-in window** opens a real browser window on the provider's
@@ -1092,9 +1122,10 @@ and [SECURITY.md](SECURITY.md).
 
 ## Status & roadmap
 
-- ✅ All **one hundred twenty-six** apps pass their tests, the one hundred three that are
+- ✅ All **one hundred twenty-eight** apps pass their tests, the one hundred three that are
   supported, the seventeen still waiting for a tester and the CIBC, MBNA,
-  Progressive, Office Depot, Sam's Club and Rocket Mortgage shells, 67,631 of them
+  Progressive, Office Depot, Sam's Club, Rocket Mortgage, Huntington Bank and
+  1&1 shells, 68,929 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).

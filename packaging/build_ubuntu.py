@@ -41,7 +41,7 @@ PRIVATE_FILES = {"progress.json", "discovery.json", "panel-runs.json", "settings
                  "new-this-run.txt", "local state", "preferences", "history",
                  "login data", "cookies", "cookies-journal", "web data", "plans.json",
                  "last-listing.json", "kaiser-sign-in-resume.json", "ing-accounts.json",
-                 "scalable-transactions.json", "account-names.json", "panel-accepted-gaps.json",
+                 "scalable-transactions.json", "account-names.json", "resume-turns.json", "panel-accepted-gaps.json",
                  "panel-checked.json", "panel-done.json", "documents-folders.json",
                  "documents-folders-flat.json", "documents-filed-flat.json", "run-summary.txt"}
 

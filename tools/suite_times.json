@@ -55,6 +55,7 @@
  "gui": 758,
  "hanseatic": 558,
  "homedepot": 129,
+ "huntington": 3,
  "ibkr": 63,
  "ing": 869,
  "invest529": 1,
@@ -77,6 +78,7 @@
  "norisbank": 60,
  "nwnatural": 23,
  "officedepot": 3,
+ "oneandone": 3,
  "optum": 1,
  "paylocity": 9,
  "paypal": 408,
@@ -128,6 +130,6 @@
  "verizonmobile": 61,
  "walmart": 450,
  "wealthfront": 71,
- "wellsfargo": 229,
+ "wellsfargo": 800,
  "ziply": 117
 }

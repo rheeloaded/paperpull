@@ -295,6 +295,10 @@ def test_the_cut_off_is_in_place_before_the_first_page_is_opened(tmp_path, monke
     page = Page([])
     page.route = lambda *a: order.append("route")
     page.goto = lambda *a, **k: order.append("goto")
+    # The core's guard opens the page through the browser's own session,
+    # which this stand-in page has none of. It stands in for that here.
+    monkeypatch.setattr(site.redirects, "open_sign_in",
+                        lambda pg, url, guard: pg.goto(url) or True)
     config = json.loads((APP / "config.example.json").read_text(encoding="utf-8"))
     config.update({"owner": "Dana Example", "output_dir": str(tmp_path / "out")})
     cfg = tmp_path / "config.json"

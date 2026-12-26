@@ -114,7 +114,7 @@ def on_this_machine(monkeypatch):
     """The page is set here rather than opened at wellsfargo.com, and it has
     nothing to expand or scroll."""
     monkeypatch.setattr(site, "goto_documents", lambda pg: True)
-    monkeypatch.setattr(site, "expand_all", lambda pg: None)
+    monkeypatch.setattr(site, "expand_all", lambda pg, before=None: None)
     monkeypatch.setattr(site, "scroll_full_page", lambda pg, *a, **k: None)
 
 
@@ -1363,26 +1363,36 @@ def test_a_statement_link_naming_its_kind_under_a_masked_account_is_still_filed(
 
 
 @pytest.mark.parametrize("mode", ["discover", "pilot", "all"])
-def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode):
-    from unittest.mock import Mock
+@pytest.mark.parametrize("problem", ["timeout", "withheld"])
+def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, capsys, mode, problem):
+    from unittest.mock import MagicMock
     from paperpull_core import listing
     from paperpull_core.testkit import check_partial_listing
 
-    page = Mock()
+    page = MagicMock()
     control = page.get_by_role.return_value
     control.count.return_value = 1
     control.first.is_visible.return_value = True
     control.first.inner_text.return_value = "Show more"
+    control.first.evaluate.return_value = {"submits": problem == "withheld", "links": []}
     control.first.click.side_effect = TimeoutError
     app = receipt_app(app_mod, tmp_path, default_start_date="")
     app.page = lambda: page
     app.check_session = lambda page: None
     monkeypatch.setattr(site, "expand_all", REAL_EXPAND)
     monkeypatch.setattr(site, "account_picker", lambda page: (None, []))
-    row = Mock(iso=DAY, kind="statement", href="", index=0)
+    monkeypatch.setattr(site, "_find_picker", lambda page: None)
+    monkeypatch.setattr(site, "_section", lambda page: None)
+    row = site._Seen(index=0, name=STATEMENT, href="", iso=DAY, kind="statement", row=1)
     monkeypatch.setattr(site, "_survey", lambda page: site._Survey([row]))
-    monkeypatch.setattr(site, "_rows_of", lambda controls: controls)
 
     check_partial_listing(app, mode)
     assert len(app.discovery.data) == 1
     assert listing.last(app) == listing.STOPPED
+    said = capsys.readouterr().out
+    assert "1 statement period could not be read." in said
+    assert "Discovery complete" not in said
+    if problem == "withheld":
+        control.first.click.assert_not_called()
+    else:
+        control.first.click.assert_called()

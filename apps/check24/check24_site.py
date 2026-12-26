@@ -30,8 +30,9 @@ What the recording does not show, and how each is handled:
     known words and its shape (ACTIVITIES_API_RE, CONTRACT_PATH_RE,
     DOCUMENT_PATH_RE), never by a guess at the missing one.
   - Other products. The recording opened one contract. A later failure file
-    shows two more forms for travel and energy links, both without a query.
-    Those pages are opened only at the address the activity gives. Other
+    shows two more forms for travel and energy links, both without a query,
+    and a travel redirect that drops the first path word and adds a small
+    numeric query. The redirect must keep the host and remaining path. Other
     forms are passed over and counted by why and by the shape of the address.
     The run ends as one whose list was not read whole.
   - Whether the link in the list is the address the person's press opened. If
@@ -203,6 +204,7 @@ FORBIDDEN_CONTROL_RE = re.compile(
     # Confirming, accepting and approving, German. The verb only, so a
     # Bestätigung stays a document.
     r"\bbest(ae|ä)tig(en|e|t)\b|\bfreigeb|\bfreigabe|\bzustimm|\bakzeptier|"
+    r"\bgenehmig(en|e|t)\b|\bapprov(e|es|ed|ing|al)\b|\bagree\b|"
     r"\beinwillig|\bunterschreib|\bunterzeichn|\bsignier|\babsenden|"
     # The person's own data and settings, German. An Änderungsbestätigung
     # and its kin are an amendment's documents, which the request asks for.
@@ -375,11 +377,13 @@ CONTRACT_HOST_RE = re.compile(r"[a-z]{9}\.check24\.de")
 CONTRACT_ID_RE = re.compile(r"(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[0-9A-Za-z]{18}")
 CONTRACT_PATH_RE = re.compile(r"/[A-Za-z]{2}/(" + CONTRACT_ID_RE.pattern + ")")
 # The travel link in the failure file keeps that host form and has its id
-# at the end of a deeper path. Energy links have two labels before check24.de
-# and eight digits between two path words. The failure file shows the host
-# with the 13-character label second. Neither form had a query.
-TRAVEL_PATH_RE = re.compile(r"/[A-Za-z]{2}/[A-Za-z]{7}/[A-Za-z]{4}/[A-Za-z]{7}/("
-                            + CONTRACT_ID_RE.pattern + ")")
+# at the end of a deeper path. It may redirect to the same route without
+# the first path word, with one short numeric query.
+TRAVEL_REDIRECT_PATH_RE = re.compile(r"/[A-Za-z]{7}/[A-Za-z]{4}/[A-Za-z]{7}/("
+                                     + CONTRACT_ID_RE.pattern + ")")
+TRAVEL_PATH_RE = re.compile(r"/[A-Za-z]{2}" + TRAVEL_REDIRECT_PATH_RE.pattern)
+# Energy links have two labels before check24.de and eight digits between
+# two path words. Both orders of the host labels are supported.
 ENERGY_HOST_RE = re.compile(
     r"(?:[a-z0-9_-]{13}\.[a-z0-9_-]+|[a-z0-9_-]{4}\.[a-z0-9_-]{13})\.check24\.de")
 ENERGY_PATH_RE = re.compile(r"/[A-Za-z]{5}/([0-9]{8})/[A-Za-z]{7}")
@@ -394,7 +398,8 @@ QUERY_VALUE_RE = re.compile(r"[0-9]{0,20}")
 # A document's address, the word of 7 letters and the length of each part
 # loosened a little, the kind of character not.
 DOCUMENT_PATH_RE = re.compile(
-    r"/ajax/[A-Za-z]{2,30}/document/(?P<pdf>[0-9A-Za-z]{16,128})/[0-9A-Za-z]{8,128}/[0-9]{1,20}/?")
+    r"/ajax/[A-Za-z]{2,30}/document/(?P<pdf>[0-9A-Za-z]{16,128})/(?P<sign>[0-9A-Za-z]{8,128})"
+    r"/[0-9]{1,20}/?")
 # The fields of one document's row, all in the recording by name.
 ROW_KEYS = ("type", "name", "description", "datetime_changed", "download_url")
 
@@ -407,9 +412,14 @@ _ACTION_PARTS = (
     "loesch", "lösch", "remov", "logout", "logoff", "signout", "abmeld", "aender", "änder",
     "bearbeit", "verlaenger", "verlänger", "renew", "switch", "submit", "confirm", "bestaetigen",
     "bestätigen", "activat", "deactivat", "aktivier", "deaktivier", "subscrib", "unsubscrib",
-    "upgrade", "archiv", "revoke", "terminat", "zahlung")
+    "upgrade", "archiv", "revoke", "terminat", "zahlung",
+    # Approving and signing, as the control guard refuses them.
+    "freigeb", "freigabe", "zustimm", "akzeptier", "einwillig", "unterschreib", "unterzeichn",
+    "signier", "absenden", "genehmigen", "approv")
 _ACTION_WORDS = ("pay", "payment", "edit", "update", "change", "buy", "book", "end",
-                 "close", "hide", "sign", "accept", "anlegen")
+                 "close", "hide", "sign", "accept", "anlegen", "order",
+                 "agree", "bestaetige", "bestaetigt", "bestätige", "bestätigt", "genehmige",
+                 "genehmigt")
 
 # The most activities one list may hold.
 MAX_ACTIVITIES = 400
@@ -576,16 +586,18 @@ def _refused_load(url: str, method: str = "GET", asked: str = "") -> str:
     # Only an activity link can ask for one of the newer forms.
     if not asked and not CONTRACT_PATH_RE.fullmatch(_path(url)):
         return "another_address"
-    if asked and _route_of(contract) != asked:
+    if asked and not _same_route(contract, asked):
         return "another_contract"
     return ""
 
 
 def _query_known(url: str) -> bool:
-    """Whether an address's query holds only names and values of the forms
-    the recording shows of a contract's page, each name at most once."""
+    """Whether a contract's query fits its route, with each name at most once."""
     try:
-        query = urlsplit(url).query
+        parts = urlsplit(url)
+        query = parts.query
+        if TRAVEL_REDIRECT_PATH_RE.fullmatch(parts.path):
+            return bool(re.fullmatch(r"[A-Za-z]{7}=[0-9]", query))
         pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=True) if query else []
     except ValueError:
         return False
@@ -603,7 +615,11 @@ def contract_of(url: str) -> str:
     recorded_host = CONTRACT_HOST_RE.fullmatch(host)
     if recorded_host and CONTRACT_PATH_RE.fullmatch(path):
         return host + path
-    if "?" in url or "#" in url or sign_in_address(url):
+    if "#" in url or sign_in_address(url):
+        return ""
+    if recorded_host and TRAVEL_REDIRECT_PATH_RE.fullmatch(path) and _query_known(url):
+        return host + path
+    if "?" in url:
         return ""
     if ((recorded_host and TRAVEL_PATH_RE.fullmatch(path))
             or (ENERGY_HOST_RE.fullmatch(host) and ENERGY_PATH_RE.fullmatch(path))):
@@ -623,10 +639,20 @@ def _route_of(contract: str) -> str:
     return host + "/" + recorded[1] if recorded else contract
 
 
+def _same_route(contract: str, asked: str) -> bool:
+    """The requested route, including its travel redirect on the same host."""
+    host, _, path = contract.partition("/")
+    if TRAVEL_REDIRECT_PATH_RE.fullmatch("/" + path):
+        asked_host, _, asked_path = asked.partition("/")
+        return (host == asked_host and bool(TRAVEL_PATH_RE.fullmatch("/" + asked_path))
+                and path == asked_path.partition("/")[2])
+    return _route_of(contract) == asked
+
+
 def _key_of(contract: str) -> str:
     """The contract key shared by short and deep travel links with the same host and id."""
     host, _, path = contract.partition("/")
-    travel = TRAVEL_PATH_RE.fullmatch("/" + path)
+    travel = TRAVEL_PATH_RE.fullmatch("/" + path) or TRAVEL_REDIRECT_PATH_RE.fullmatch("/" + path)
     return host + "/" + travel[1] if travel else _route_of(contract)
 
 
@@ -661,6 +687,9 @@ def address_shape(url: str) -> dict:
              "query_fields": len(pairs), "query_length": [len(n) for n, _ in pairs[:8]],
              "with_fragment": bool(parts.fragment), "names_an_action": found is not None,
              "forms": forms}
+    if shape["on_site"] and len(host) == 4 and len(host[0]) in (4, 13):
+        forms.update(energy_host_form=bool(ENERGY_HOST_RE.fullmatch(parts.netloc.lower())),
+                     energy_path_form=bool(ENERGY_PATH_RE.fullmatch(parts.path)))
     if pairs and shape["on_site"] and not forms["query_form"] and not found:
         # A refused query may hold the contract's id. Keep only the shape
         # of its values in the same order as the lengths of the names.
@@ -692,11 +721,18 @@ def document_address(raw, contract: str) -> str:
     if _netloc(address) != contract.split("/", 1)[0]:
         _count("addresses", "another_host")
         return ""
-    if not DOCUMENT_PATH_RE.fullmatch(_path(address)):
+    shaped = DOCUMENT_PATH_RE.fullmatch(_path(address))
+    if not shaped:
         _count("addresses", "another_path")
         return ""
     if "?" in address or "#" in address:
         _count("addresses", "with_a_query")
+        return ""
+    # An id and a signature of the recorded lengths are opaque, and letters
+    # in them are no word. Parts of any other length are read with the route.
+    opaque = len(shaped["pdf"]) == 64 and len(shaped["sign"]) == 32
+    if names_an_action(address[:address.index("/document/")] if opaque else address):
+        _count("addresses", "names_an_action")
         return ""
     return address
 
@@ -1197,13 +1233,13 @@ def _read_contract(tab: "_Tab", activity: dict, link: str) -> tuple:
     def wanted(url):
         # The answer to the page's own address with /documents on its end.
         here = contract_of(tab.url())
-        return (_route_of(here) == asked and is_safe_url(url)
+        return (_same_route(here, asked) and is_safe_url(url)
                 and _netloc(url) + _path(url) == here + "/documents")
     answers = tab.wait_for(wanted)
     if tab.refused:
         return tab.refused, "", []
     contract = contract_of(tab.url())
-    if contract and _route_of(contract) != asked:
+    if contract and not _same_route(contract, asked):
         # A page can change its own address without a load.
         return "another_contract", "", []
     if not answers:
@@ -1226,6 +1262,12 @@ def _read_contract(tab: "_Tab", activity: dict, link: str) -> tuple:
         return tab.refused, "", []
     if not contract or contract_of(tab.url()) != contract:
         return "page_moved", "", []
+    # A page can change its own address to an action's without a load.
+    if names_an_action(tab.url()):
+        return "names_an_action", "", []
+    # A page that asks for a code is not read, though its list was answered.
+    if detect_security_challenge(tab.tab):
+        return "code_requested", "", []
     if drawn in ("paging", "not_readable"):
         _count("contracts", "with_a_paging_control" if drawn == "paging" else "page_not_readable")
         _count("not_whole", "contracts")
