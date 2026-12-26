@@ -86,7 +86,7 @@ from .browser import can_ask
 from .characters import whole_json
 from .failure import SAFE_TAGS as _SAFE_TAGS
 from .failure import _count
-from .urls import sign_in_address
+from .urls import host_of, is_safe_url, sign_in_address
 from .words import (Fixed, shape, shape_label, shape_name, shape_tree,
                     shape_url, words_for)
 
@@ -2610,9 +2610,11 @@ class Recorder:
     def _asked_by_the_provider(self, response) -> bool:
         """Whether an answer from a host the app does not list was asked for
         by the provider's own page, a script's call from a frame whose own
-        address is the provider's. A frame on another host, an answer with
-        no frame (a service worker's), a navigation, or anything that cannot
-        be read is not."""
+        address is the provider's, from an https address on the usual port,
+        as every app's allowlist asks. The provider's own host on another
+        port is refused there, so it is not read here (#431). A frame on
+        another host, an answer with no frame (a service worker's), a
+        navigation, or anything that cannot be read is not."""
         try:
             request = response.request
             if str(request.resource_type or "") not in _PAGE_CALLS:
@@ -2628,7 +2630,9 @@ class Recorder:
             # web.bbva.de. A vendor that names a customer's host after the
             # customer, bbva.tt.vendor.net, is still named by the vendor.
             brand = _brand(_host_of(where))
-            return bool(brand) and _brand(_host_of(response.url or "")) == brand
+            url = response.url or ""
+            return (bool(brand) and _brand(_host_of(url)) == brand
+                    and is_safe_url(url, (host_of(url),), subdomains=False))
         except Exception:
             return False
 

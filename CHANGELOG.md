@@ -16,6 +16,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   longer causes PaperPull to skip a new report or resume the wrong one.
 - Rename and Move keep files in their account folders and preserve the layout
   when a filename pattern reuses a former documents folder.
+- Record steps no longer reads an answer from the provider's own host on
+  another port, and Diagnose's survey reads nothing from a tab that has left
+  the provider's site, and says so instead (#431).
 
 ## [0.82.0] - 2026-12-23
 
