@@ -1,4 +1,4 @@
-# Charles Schwab statements, tax forms, letters and trade confirmations
+# Charles Schwab brokerage and bank statements, tax forms, letters and trade confirmations
 
 This provider reads documents from a browser where you sign in yourself.
 Passwords and verification codes are never handled by the downloader.
@@ -28,11 +28,22 @@ document list come from Schwab's statements gateway, the same JSON calls the
 page itself makes, and each PDF is fetched from the gateway's download
 endpoint with the session already in the browser. The statements page shares
 its shell with a trade ticket, which is why the app stays off the page's
-controls entirely. The one click it ever makes is on a "Continue session" or
-"I'm still here" button when Schwab's timeout prompt appears.
+controls entirely. If Schwab asks whether to continue your session, the run
+stops and asks you to sign in again.
 
-Accounts come from two lists in that answer, brokerage accounts and view-only
-accounts, and an account in both is read once. An accounts or documents answer
+Brokerage accounts come from the brokerage and view-only lists in that answer,
+and an account in both is read once. Schwab Bank checking and savings accounts
+are read from the banking lists, and each bank account's statements and tax forms
+are asked for separately from other accounts, using the banking document
+endpoint and the same account-id header. The bank document viewer uses the
+same download endpoint, with the document types `BankStatements` and
+`BankTaxForms`. No account-switching request is made.
+A live checking account pilot successfully discovered its statements and saved
+one verified PDF. The bank tax form list and download request have been observed
+on the site, but a downloader pilot for tax forms is pending. Savings account
+discovery is covered by synthetic tests but has not been tested live.
+
+An accounts or documents answer
 the app cannot read stops a Discover with nothing recorded, rather than read as
 an empty list. During downloads a day's list that will not answer leaves the id
 the record keeps to try, and a document that will not come goes to Manual
