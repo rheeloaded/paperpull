@@ -75,6 +75,13 @@ class ListGetSession:
                                                responseHeaders=headers))
         if self.decision != "Fetch.continueRequest":
             raise RuntimeError("fixture response refused")
+        if page.refresh_frame:
+            # The list embeds a frame, whose own page loads as a Document.
+            self.decision = None
+            self.events["Fetch.requestPaused"]({
+                "frameId": "embedded", "resourceType": "Document", "requestId": "frame",
+                "networkId": "frame-net", "request": {"method": "GET", "url": page.refresh_frame}})
+            page.frame_decisions.append(self.decision)
         self.events["Network.responseReceived"]({
             "requestId": "net", "type": "Document",
             "response": {"url": address, "status": page.refresh_status}})
@@ -114,6 +121,8 @@ class SupervisedPage:
         self.refresh_content_type = "text/html"
         self.refresh_shortened = False
         self.refresh_request = {}
+        self.refresh_frame = ""
+        self.frame_decisions = []
 
     def supervised_evaluate(self, js, arg=None):
         if js == "() => performance.timeOrigin":

@@ -184,6 +184,13 @@ class Flow(unittest.TestCase):
         self.assertFalse(json.loads((self.out / "last-listing.json").read_text())["complete"])
         self.assertIsNone(site._guarded_batch)
 
+    def test_a_frame_embedded_in_the_list_does_not_stop_the_downloads(self):
+        self.bank.refresh_frame = "https://elsewhere.example/frame"
+        self.assertEqual(self.run_app("--all", "--yes"), 0)
+        self.assertEqual(len(list(self.out.rglob("*.pdf"))), 6)
+        self.assertTrue(self.bank.frame_decisions)
+        self.assertEqual(set(self.bank.frame_decisions), {"Fetch.failRequest"})
+
     def test_filtered_group_stops_if_the_holder_leaves_ing(self):
         activate = site.activate_guarded_download_area
 

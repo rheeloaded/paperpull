@@ -1859,6 +1859,7 @@ class _ExactListGet:
         self.request_id = self.network_id = None
         self.accepted = self.fresh = self.refused = self.signed_out = False
         self.cached = set()
+        self.closing = False
 
     def __enter__(self):
         self.session = self.page.context.new_cdp_session(self.page)
@@ -1882,11 +1883,14 @@ class _ExactListGet:
     def _paused(self, event):
         request = event["request"]
         request_id = event["requestId"]
-        if event["resourceType"] != "Document":
-            # The refresh needs only the list itself.
-            self.session.send("Fetch.failRequest", {"requestId": request_id, "errorReason": "BlockedByClient"})
+        frame = event.get("frameId")
+        if self.closing or event["resourceType"] != "Document" or (frame and frame != self.frame):
+            # The refresh needs only the list itself. A frame embedded in the
+            # list loads as a Document too. It is blocked like an image or a
+            # script, and says nothing against the list around it.
+            self._block(request_id)
             return
-        exact = (event.get("frameId") == self.frame and request.get("method") == "GET"
+        exact = (frame == self.frame and request.get("method") == "GET"
                  and request.get("url") == self.address and not request.get("hasPostData")
                  and "postData" not in request and not event.get("redirectedRequestId"))
         network_id = event.get("networkId")
@@ -1904,10 +1908,23 @@ class _ExactListGet:
             if allowed:
                 self.request_id, self.network_id = request_id, network_id
         if allowed:
-            self.session.send("Fetch.continueRequest", {"requestId": request_id})
+            try:
+                self.session.send("Fetch.continueRequest", {"requestId": request_id})
+            except Exception:
+                self.refused = True
         else:
             self.refused = True
+            self._block(request_id)
+
+    def _block(self, request_id):
+        """Refuse one paused request. It may be gone already, or the guard
+        may be closing, and an event handler has no caller to tell. A block
+        that fails for any other reason leaves the list unverified."""
+        try:
             self.session.send("Fetch.failRequest", {"requestId": request_id, "errorReason": "BlockedByClient"})
+        except Exception as e:
+            if not self.closing and "Invalid InterceptionId" not in str(e):
+                self.refused = True
 
     def _response(self, event):
         if event.get("requestId") != self.network_id:
@@ -1924,6 +1941,9 @@ class _ExactListGet:
         return self.accepted and self.fresh and not self.refused and self.network_id not in self.cached
 
     def __exit__(self, exc_type, _exc, _traceback):
+        # Events already on their way still arrive below. The guard answers
+        # none of them with a yes.
+        self.closing = True
         try:
             if exc_type is not None or self.refused:
                 self.session.send("Page.stopLoading")
