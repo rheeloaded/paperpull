@@ -1589,10 +1589,15 @@ class Paths:
         # Such a folder may be a broad one, Documents say, so a file in it is
         # held only when the Move filed it there (filed_here).
         active_roots = ([] if self.kind_folders else [self.documents] + list(self.account_documents.values()))
+        flat_seen = set()
         for root in active_roots + flat:
-            if _folder_key(root) not in seen:
-                seen.add(_folder_key(root))
-                held.append(flat_root(root, self.filed_here))
+            key = _folder_key(root)
+            if key in flat_seen:
+                continue
+            flat_seen.add(key)
+            # A kind folder can also be a flat documents folder. Keep both
+            # roles so files left from either layout can still be found.
+            held.append(flat_root(root, self.filed_here))
         return held
 
     def _routed(self):
@@ -2450,8 +2455,8 @@ def refile(path: Path, directory: Path, filename, max_path_length: int = 240,
     file's own folder, which is one of a pattern's folders when the
     pattern names some, so the name's folders would have been made inside
     them again. The file does not stand in its own way, a name already its
-    own leaves it where it is, and it is never moved over another file. A
-    folder of a pattern's it leaves empty is taken away, and so is one
+    own leaves it where it is, and a taken name is refused as in move_new.
+    A folder of a pattern's it leaves empty is taken away, and so is one
     made for it when the move is refused, whose OSError is raised."""
     if not isinstance(path, Path):
         path = Path(path)
@@ -2460,13 +2465,7 @@ def refile(path: Path, directory: Path, filename, max_path_length: int = 240,
     if target.name == path.name and _one_folder(target.parent, path.parent):
         return path
     try:
-        # unique_path gives no name a file has, and one that came since, or
-        # another file of a name differing only in case where a folder tells
-        # case apart, is not replaced. The file itself under a change of
-        # case is.
-        if os.path.lexists(target) and not _one_folder(target, path):
-            raise FileExistsError(17, "a file has that name", str(target))
-        path.replace(target)
+        shared_folder.move_new(path, target, staged=False)
     except OSError:
         remove_empty(target.parent, [directory])
         raise

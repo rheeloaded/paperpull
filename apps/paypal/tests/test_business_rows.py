@@ -31,6 +31,15 @@ def test_a_duration_is_read_as_its_first_and_last_day(written):
     assert site.period_of({"duration": written}) == site.Period(*AUGUST)
 
 
+def test_a_dash_between_iso_timestamps_is_read_as_a_range_separator():
+    written = "2031-08-01T07:00:00-2031-08-31T23:59:59"
+    period = site.period_of({"duration": written})
+    assert period == site.Period(*AUGUST)
+    assert site.choose_row([written + " PDF Ready Download"], period) == (0, 2, "")
+    zoned = "2031-08-01T07:00:00-0700-2031-08-31T23:59:59-07:00"
+    assert site.choose_row([zoned + " PDF Ready Download"], period) == (0, 2, "")
+
+
 @pytest.mark.parametrize("written", [
     "Aug 31, 2031", "Aug 1 - Aug 31, 2031", "2031-08-31 to 2031-08-01",
     "2031-02-30 to 2031-03-01", "1999-08-01 to 1999-08-31", "2031-08-01 to 2031-08-15 to 2031-08-31",

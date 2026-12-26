@@ -1219,6 +1219,7 @@ def test_move_archive_up_to_parent_folder_moves_files_out_of_child_archive(
     app.config["max_path_length"] = max(240, len(str(child_archive)) + 120)
     app.paths = storage.Paths(app.out)
     app.saved("tax-2025", "2025-02-15", "Tax Document", "1099-DIV")
+    app.saved("stmt-2025", "2025-01-31", "Statement", "Monthly Statement")
     app.paths.remember_documents()
 
     # Now change documents_dir UP to the parent folder /docs.
@@ -1235,5 +1236,59 @@ def test_move_archive_up_to_parent_folder_moves_files_out_of_child_archive(
              for p in parent_docs.rglob("*.pdf")}
     assert moved == {
         app.docs_by_key["tax-2025"]: "Tax Documents/2025/2025-02-15 Tax Document.pdf",
+        app.docs_by_key["stmt-2025"]: "2025/2025-01-31 Statement.pdf",
     }
+    app.assert_ledgers_match()
+
+
+@pytest.mark.parametrize("operation", [
+    "rename", "same-folder move", "move elsewhere", "move elsewhere after pattern change",
+])
+def test_a_pattern_folder_that_was_a_flat_root_keeps_its_place(tmp_path, monkeypatch, operation):
+    app = _FlatBrokerage(tmp_path)
+    docs = app.docs
+    app.docs = docs / "Archive"
+    app.set_kind_patterns({})
+    app.paths = storage.Paths(app.out)
+    app.saved("stmt-2025", "2025-01-31", "Statement", "Monthly Statement")
+    app.paths.remember_documents()
+
+    app.docs = docs
+    tax_yearly = "Archive/{year}/{date:yyyy-mm-dd}[ {kind}][ ({part})]"
+    app.set_kind_patterns({"Tax Document": tax_yearly})
+    app.paths = storage.Paths(app.out)
+    app.saved("tax-2025", "2025-02-15", "Tax Document", "1099-DIV")
+    app.paths.remember_documents()
+    tax_path = "Archive/2025/2025-02-15 Tax Document.pdf"
+    statement_path = "2025/2025-01-31 Statement.pdf"
+    assert app.pdfs() == {
+        app.docs_by_key["tax-2025"]: tax_path,
+        app.docs_by_key["stmt-2025"]: "Archive/" + statement_path,
+    }
+
+    elsewhere = operation.startswith("move elsewhere")
+    if elsewhere:
+        app.docs = tmp_path / "Elsewhere"
+    if operation != "move elsewhere":
+        tax_yearly = tax_yearly.replace("Archive", "Tax Forms")
+    app.set_kind_patterns({"Tax Document": tax_yearly})
+    app.paths = storage.Paths(app.out)
+    if operation == "rename":
+        storage.set_filename_patterns({
+            "filename_pattern": YEARLY.replace("{year}/", "{year}/{account}/"),
+        })
+    else:
+        monkeypatch.setenv(renaming.MOVE_DOCUMENTS_ENV, "1")
+
+    code, said = app.rename()
+    assert code == 0, said
+    if operation == "rename":
+        tax_path = tax_path.replace("Archive", "Tax Forms")
+        statement_path = "Archive/2025/Brokerage 0001/2025-01-31 Statement.pdf"
+    assert app.pdfs() == {
+        app.docs_by_key["tax-2025"]: tax_path,
+        app.docs_by_key["stmt-2025"]: statement_path,
+    }
+    if elsewhere:
+        assert not list(docs.rglob("*.pdf"))
     app.assert_ledgers_match()
