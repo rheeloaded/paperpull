@@ -48,6 +48,19 @@ All notable changes to PaperPull are recorded here. Versioning follows
   refiles work on shares that only support ordinary renames.
 ### Fixed
 
+- Wells Fargo reports incomplete statement lists, skips controls that could
+  submit a form or leave the bank, and waits for the selected period before
+  downloading its statements.
+- Wells Fargo keeps visible statements when a Show more link is blocked and
+  skips stale rows when the selected period reports a load error.
+- Wells Fargo marks the list incomplete when a request is blocked and no
+  longer mistakes help text for a statement error.
+- Wells Fargo blocks popups while listing statements and lets requests from
+  unrelated tabs continue without interrupting the run.
+- Wells Fargo blocks attempts to leave the bank from tabs and frames opened
+  by statement previews and reports the list as incomplete.
+- Wells Fargo blocks off-site beacons from statement previews and keeps
+  checking requests even when another tab is busy.
 - Manual Review preserves existing files and reserved names and stops if a
   drive cannot move a file safely (#412).
 - Manual Review keeps tax forms across failed retries, respects reserved ZIP
@@ -687,6 +700,17 @@ page, and one on 0.78.0 updates from the panel.
   read. If the address still cannot be matched to the invoice, the
   failure file holds counts of how far each answer got and where it was
   asked from, and no address, invoice number or page text.
+
+- **Wells Fargo reads older statements and no longer says "Nothing new" while
+  they remain (#326, thanks @GalmWing for the fix).** On a credit card
+  account the statements page shows Recent statements and hides older ones
+  behind its **For time period** list. Discovery now reads Recent statements
+  and every year the list offers, for each account, and a download chooses
+  the period its statement was found in. What the page opens with is read
+  first, as before. A year that cannot be read, or a control that cannot be
+  pressed safely, is counted, the rest is still downloaded, and the run says
+  the list was not read whole. Only a sign-in page, the tab leaving Wells
+  Fargo or a press that did something else stops it.
 
 ## [0.78.0] - 2026-12-15
 
