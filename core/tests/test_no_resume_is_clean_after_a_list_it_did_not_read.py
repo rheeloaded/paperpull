@@ -386,7 +386,10 @@ def test_resume_after_a_run_that_stopped_listing_is_not_clean(home):
         "the Run All that stopped left the earlier listing noted as whole")
     said, result, _ended = home.run(*RESUME)
     assert COMPLETE not in said, said[-1500:]
-    if home.app.name in ("aliexpress", "cloudflare", "kaiser", "mercury", "simplisafe", "sonic", "starlink", "ubiquiti", "united"):
+    # Ottonova also reads the list again when a partial list left records.
+    # A profile whose claims list failed may have old records pending.
+    if home.app.name in ("aliexpress", "cloudflare", "kaiser", "mercury", "ottonova",
+                         "simplisafe", "sonic", "starlink", "ubiquiti", "united"):
         assert home.listings == 2
         assert "Resume reads it before anything else" in said and stopped(result), said[-1500:]
         assert not told_to_list(said, result), said[-1500:]
