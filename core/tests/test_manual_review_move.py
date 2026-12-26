@@ -207,8 +207,8 @@ def test_a_review_move_that_lost_its_publish_answer_is_recognized(files, monkeyp
     if kind == "across with write-through":
         move = shared_folder._move_exclusive
 
-        def write_through(source, target, staged, *, write_through=False):
-            return move(source, target, staged, write_through=staged or write_through)
+        def write_through(source, target, staged, *, write_through=False, **kwargs):
+            return move(source, target, staged, write_through=staged or write_through, **kwargs)
 
         monkeypatch.setattr(shared_folder, "_move_exclusive", write_through)
 

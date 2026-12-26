@@ -535,11 +535,10 @@ def test_a_refile_on_a_link_only_drive_that_fails_is_an_error_its_app_handles(fi
     monkeypatch.setattr(shared_folder.os, "link", link)
     monkeypatch.setattr(shared_folder.os, "lstat", lstat)
     try:
-        shared_folder.move_new(src, dst, staged=False)
+        with pytest.raises(OSError):
+            shared_folder.move_new(src, dst, staged=False)
     except SystemExit:
         pytest.fail("a refile was stopped as a review move")
-    except OSError:
-        pass
 
 
 def test_a_review_move_on_a_drive_with_neither_way_stops(neither, files):

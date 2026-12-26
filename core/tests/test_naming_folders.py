@@ -355,7 +355,7 @@ def test_refile_never_replaces_a_file_that_arrives_at_the_move(base, monkeypatch
 def test_refile_moves_a_saved_file_when_the_drive_cannot_move_it_exclusively(base, monkeypatch):
     old = filed(base, named(account="List Account"))
     old.write_bytes(b"%PDF- ours")
-    monkeypatch.setattr(storage.shared_folder, "_move_exclusive", lambda *a: False)
+    monkeypatch.setattr(storage.shared_folder, "_move_exclusive", lambda *a, **kw: False)
     new = storage.refile(old, base, named(account="Checking 1111"), limit_for(base))
     assert new == base / "Testco" / "Checking 1111" / old.name
     assert new.read_bytes() == b"%PDF- ours" and not old.exists()
@@ -372,7 +372,7 @@ def test_refile_changes_case_on_a_drive_that_cannot_move_exclusively(base, monke
         return lstat(path, *args, **kwargs)
 
     with monkeypatch.context() as m:
-        m.setattr(storage.shared_folder, "_move_exclusive", lambda *a: False)
+        m.setattr(storage.shared_folder, "_move_exclusive", lambda *a, **kw: False)
         m.setattr(os, "lstat", case_insensitive_lstat)
         assert storage.refile(old, base, new.name, limit_for(base)).name == new.name
     assert [p.name for p in base.iterdir()] == [new.name]
