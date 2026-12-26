@@ -140,6 +140,11 @@ def _site(browser, variant="blob", downloads=True):
     return FakeBusiness(context, variant), context
 
 
+@pytest.fixture(autouse=True)
+def short_settle(monkeypatch):
+    B.statements_page_settles_at_once(monkeypatch)
+
+
 @pytest.fixture()
 def business(browser):
     fake, context = _site(browser)
