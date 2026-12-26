@@ -56,6 +56,15 @@ All notable changes to PaperPull are recorded here. Versioning follows
   earlier retries even when the folder left no room for the full name (#412).
 - Manual Review keeps names reserved after you move and rename the path
   column in the index (#412).
+- Record steps writes a person's name made of listed words, "June Bill", as
+  its shape. Masked are two or more adjacent capitalized words, all capitals
+  included, joined by spaces, a hyphen, an underscore or a comma, when every
+  one is on a short list of words that are also names or is a single initial
+  written apart. Dates and month ranges, "AT&T Bill" and "E-Bill" are kept.
+  This covers control labels, options, locators (test ids, ids and name
+  attributes too) and downloaded file names. A run with any other word, such
+  as "View Bill" or "Next Page", is kept as before, so a name beside such a
+  word is kept too, as is a name in lowercase or written together.
 - comdirect's failure reports now show which filter signals stopped the PostBox
   list and whether the page held hidden document rows.
 - E*TRADE reports how many documents the limit leaves for another run even
