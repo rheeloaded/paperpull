@@ -15,6 +15,7 @@ DOCS = REPO / "docs"
 AFTER_AUDIT = [
     "huntington",
     "oneandone",
+    "ottonova",
 ]
 
 
