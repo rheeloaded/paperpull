@@ -16,6 +16,7 @@ state of one Business and records each press and each flag in it.
 """
 import base64
 import json
+import sys
 from pathlib import Path
 
 from paperpull_core.testkit import text_pdf
@@ -265,6 +266,21 @@ class Business:
     def file(self, path: str):
         """The PDF a direct address of a row's statement answers, or None."""
         return self.served.get(path[len(FILES):]) if path.startswith(FILES) else None
+
+
+def statements_page_settles_at_once(monkeypatch):
+    """goto_documents gives the page it opens three seconds to draw. The
+    pages these tests answer at the statements address are whole as they
+    load, with no timer and no request of their own, so that one wait is a
+    tenth of a second. Every other wait is the app's own, _pause above all,
+    which listens for the list and for a download while it waits."""
+    from playwright.sync_api import Page
+    pause = Page.wait_for_timeout
+
+    def wait(page, ms):
+        asked_by = sys._getframe(1).f_code.co_name
+        return pause(page, 100 if asked_by == "goto_documents" else ms)
+    monkeypatch.setattr(Page, "wait_for_timeout", wait)
 
 
 def config(tmp_path, **more) -> Path:
