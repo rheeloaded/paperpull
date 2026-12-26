@@ -56,6 +56,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   not read a contract whose page asks for a code or renames itself to an
   action. An action word inside an opaque document id no longer drops the
   PDF (#290).
+- AOK reports more counts when it cannot recognize the open Postfach or read
+  all its pages (#303).
 
 ## [0.82.0] - 2026-12-23
 
