@@ -17,6 +17,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- Kaiser Permanente waits for My Documents to finish resizing before
+  changing pages or opening a document. If it cannot locate the frame
+  before a click, it rechecks the list and control for up to four seconds.
 - Ottonova keeps settlement details out of run logs, protects existing PDFs,
   and uses its own sign-in port. Resumed runs and imported history keep
   settlements with the right family member.
@@ -37,6 +40,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   earlier retries even when the folder left no room for the full name (#412).
 - Manual Review keeps names reserved after you move and rename the path
   column in the index (#412).
+- comdirect's failure reports now show which filter signals stopped the PostBox
+  list and whether the page held hidden document rows.
 - PayPal reads date ranges without spaces and keeps German reports with
   different end times separate. After an upgrade, an expired report no
   longer causes PaperPull to skip a new report or resume the wrong one.
