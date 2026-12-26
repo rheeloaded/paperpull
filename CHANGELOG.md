@@ -98,6 +98,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   longer causes PaperPull to skip a new report or resume the wrong one.
 - Rename and Move keep files in their account folders and preserve the layout
   when a filename pattern reuses a former documents folder.
+- Record steps no longer reads an answer from the provider's own host on
+  another port, and Diagnose's survey reads nothing from a tab at an address
+  the app does not read, and says so instead. The detailed file and the
+  screenshot Diagnose writes beside the survey are not covered yet (#431).
 - CHECK24 reads travel documents when the deep contract page redirects to
   the same contract on the same host (#290).
 - CHECK24 refuses approval words in redirects and document routes, and does
