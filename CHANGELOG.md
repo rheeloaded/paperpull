@@ -18,6 +18,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   when a filename pattern reuses a former documents folder.
 - CHECK24 reads travel documents when the deep contract page redirects to
   the same contract on the same host (#290).
+- CHECK24 refuses approval words in redirects and document routes, and does
+  not read a contract whose page asks for a code or renames itself to an
+  action. An action word inside an opaque document id no longer drops the
+  PDF (#290).
 
 ## [0.82.0] - 2026-12-23
 

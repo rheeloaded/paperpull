@@ -204,6 +204,7 @@ FORBIDDEN_CONTROL_RE = re.compile(
     # Confirming, accepting and approving, German. The verb only, so a
     # Bestätigung stays a document.
     r"\bbest(ae|ä)tig(en|e|t)\b|\bfreigeb|\bfreigabe|\bzustimm|\bakzeptier|"
+    r"\bgenehmig(en|e|t)\b|\bapprov(e|es|ed|ing|al)\b|\bagree\b|"
     r"\beinwillig|\bunterschreib|\bunterzeichn|\bsignier|\babsenden|"
     # The person's own data and settings, German. An Änderungsbestätigung
     # and its kin are an amendment's documents, which the request asks for.
@@ -397,7 +398,8 @@ QUERY_VALUE_RE = re.compile(r"[0-9]{0,20}")
 # A document's address, the word of 7 letters and the length of each part
 # loosened a little, the kind of character not.
 DOCUMENT_PATH_RE = re.compile(
-    r"/ajax/[A-Za-z]{2,30}/document/(?P<pdf>[0-9A-Za-z]{16,128})/[0-9A-Za-z]{8,128}/[0-9]{1,20}/?")
+    r"/ajax/[A-Za-z]{2,30}/document/(?P<pdf>[0-9A-Za-z]{16,128})/(?P<sign>[0-9A-Za-z]{8,128})"
+    r"/[0-9]{1,20}/?")
 # The fields of one document's row, all in the recording by name.
 ROW_KEYS = ("type", "name", "description", "datetime_changed", "download_url")
 
@@ -410,9 +412,14 @@ _ACTION_PARTS = (
     "loesch", "lösch", "remov", "logout", "logoff", "signout", "abmeld", "aender", "änder",
     "bearbeit", "verlaenger", "verlänger", "renew", "switch", "submit", "confirm", "bestaetigen",
     "bestätigen", "activat", "deactivat", "aktivier", "deaktivier", "subscrib", "unsubscrib",
-    "upgrade", "archiv", "revoke", "terminat", "zahlung")
+    "upgrade", "archiv", "revoke", "terminat", "zahlung",
+    # Approving and signing, as the control guard refuses them.
+    "freigeb", "freigabe", "zustimm", "akzeptier", "einwillig", "unterschreib", "unterzeichn",
+    "signier", "absenden", "genehmigen", "approv")
 _ACTION_WORDS = ("pay", "payment", "edit", "update", "change", "buy", "book", "end",
-                 "close", "hide", "sign", "accept", "anlegen", "order")
+                 "close", "hide", "sign", "accept", "anlegen", "order",
+                 "agree", "bestaetige", "bestaetigt", "bestätige", "bestätigt", "genehmige",
+                 "genehmigt")
 
 # The most activities one list may hold.
 MAX_ACTIVITIES = 400
@@ -714,13 +721,17 @@ def document_address(raw, contract: str) -> str:
     if _netloc(address) != contract.split("/", 1)[0]:
         _count("addresses", "another_host")
         return ""
-    if not DOCUMENT_PATH_RE.fullmatch(_path(address)):
+    shaped = DOCUMENT_PATH_RE.fullmatch(_path(address))
+    if not shaped:
         _count("addresses", "another_path")
         return ""
     if "?" in address or "#" in address:
         _count("addresses", "with_a_query")
         return ""
-    if names_an_action(address):
+    # An id and a signature of the recorded lengths are opaque, and letters
+    # in them are no word. Parts of any other length are read with the route.
+    opaque = len(shaped["pdf"]) == 64 and len(shaped["sign"]) == 32
+    if names_an_action(address[:address.index("/document/")] if opaque else address):
         _count("addresses", "names_an_action")
         return ""
     return address
@@ -1251,6 +1262,12 @@ def _read_contract(tab: "_Tab", activity: dict, link: str) -> tuple:
         return tab.refused, "", []
     if not contract or contract_of(tab.url()) != contract:
         return "page_moved", "", []
+    # A page can change its own address to an action's without a load.
+    if names_an_action(tab.url()):
+        return "names_an_action", "", []
+    # A page that asks for a code is not read, though its list was answered.
+    if detect_security_challenge(tab.tab):
+        return "code_requested", "", []
     if drawn in ("paging", "not_readable"):
         _count("contracts", "with_a_paging_control" if drawn == "paging" else "page_not_readable")
         _count("not_whole", "contracts")

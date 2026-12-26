@@ -591,6 +591,26 @@ def test_a_code_asked_for_by_one_contract_opens_no_more_of_them(served, page):
     assert served.count(contract_id(3)) == 0
 
 
+def test_a_redirected_contract_that_asks_for_a_code_is_not_read(served, page):
+    """Its list of documents is answered all the same."""
+    for n in (1, 2, 3):
+        give(served, n, document(n * 10 + 1))
+    served.pages["/zz/" + contract_id(2)] = ("redirect", "/yy/" + contract_id(2))
+    served.pages["/yy/" + contract_id(2)] = "<p>Bitte Code eingeben</p>" + CONTRACT_PAGE
+    assert skipped(served, page) == {"code_requested": 1, "not_opened_after_code": 1}
+    assert site.facts()["rows"]["taken"] == 1
+    assert served.count(contract_id(3)) == 0
+
+
+def test_a_page_that_renames_itself_to_an_action_is_not_read(served, page):
+    give(served, 1, document(11))
+    served.pages["/zz/" + contract_id(1)] = (
+        "<script>history.pushState(0, '', '?confirm=1');"
+        "fetch(location.pathname + '/documents')</script>")
+    assert skipped(served, page) == {"names_an_action": 1}
+    assert site.facts()["rows"]["taken"] == 0
+
+
 # -- each page load is checked before it is asked -----------------------------------
 
 @pytest.mark.parametrize("how", ["redirect", "script", "refresh"])
@@ -1380,6 +1400,7 @@ def mock_activity_pages(monkeypatch, activities, documents, statuses=None, redir
     session = page.context.new_cdp_session.return_value
     session.send.return_value = {"frameTree": {"frame": {"id": "main"}}}
     page.wait_for_function.return_value.json_value.return_value = "rows"
+    page.locator.return_value.inner_text.return_value = ""
     visited = []
 
     def goto(url, **_):
@@ -1482,6 +1503,32 @@ def test_a_document_shaped_address_with_an_action_is_left(monkeypatch):
     assert site._ROWS[row["document_id"]].address == "https://zzzzzzzzz.check24.de" + address(4)
     assert site.facts()["addresses"]["names_an_action"] == 3
     assert site.facts()["rows"]["address_not_known"] == 3
+
+
+def test_an_approval_verb_is_refused_for_a_redirect_and_a_document_route(monkeypatch):
+    host = "https://zzzzzzzzz.check24.de"
+    path = "/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    asked = site._route_of(site.contract_of(host + "/zz" + path))
+    assert site._refused_load(host + path + "?approve=1", asked=asked) == "names_an_action"
+    words = ("freigeben", "approve", "zustimmen", "genehmigen", "akzeptieren", "unterschreiben")
+    for word in words:
+        assert not site.is_safe_control(word + " PDF"), word
+    link = host + "/zz/" + contract_id(1)
+    paths = [address(n).replace("zzzzzzz", word) for n, word in enumerate(words, 1)]
+    page, _ = mock_activity_pages(
+        monkeypatch, [activity(1, link=link)],
+        {link: [document(n, path=path) for n, path in enumerate(paths, 1)]})
+    assert site.collect_documents(page) == []
+    assert site.facts()["addresses"]["names_an_action"] == len(words)
+
+
+def test_an_action_word_inside_an_opaque_id_or_signature_keeps_the_document(monkeypatch):
+    link = "https://zzzzzzzzz.check24.de/zz/" + contract_id(1)
+    path = "/ajax/zzzzzzz/document/%s/%s/1700000001" % ("1cancel".ljust(64, "0"),
+                                                         "2storno".ljust(32, "0"))
+    page, _ = mock_activity_pages(monkeypatch, [activity(1, link=link)],
+                                  {link: [document(1, path=path)]})
+    assert len(site.collect_documents(page)) == 1 and site.list_is_whole()
 
 
 def test_an_energy_link_with_the_long_host_label_second_is_read(monkeypatch):
