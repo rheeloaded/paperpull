@@ -593,6 +593,21 @@ def test_run_query_stays_out_of_websocket_handshake_logs(ending, args, shown, ca
     ]
 
 
+@pytest.mark.parametrize(("message", "arg", "shown"), [
+    ("< GET %s HTTP/1.1", "/api/run?app=Demo&account=test&year=2025", "< GET /api/run HTTP/1.1"),
+    ("< %s", "GET /api/run?app=Demo&year=2025 HTTP/1.1", "< GET /api/run HTTP/1.1"),
+    ("target %s", "/api/run?app=Demo&year=2025", "target /api/run"),
+    ("< Host: %s", "127.0.0.1:8000", "< Host: 127.0.0.1:8000"),
+    ("note %s", "why? no request here", "note why? no request here"),
+])
+def test_run_query_stays_out_of_websocket_debug_logs(message, arg, shown, caplog, monkeypatch):
+    logger = logging.getLogger("uvicorn.error")
+    monkeypatch.setattr(logger, "propagate", True)
+    with caplog.at_level(logging.DEBUG, logger=logger.name):
+        logger.debug(message, arg)
+    assert [r.getMessage() for r in caplog.records if r.name == logger.name] == [shown]
+
+
 def test_run_query_stays_out_of_asgi_trace_logs(caplog):
     from uvicorn.logging import TRACE_LOG_LEVEL
     from uvicorn.middleware.message_logger import MessageLoggerMiddleware

@@ -577,11 +577,26 @@ def _omit_access_query(record: logging.LogRecord) -> bool:
     return True
 
 
+# A request target ("/path?query"), alone or inside a request line.
+_QUERIED_TARGET = re.compile(r"((?:[A-Z]+ )?/[^\s?]*)\?\S*( HTTP/[0-9.]+)?")
+
+
 def _omit_websocket_query(record: logging.LogRecord) -> bool:
     """Keep handshake paths in the log without their private fields."""
     if record.msg not in ('%s - "WebSocket %s" [accepted]',
                           '%s - "WebSocket %s" 403',
                           '%s - "WebSocket %s" %d'):
+        # The websockets library is handed this logger too, and at debug
+        # level writes the request line it was sent.
+        if isinstance(record.args, tuple):
+            if record.msg == "< GET %s HTTP/1.1":
+                record.args = tuple(a.partition("?")[0] if isinstance(a, str) else a
+                                    for a in record.args)
+            else:
+                record.args = tuple(
+                    _QUERIED_TARGET.sub(r"\1\2", a)
+                    if isinstance(a, str) and _QUERIED_TARGET.fullmatch(a) else a
+                    for a in record.args)
         return True
     if not isinstance(record.args, tuple) or len(record.args) < 2:
         return False
