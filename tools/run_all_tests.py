@@ -1,7 +1,7 @@
 """Run every test in the repository, and say plainly what did not run.
 
     python tools/run_all_tests.py
-    python tools/run_all_tests.py --quick     the core's four suites, gui and server only
+    python tools/run_all_tests.py --quick     the core's five suites, gui and server only
     python tools/run_all_tests.py --jobs 4    four suites at a time
     python tools/run_all_tests.py --shard 2/12 the second of twelve parts, for CI
     python tools/run_all_tests.py --stop      stop this checkout's run
@@ -212,29 +212,33 @@ several runners together finish in about the time of the longest part.
 Each part refuses to pass on what it ran, and the privacy canary runs in
 the part that holds the core.
 
-The core's tests run as four suites from the one folder, core,
+The core's tests run as five suites from the one folder, core, core-more,
 core-censuses-1, core-censuses-2 and core-browsers
 (tools/pytest_plugins/core_part.py says which file goes where).
 core-browsers takes the files whose own code drives a real browser, the
 two halves of the censuses take the files named test_every_* or
-test_no_*, divided by where the name sorts, and core keeps the rest.
+test_no_*, divided by where the name sorts, and core and core-more take
+the rest, divided the same way.
 Whole, core ran alone in CI's part 1 and took 36 to 45 minutes of the
 job's 45 while the other parts took 25 to 28, and here a whole run took
 about as long as core alone, so on 2026-10-13 core-browsers left it. By
 2026-10-18 core took 27 to 38 minutes of its part again, so the censuses
 left it too, as core-censuses. By 0.73.0 core-censuses took 2,113 s on
 CI, past an average part of ten, and parts 1 and 10 of a main run were
-canceled at the limit, so on 2026-11-30 it became two halves. Every file
-runs in exactly one of the four, a new one in core unless it drives a
-browser or is named as a census, and the canary always in core. A half of
-the censuses or a core-browsers that collects nothing fails, since then
-the split itself has gone wrong.
+canceled at the limit, so on 2026-11-30 it became two halves. By
+2026-12-26 what stayed in core took up to 1,980 s on CI's Windows runners,
+and its part up to 45 minutes, sometimes past the limit, so it became core
+and core-more. Every file runs in exactly one of the five, a new one in
+core or core-more by its name unless it drives a browser or is named as a
+census, and the canary always in core. core-more, a half of the censuses
+or core-browsers fails when it collects nothing, since then the split
+itself has gone wrong.
 
---suites names suites, and core is one of the four. So --suites core runs
+--suites names suites, and core is one of the five. So --suites core runs
 only the files left in core, the canary among them, and the run says the
 others were not asked for. The whole folder is --suites
-core,core-censuses-1,core-censuses-2,core-browsers, which worktree.py land
-asks for when a change touches core/ or tools/. core-censuses, the name
+core,core-more,core-censuses-1,core-censuses-2,core-browsers, which
+worktree.py land asks for when a change touches core/ or tools/. core-censuses, the name
 the censuses had as one suite, still names them, both halves, each once.
 
 A part plans from that file alone, never from a record of the machine it
@@ -300,16 +304,16 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 
 # The plugins a suite runs with, the one that writes down where each failure
-# happened and the one that says which of the core's four suites a file is in.
+# happened and the one that says which of the core's five suites a file is in.
 # Their folder holds nothing else, and no module of any suite shares their
 # names, so putting it on a suite's path cannot shadow a module.
 PLUGINS = REPO / "tools" / "pytest_plugins"
 WHERE = "where_it_failed"
 CORE_PART = "core_part"
 CORE_PART_ENV = "PAPERPULL_CORE_PART"
-# The core's four suites, all run from core/, each told which it is. The
+# The core's five suites, all run from core/, each told which it is. The
 # first holds the canary (CANARY_SUITE).
-CORE_PARTS = ("core", "core-censuses-1", "core-censuses-2", "core-browsers")
+CORE_PARTS = ("core", "core-more", "core-censuses-1", "core-censuses-2", "core-browsers")
 # A name --suites still takes for suites that were once one, and the suites
 # it stands for. The censuses ran as one suite until 0.73.0.
 FORMER_NAMES = {"core-censuses": ("core-censuses-1", "core-censuses-2")}
@@ -765,8 +769,8 @@ def run_suite(d: Path, py: Path, timeout: int = SUITE_LIMIT_S, stacks_after: int
     time is ended with everything it started and comes back as a failure
     that says so. A test still running after stacks_after seconds, and not
     yet failed, has every thread's stack written into the output first.
-    part names which of the core's four suites this is, so its folder's
-    files of the other three are left out (CORE_PARTS)."""
+    part names which of the core's five suites this is, so its folder's
+    files of the other four are left out (CORE_PARTS)."""
     fd, record = tempfile.mkstemp(prefix="paperpull-where-", suffix=".jsonl")
     os.close(fd)
     env = with_this_core(PLUGINS)
@@ -1346,7 +1350,7 @@ def stop_earlier(lock: RunLock) -> int:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--quick", action="store_true", help="the core's four suites, gui and server only")
+    ap.add_argument("--quick", action="store_true", help="the core's five suites, gui and server only")
     ap.add_argument("--jobs", type=int, default=None,
                     help="suites run at once, %d here by default" % default_jobs())
     ap.add_argument("--shard", default=None, metavar="K/N",
@@ -1354,7 +1358,7 @@ def main(argv=None) -> int:
     ap.add_argument("--suites", default=None, metavar="NAMES",
                     help="only these suites, by name, separated by commas, which is not "
                          "a full run (worktree.py land runs the ones a change touches). "
-                         "core is one of the core's four suites, so its whole folder is "
+                         "core is one of the core's five suites, so its whole folder is "
                          + ",".join(CORE_PARTS))
     ap.add_argument("--stop", action="store_true",
                     help="stop a run of this checkout that is still going")
@@ -1497,7 +1501,7 @@ def run(args, lock=None) -> int:
     def one(item):
         name, d, py = item
         started = time.time()
-        # Only the core's four suites are told a part, and each is told its own.
+        # Only the core's five suites are told a part, and each is told its own.
         part = {"part": name} if name in CORE_PARTS else {}
         out, returncode, records = run_suite(d, py, timeout=limit_of(name, times), **part)
         return name, out, returncode, records, time.time() - started
@@ -1519,9 +1523,9 @@ def run(args, lock=None) -> int:
                 failed += int(n)
         skip_lines.extend(ln for ln in out.splitlines() if ln.startswith("SKIPPED"))
         ok = returncode in (0, 5)
-        # pytest's 5 is "collected nothing". For a half of the censuses or
-        # core-browsers that means the rule placing the core's files found
-        # no census of that half or no browser file, or left them all out,
+        # pytest's 5 is "collected nothing". For core-more, a half of the
+        # censuses or core-browsers that means the rule placing the core's
+        # files found no file for it, or left them all out,
         # so the split has gone wrong and says nothing true about where they
         # ran. core itself is held to its canary instead.
         if name in CORE_PARTS and name != CANARY_SUITE and returncode == 5:

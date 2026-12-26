@@ -275,17 +275,18 @@ def test_the_file_names_only_suites_that_are_planned_and_times_each_half():
     a file that had fallen far behind CI's own times. A name left over from
     a suite that is gone, core-censuses among them, plans nothing and hides
     that the file was not refreshed. Every core suite has a time of its
-    own, and the halves of the censuses are each about half of their sum,
-    as a measured split gives. A new app may still come without a time for
+    own, and the halves of the censuses, like core and core-more, are each
+    about half of their sum, as a measured split gives. A new app may still come without a time for
     its first push (see the far-longer test)."""
     times = rat.load_times(REPO / "tools" / "suite_times.json")
     planned = [n for n, _d, _kind in rat.suites(False)]
     assert set(times) <= set(planned), sorted(set(times) - set(planned))
     assert set(rat.CORE_PARTS) <= set(times)
     assert set(CENSUS_HALVES) < set(rat.CORE_PARTS)
-    both = sum(times[n] for n in CENSUS_HALVES)
-    for name in CENSUS_HALVES:
-        assert 0.4 * both <= times[name] <= 0.6 * both, (name, times[name], both)
+    for halves in (CENSUS_HALVES, ("core", "core-more")):
+        both = sum(times[n] for n in halves)
+        for name in halves:
+            assert 0.4 * both <= times[name] <= 0.6 * both, (name, times[name], both)
 
 
 def test_neither_half_of_the_censuses_is_the_next_to_split():

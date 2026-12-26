@@ -1,6 +1,6 @@
 """Which of the core suite's four runs a test file of core/tests belongs to.
 
-The core's tests run as four suites, core, core-censuses-1,
+The core's tests run as five suites, core, core-more, core-censuses-1,
 core-censuses-2 and core-browsers. Whole, core was the longest suite on CI
 by far. Since CI went to six parts it ran alone in part 1, 36 to 45
 minutes against the job's limit of 45 while the other five parts took 25
@@ -13,28 +13,32 @@ its part, and part 1 of the 0.56.0 tag was canceled at the limit. So the
 censuses left core as well, for one suite of their own. By 0.73.0 that
 suite took 2,113 s on CI, past an average part of ten, and parts 1 and 10
 of a main run were canceled at the limit. So on 2026-11-30 the censuses
-became two halves, by name.
+became two halves, by name. By 2026-12-26 what stayed in core, 15,300
+tests, took up to 1,980 s on CI's Windows runners, and the part that held it
+ran up to 45 minutes and was sometimes stopped at its limit. So that became
+two suites by name as well, core and core-more.
 
 A file goes to core-browsers when its own code calls Playwright or one of
 the core testkit's real-browser helpers, read with ast so a word in a
 docstring or a comment does not count. Of the rest, a census is a file
 named for what every app or every receipt does or what no app does
-(CENSUS_NAMES). Every other file, a new one included, stays in core, and
-so does the privacy canary, so the suite the runner holds to the canary is
-still core.
+(CENSUS_NAMES). Every other file, a new one included, goes to core when its
+name, in lower case, sorts before CORE_MORE_FROM, and to core-more
+otherwise. The privacy canary is always in core, so the suite the runner
+holds to the canary is still core.
 
 A census goes to core-censuses-1 when its name, in lower case, sorts
 before SECOND_HALF_FROM, and to core-censuses-2 otherwise. That reads the
 file's own name alone, never how many censuses there are, so a new census
 never moves another, and every name sorts one side or the other. The line
 was drawn where the censuses' own times here divide about evenly (see
-SECOND_HALF_FROM). The four come from one rule read in order, so every
+SECOND_HALF_FROM). The five come from one rule read in order, so every
 file runs in exactly one of them, and a file this rule misplaces costs
 only balance, never a test.
 
 The runner names the part in PAPERPULL_CORE_PART and loads this plugin with
 -p core_part. Without that variable, or with a name that is not one of the
-four, it ignores nothing, so pytest run by hand in core/ still runs every
+five, it ignores nothing, so pytest run by hand in core/ still runs every
 test.
 """
 import ast
@@ -44,11 +48,12 @@ from pathlib import Path
 
 PART = "PAPERPULL_CORE_PART"
 CORE = "core"
+CORE_MORE = "core-more"
 CENSUSES_1 = "core-censuses-1"
 CENSUSES_2 = "core-censuses-2"
 BROWSERS = "core-browsers"
-# The four, the canary's first. The runner runs them in this order.
-PARTS = (CORE, CENSUSES_1, CENSUSES_2, BROWSERS)
+# The five, the canary's first. The runner runs them in this order.
+PARTS = (CORE, CORE_MORE, CENSUSES_1, CENSUSES_2, BROWSERS)
 
 # The names a census of the core's tests goes by, one claim about every app,
 # every receipt app or every press, or about none of them. A new census
@@ -62,6 +67,13 @@ CENSUS_NAMES = ("test_every_*", "test_no_*")
 # censuses before it took 1,417 of the 104 censuses' 2,794 s, 51 percent.
 SECOND_HALF_FROM = "test_every_app_s"
 
+# Where core-more begins, among the files that are neither censuses nor
+# browser files, by name in lower case. Timed here on 2026-12-26, the files
+# before it, the canary among them, took 465 of those files' 992 s, 47
+# percent. The next file by name took 101 s alone, so a line after it would
+# have divided them 57 to 43.
+CORE_MORE_FROM = "test_download"
+
 # Calls that start or drive a real browser, Playwright's own and the core
 # testkit's helpers that open one. The tab and fresh-browser censuses use
 # stand-ins, so they stay out of core-browsers.
@@ -71,7 +83,7 @@ DRIVES = frozenset({
     "drawn_browser", "open_tab", "tabs_of", "keep_only", "_start_fresh_browser", "close_tab",
 })
 
-# Always in core, whatever they call and however they are named. The canary
+# Always in core, never core-more, whatever they call and however they are named. The canary
 # holds the promise that a failure file carries no page content, and the
 # runner refuses a run that holds core unless every test of it ran there.
 KEPT_IN_CORE = frozenset({"test_failure_canary.py"})
@@ -118,14 +130,21 @@ def census_half(path) -> str:
     return CENSUSES_1 if Path(path).name.lower() < SECOND_HALF_FROM else CENSUSES_2
 
 
+def rest_half(path) -> str:
+    """core or core-more, for a file that is neither a census nor drives a
+    browser, by its name alone."""
+    return CORE if Path(path).name.lower() < CORE_MORE_FROM else CORE_MORE
+
+
 def part_of(path) -> str:
     """One of PARTS, for a test file of core/tests. The canary first, then
-    a browser, then a census by its name, and core for the rest."""
+    a browser, then a census by its name, and core or core-more for the
+    rest, by name too."""
     if Path(path).name in KEPT_IN_CORE:
         return CORE
     if drives_a_browser(path):
         return BROWSERS
-    return census_half(path) if is_census(path) else CORE
+    return census_half(path) if is_census(path) else rest_half(path)
 
 
 def pytest_ignore_collect(collection_path, config):
