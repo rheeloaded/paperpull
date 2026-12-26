@@ -77,6 +77,10 @@ WHOLE_AT = "whole_at"
 # its first Resume reads the list again as that version's would have.
 OLD_MARK = ".discovery-unfinished"
 
+# Beside the note, which Resume with a document limit last chose each
+# document, so one that cannot finish does not hold the limit's slot (#388).
+TURNS_FILE = "resume-turns.json"
+
 # Beside the note, the account names known at the end of the last listing
 # read whole, each as a digest salted for this output folder and never as
 # the name, and how many listings have said a new one the account map does
@@ -543,7 +547,20 @@ def resume_batch(app, pending=None, *, select=None):
     that choose or group differently with a limit filter through pending_for
     before applying their own limit. A selector that already leaves out
     finished documents can pass its unbounded list as pending.
+
+    With a limit, documents an earlier limited Resume already chose go
+    behind the others, the longest ago first (#388). None is left out, so a
+    run with no limit takes and reports every one as before.
     """
+    limit = app.args.max_docs
+    turns = _turns(app) if limit and limit > 0 else {}
+    first = []
+
+    def in_turn(docs):
+        ordered = sorted(docs, key=lambda d: turns.get(_turn_key(d), 0))
+        first[:] = docs[:limit] if turns else []
+        return ordered
+
     if select is not None:
         count = 0
 
@@ -551,16 +568,73 @@ def resume_batch(app, pending=None, *, select=None):
             nonlocal count
             docs = [d for d in docs if not app._already_done(d)]
             count = len(docs)
-            return docs
+            return in_turn(docs)
 
         batch = select(pending_for=pending_for)
-        return batch, count - len(batch)
+    else:
+        if pending is None:
+            pending = [d for d in app._select(limit=0) if not app._already_done(d)]
+        count = len(pending)
+        pending = in_turn(pending)
+        batch = pending[:limit] if limit else pending
+    if limit and limit > 0:
+        _take_turns(app, turns, first, batch)
+    return batch, count - len(batch)
 
-    if pending is None:
-        pending = [d for d in app._select(limit=0) if not app._already_done(d)]
-    limit = app.args.max_docs
-    batch = pending[:limit] if limit else pending
-    return batch, len(pending) - len(batch)
+
+def _turn_key(doc) -> str:
+    return str(getattr(doc, "key", doc))
+
+
+def _turns(app) -> dict:
+    """Each document's last turn, as it was before this run. Read once, so
+    an app that chooses its batch again after reading its lists again gets
+    the same order."""
+    got = getattr(app, "_resume_turns", None)
+    if got is None:
+        try:
+            read = json.loads(app.paths.last_listing.with_name(TURNS_FILE)
+                              .read_text(encoding="utf-8"))
+            got = {k: v for k, v in read.items() if type(v) is int}
+        except Exception:
+            got = {}
+        app._resume_turns = got
+    return got
+
+
+def _named(doc) -> str:
+    """A document's date and short name, never its key, which can hold part
+    of an account number."""
+    def text(field):
+        got = getattr(doc, field, "")
+        return got if isinstance(got, str) else ""
+
+    name = text("summary") or text("title") or text("category")
+    return " ".join(filter(None, (text("date"), name))) or "an undated document"
+
+
+def _take_turns(app, turns: dict, first: list, batch: list) -> None:
+    """Say which documents gave up their place, and keep this batch's turn."""
+    taken = {_turn_key(d) for d in batch}
+    passed = [d for d in first if _turn_key(d) in turns and _turn_key(d) not in taken]
+    if passed and not getattr(app, "_said_passed", False):
+        app._said_passed = True
+        names = [_named(d) for d in passed[:5]]
+        if len(passed) > 5:
+            names.append("%d more" % (len(passed) - 5))
+        _say("Passed over this time, so that others get a turn: %s. An earlier "
+             "%s with a document limit already chose %s. A run with no limit "
+             "takes everything." % (
+                 "; ".join(names), "Continue" if under_panel() else "Resume",
+                 "it" if len(passed) == 1 else "them"))
+    if getattr(app.args, "dry_run", False) or not taken:
+        return
+    turn = max(turns.values(), default=0) + 1
+    try:
+        atomic_write_json(app.paths.last_listing.with_name(TURNS_FILE),
+                          dict(turns, **dict.fromkeys(taken, turn)))
+    except Exception as e:
+        log.info("could not note which documents had a turn: %s", type(e).__name__)
 
 
 def say_waiting(waiting: int) -> None:

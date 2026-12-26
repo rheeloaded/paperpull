@@ -85,3 +85,16 @@ def test_resume_with_nothing_ever_listed_stops_and_reads_nothing(tmp_path, capsy
         app.cmd_resume()
     assert calls == []
     assert "No ETRADE documents have been listed yet" in " ".join(capsys.readouterr().out.split())
+
+
+def test_a_resume_that_stops_partway_has_said_what_the_limit_left(tmp_path, capsys):
+    app, _calls = _app([_doc(), _doc()], tmp_path)
+    app.args.max_docs = 1
+
+    def stop(docs, dry_run=False):
+        raise SystemExit(0)
+
+    app.process = stop
+    with pytest.raises(SystemExit):
+        app.cmd_resume()
+    assert "1 document left for another run" in " ".join(capsys.readouterr().out.split())

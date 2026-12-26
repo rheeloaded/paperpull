@@ -1480,8 +1480,9 @@ class App:
         self.cmd_discover(quiet=True)
         docs, waiting = listing.resume_batch(self)
         print(f"The lists, read again, leave {len(docs)} document(s) to take.")
-        self.process(docs, dry_run=self.args.dry_run)
+        # Said first, so a stop partway through still says it (#388).
         listing.say_waiting(waiting)
+        self.process(docs, dry_run=self.args.dry_run)
 
 
     def cmd_rename(self):

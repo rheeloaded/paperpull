@@ -11,6 +11,13 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **Resume with a small document limit no longer gets stuck on one document
+  (#388).** A document that could not be saved took the limit's place on
+  every run and kept others waiting. A limited Resume now puts documents an
+  earlier one already chose behind the rest and names the ones it passed
+  over. A run with no limit takes them all as before. E\*TRADE also says how
+  many documents the limit left before a run that stops partway. Receipt
+  apps' own limit is unchanged.
 - PayPal reads date ranges without spaces and keeps German reports with
   different end times separate. After an upgrade, an expired report no
   longer causes PaperPull to skip a new report or resume the wrong one.
