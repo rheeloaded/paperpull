@@ -1,0 +1,12 @@
+{
+  "_comment": "Editable rules mapping Huntington Bank document titles to filename summaries. Case-insensitive regexes matched against the title. Document kinds wait on the recording (#421).",
+  "tax_rules": [],
+  "insurance_rules": [],
+  "statement_rules": [],
+  "skip_patterns": [
+    "privacy\\s+(notice|policy)",
+    "terms\\s+(of\\s+service|and\\s+conditions)",
+    "marketing",
+    "\\boffers?\\b"
+  ]
+}

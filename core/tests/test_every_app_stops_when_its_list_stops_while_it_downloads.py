@@ -426,6 +426,12 @@ NOT_A_LIST = {
     ("officedepot", "NotBuilt"):
         "a first shell, which lists and downloads nothing until it is built, so no list "
         "read again changes it",
+    ("huntington", "NotBuilt"):
+        "a first shell, which lists and downloads nothing until it is built, so no list "
+        "read again changes it",
+    ("oneandone", "NotBuilt"):
+        "a first shell, which lists and downloads nothing until it is built, so no list "
+        "read again changes it",
     ("rocketmortgage", "NotBuilt"):
         "a first shell, which lists and downloads nothing until it is built, so no list "
         "read again changes it",

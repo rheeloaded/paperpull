@@ -73,14 +73,16 @@ import re
 from datetime import datetime
 from time import monotonic
 from typing import List, Optional
-from urllib.parse import parse_qsl, urldefrag, urlsplit
+from urllib.parse import parse_qsl, unquote, urldefrag, urlsplit
 
+from paperpull_core import redirects
 from paperpull_core import delivery, intake
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here.
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
 from paperpull_core.recorder import PASSWORD_FIELD
 from paperpull_core.urls import is_safe_url as _host_allows
+from paperpull_core.words import _fixed_fields
 
 log = logging.getLogger("aok_docs.site")
 
@@ -388,16 +390,7 @@ def open_sign_in(page) -> bool:
     """Meine AOK, opened in a tab this run opened itself.
     Never in a tab of the person's, which is left where they put it. True
     when the tab ended on the site."""
-    if not is_safe_url(URLS["login"]):
-        return False
-    try:
-        page.goto(URLS["login"], wait_until="domcontentloaded", timeout=30000)
-    except Exception as e:
-        log.info("sign-in page failed: %s", type(e).__name__)
-    try:
-        return is_safe_url(page.url or "")
-    except Exception:
-        return False
+    return redirects.open_sign_in(page, URLS["login"], is_safe_url)
 
 
 # ---------------------------------------------------------------------------
@@ -407,6 +400,7 @@ def open_sign_in(page) -> bool:
 # and then /inbox. Nothing else is taken for it, so a page of the person's
 # data or settings on the same host is never read.
 POSTBOX_PATH_RE = re.compile(r"/[A-Za-z-]{1,40}/inbox/?")
+_POSTBOX_WORDS = ("inbox", "postfach")
 # An id the recording shows, a UUID, for a message and for an attachment.
 UUID_RE = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
 # The path the page's list is guessed to come from, and the one message
@@ -789,7 +783,8 @@ def _unexplained_names(url: str, boxes=None, *, all_fields=False) -> list:
     Never a name off the list and never a value. When the value is a number
     that is the answer's own page size or page number, the entry also says so,
     with "size" or "page" true. When the page field cannot be identified,
-    the same shape is available for the entire query."""
+    the same shape is available for the entire query. Count known Postfach
+    words and parts of an unexplained sort without keeping the expression."""
     try:
         pairs = parse_qsl(urlsplit(url).query, keep_blank_values=True)
     except ValueError:
@@ -806,6 +801,15 @@ def _unexplained_names(url: str, boxes=None, *, all_fields=False) -> list:
             for word in ("size", "page"):
                 if word in got and got[word] == _number_of(value):
                     entry[word] = True
+        if entry["entry"] == 0 and value.lower() in _POSTBOX_WORDS:
+            entry["postbox_words"] = 1
+        if name == "sort" and entry["kind"] == "other":
+            words = re.findall(r"[A-Za-z0-9_]+", value.lower())
+            fields = sum(word in ("createdat", "readat") for word in words)
+            directions = sum(word in ("asc", "desc") for word in words)
+            entry["sort_shape"] = _fixed_fields(fields=fields, directions=directions,
+                                               other_words=len(words) - fields - directions,
+                                               brackets=value.count("[") + value.count("]"))
         out.append(entry)
     return out
 
@@ -1835,7 +1839,8 @@ def shape_facts() -> dict:
                      "list_entry_counts",
                      "list_entry_types", "query_params", "query_unexplained", "entries",
                      "unread_mark_unclear", "tab_path_segments", "tab_ends_in_inbox",
-                     "tab_has_a_query", "list_values_not_understood", "list_status",
+                     "tab_has_a_query", "tab_postbox_route_counts", "tab_postbox_headings",
+                     "list_values_not_understood", "list_status",
                      "query_named", "query_named_left_out", "query_fields", "list_pages",
                      "list_page_shape",
                      "reload_answer", "after_reload",
@@ -1863,6 +1868,16 @@ def _tab_facts(page) -> None:
         _facts["tab_path_segments"] = min(len(segments), 20)
         _facts["tab_ends_in_inbox"] = segments[-1:] == ["inbox"]
         _facts["tab_has_a_query"] = bool(parts.query)
+        routes = {"path": [unquote(parts.path)], "fragment": [unquote(parts.fragment)],
+                  "query": [value for _, value in parse_qsl(parts.query)]}
+        _facts["tab_postbox_route_counts"] = {
+            key: sum(segment.lower() in _POSTBOX_WORDS for route in values
+                     for segment in route.partition("?")[0].split("/"))
+            for key, values in routes.items()
+        }
+        if parts.hostname == PAGE_HOST:
+            _facts["tab_postbox_headings"] = page.get_by_role(
+                "heading", name=re.compile(r"^Postfach$", re.IGNORECASE)).count()
     except Exception:
         pass
 

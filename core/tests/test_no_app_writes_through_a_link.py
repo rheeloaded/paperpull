@@ -39,6 +39,7 @@ CORE_REVIEWED = {
     "shared_folder.py:_write_review_copy:os.open(write)": "creates a new file exclusively",
     "shared_folder.py:_write_review_copy:shutil.copystat": "desktop metadata copied to the staged file",
     "shared_folder.py:_copy_review_file:os.symlink": "carries a desktop link itself to a free name",
+    "shared_folder.py:_sync_review_folder:os.open(?)": "read-only directory descriptor for fsync",
     "shared_folder.py:copy_whole:os.open(write)": "a new file of its own, O_EXCL and O_NOFOLLOW",
     "pdf_reader.py:_trim:os.open(write)": "a new file of its own, O_EXCL and O_NOFOLLOW",
     "pdf_reader.py:_serve:os.open(write)": "os.devnull",

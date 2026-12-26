@@ -529,10 +529,11 @@ class App:
             self._began_in = None if tabs.is_own(page) else page
             lists = []
             for kind in self._pages():
-                if not self._shows_its_list(page, kind):
-                    continue
-                listed = site.collect_documents(page, keep=keep, config=self.config,
-                                                asked=self._in_dates)
+                with site._ListRequests(page) as heard:
+                    if not self._shows_its_list(page, kind):
+                        continue
+                    listed = site.collect_documents(page, keep=keep, config=self.config,
+                                                    asked=self._in_dates, heard=heard)
                 print(f"{site.FILED_UNDER[kind]}: {len(listed)} document(s) in the dates asked for.")
                 lists.append((kind, listed))
                 if listed.unread:

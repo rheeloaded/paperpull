@@ -903,24 +903,31 @@ def test_only_a_pdf_in_a_folder_the_app_files_in_is_renamed(tmp_path, monkeypatc
     assert after == before
 
 
-def test_a_pdf_left_under_the_name_it_was_delivered_to_is_finished(tmp_path):
+@pytest.mark.parametrize("ending", [".pdf", ".pdf (2)", " (2)", ""])
+def test_a_pdf_left_under_the_name_it_was_delivered_to_is_finished(tmp_path, ending):
     """Robinhood records a tax form under the name it was written to beside
-    its place, ".pdf.delivering", when moving it into place fails, for
-    Rename to finish, and its row says it was saved. A form under that name
+    its place when moving it into place fails. Older names could lose the
+    .pdf before .delivering in a deep folder. A form under that name
     whose row says it needs review failed its check, and stays as it is
     for the next run to fetch again. A path alone never holds one."""
     filed = tmp_path / "Tax Documents"
     filed.mkdir()
-    staged = row(filed, "2021-12-31 Testco Form.pdf.delivering", order="A1",
-                 **{"Processing Status": "Completed"})
-    failed = row(filed, "2021-12-31 Testco Other Form.pdf.delivering", order="A2",
-                 **{"Processing Status": "Needs Manual Review"})
+    staged = row(filed, f"2021-12-31 Tes{ending}.delivering", order="A1",
+                 **{"Category": "Tax Document", "Processing Status": "Completed"})
+    failed = row(filed, f"2021-12-31 Other{ending}.delivering", order="A2",
+                 **{"Category": "Tax Document", "Processing Status": "Needs Manual Review"})
+    assert renaming.held_document(staged[PATH], [filed]) is None
+    if ".pdf" not in ending:
+        assert renaming.held_row(dict(staged, Category="Statement"), [filed]) is None
     changes = renaming.plan([staged, failed], by_order, folders=[filed])
     assert [c.reason for c in changes] == ["", renaming.NOT_HELD]
     assert renaming.apply(changes).renamed == 1
     assert sorted(p.name for p in filed.iterdir()) == [
-        "2021-12-31 Testco Other Form.pdf.delivering", "2026-09-23 Testco A1 Receipt.pdf"]
+        failed[NAME], "2026-09-23 Testco A1 Receipt.pdf"]
     assert renaming.held_document(failed[PATH], [filed]) is None
+    if ".pdf" not in ending:
+        Path(failed[PATH]).write_bytes(b"not a PDF")
+        assert renaming.held_row({**failed, "Processing Status": "Completed"}, [filed]) is None
 
 
 def test_a_row_left_alone_keeps_its_name_when_a_file_renamed_had_it(tmp_path):
