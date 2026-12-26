@@ -136,18 +136,22 @@ def _group_of(item, fields):
     return tuple(_tidy(item.get(f, "")) for f in fields)
 
 
-def _numbered(rows, existing, fields, taken, every=False):
+def _numbered(rows, existing, fields, taken, every=False, *, identify=None, reserved=None):
     """stable_occurrences, with the numbers `taken` already holds for each
     group given to no row here.
 
     With `every`, the rows that are what several records are take each of
     those records' numbers, lowest first, before any number none of them
-    holds. Otherwise only the first record's number is kept for them."""
+    holds. Otherwise only the first record's number is kept for them.
+    Numbers in `reserved` can be kept by their records but given to no new row."""
+    if identify is None:
+        identify = lambda row: _what_it_is(row, fields)
+    reserved = reserved or {}
     known = {}
     for record in (existing or {}).values():
         if not isinstance(record, dict):
             continue
-        numbers = known.setdefault(_what_it_is(record, fields), [])
+        numbers = known.setdefault(identify(record), [])
         if every or not numbers:
             numbers.append(record.get("occurrence", 0) or 0)
     for numbers in known.values():
@@ -156,7 +160,7 @@ def _numbered(rows, existing, fields, taken, every=False):
     out = [None] * len(rows)
     for i, row in enumerate(rows):
         used = taken.setdefault(_group_of(row, fields), set())
-        numbers = known.get(_what_it_is(row, fields))
+        numbers = known.get(identify(row))
         while numbers:
             occurrence = numbers.pop(0)
             if occurrence not in used:
@@ -167,9 +171,11 @@ def _numbered(rows, existing, fields, taken, every=False):
     for i, row in enumerate(rows):
         if out[i] is not None:
             continue
-        used = taken.setdefault(_group_of(row, fields), set())
+        group = _group_of(row, fields)
+        used = taken.setdefault(group, set())
+        held = reserved.get(group, ())
         occurrence = 0
-        while occurrence in used:
+        while occurrence in used or occurrence in held:
             occurrence += 1
         used.add(occurrence)
         out[i] = occurrence
@@ -232,7 +238,7 @@ def _saved_alone(rows, records, saved, fields, key_of):
 
 
 def told_apart(rows, existing=None, fields=("title", "date"), id_field="document_id",
-               saved=None, key_of=None):
+               saved=None, key_of=None, *, distinguish_by=()):
     """Number the rows as stable_occurrences does, the provider's id first,
     and say of each row whether its number surely names that document.
 
@@ -278,6 +284,10 @@ def told_apart(rows, existing=None, fields=("title", "date"), id_field="document
     was numbered by place, each account on its own, and a second account's
     statement saved under 1 was downloaded again at 0.
 
+    `distinguish_by` adds fields that tell documents apart without changing
+    which records share the numbering in their keys. Schwab uses the tax year.
+    A missing year cannot contradict a matching id. Two known years can.
+
     Answers (occurrence, sure) for each row, in order.
     """
     rows = list(rows)
@@ -286,6 +296,11 @@ def told_apart(rows, existing=None, fields=("title", "date"), id_field="document
     saved = saved or {}
     if key_of is not None:
         records.update(_saved_alone(rows, records, saved, fields, key_of))
+
+    reserved = {}
+    if distinguish_by:
+        for record in records.values():
+            reserved.setdefault(_group_of(record, fields), set()).add(record.get("occurrence", 0) or 0)
 
     def is_saved(key):
         record = saved.get(key)
@@ -304,6 +319,7 @@ def told_apart(rows, existing=None, fields=("title", "date"), id_field="document
     out = [None] * len(rows)
     taken = {}
     matched = set()
+    answered = set()
     # The id a record was saved under first, then the one a listing that
     # surely named it gave it, which is the one this session knows it by
     # when the provider's ids change from one session to the next.
@@ -313,38 +329,63 @@ def told_apart(rows, existing=None, fields=("title", "date"), id_field="document
             if out[i] is not None or not ident:
                 continue
             group = _group_of(row, fields)
-            for key in alike.get(_what_it_is(row, fields), ()):
+            what = _what_it_is(row, fields)
+            for key in alike.get(what, ()):
                 occurrence = records[key].get("occurrence", 0) or 0
                 if (key in matched or id_of(key) != ident
                         or occurrence in taken.setdefault(group, set())):
                     continue
+                now = _group_of(row, distinguish_by)
+                then = _group_of(records[key], distinguish_by)
+                if any(a and b and a != b for a, b in zip(now, then)):
+                    continue
+                # Only an exact match says the ids of others like it held.
+                if now == then:
+                    answered.add(what + now)
                 taken[group].add(occurrence)
                 matched.add(key)
                 out[i] = occurrence
                 break
-    answered = {_what_it_is(rows[i], fields) for i in range(len(rows))
-                if out[i] is not None}
-
     rest = [i for i in range(len(rows)) if out[i] is None]
-    left = {what: [key for key in keys if key not in matched]
-            for what, keys in alike.items()}
-    new = [i for i in rest if left.get(_what_it_is(rows[i], fields))
-           and _what_it_is(rows[i], fields) in answered]
+    # Among those still to place, mixed known and missing years cannot
+    # be divided by year. Keep them together for the ambiguity check.
+    # An id that held for another year says nothing about this group.
+    mixed = set()
+    if distinguish_by:
+        remaining = [rows[i] for i in rest] + [r for k, r in records.items() if k not in matched]
+        known, missing = set(), set()
+        for record in remaining:
+            group = known if all(_group_of(record, distinguish_by)) else missing
+            group.add(_what_it_is(record, fields))
+        mixed = known & missing
+
+    def identify(record):
+        what = _what_it_is(record, fields)
+        return what if what in mixed else what + _group_of(record, distinguish_by)
+
+    left = {}
+    for key, record in records.items():
+        if key not in matched:
+            left.setdefault(identify(record), []).append(key)
+    new = [i for i in rest if left.get(identify(rows[i])) and identify(rows[i]) in answered]
     placed = [i for i in rest if i not in new]
-    news = {_what_it_is(rows[i], fields) for i in new}
+    news = {identify(rows[i]) for i in new}
     unmatched = {key: records[key] for key in records if key not in matched
-                 and _what_it_is(records[key], fields) not in news}
+                 and identify(records[key]) not in news}
     for i, occurrence in zip(placed, _numbered([rows[i] for i in placed],
-                                               unmatched, fields, taken, every=True)):
+                                               unmatched, fields, taken, every=True,
+                                               identify=identify, reserved=reserved)):
         out[i] = occurrence
     for i in new:
         # A record left over and never saved is filled first, since nothing
         # it holds can be taken twice, and one an earlier listing gave the
         # wrong id is so given the right one. Otherwise a number no record
         # of its kind holds.
-        used = taken.setdefault(_group_of(rows[i], fields), set())
-        over = left[_what_it_is(rows[i], fields)]
+        group = _group_of(rows[i], fields)
+        used = taken.setdefault(group, set())
+        over = left[identify(rows[i])]
         held = {records[key].get("occurrence", 0) or 0 for key in over}
+        held.update(reserved.get(group, ()))
         spare = sorted(records[key].get("occurrence", 0) or 0
                        for key in over if not is_saved(key))
         free = [occurrence for occurrence in spare if occurrence not in used]
@@ -356,9 +397,9 @@ def told_apart(rows, existing=None, fields=("title", "date"), id_field="document
 
     sure = [True] * len(rows)
     for i in placed:
-        what = _what_it_is(rows[i], fields)
+        what = identify(rows[i])
         over = left.get(what, [])
-        rows_over = [j for j in placed if _what_it_is(rows[j], fields) == what]
+        rows_over = [j for j in placed if identify(rows[j]) == what]
         if (over and any(is_saved(key) for key in over)
                 and not (len(over) == 1 and len(rows_over) == 1)):
             sure[i] = False

@@ -84,7 +84,7 @@ signed installer and automatic updates. Or download it free from the
 [Releases page](https://github.com/rheeloaded/paperpull/releases). Nothing
 is held back from the free build. See [Support](#support).
 
-One hundred two providers are supported today.
+One hundred three providers are supported today.
 Seventeen more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
 Hanseatic Bank, Republic Services, comdirect, AOK, CHECK24, BW-Bank and norisbank, are built and
 waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/28),
@@ -187,6 +187,7 @@ shells waiting for a tester to Record a trip to a document
 | [`nelnet`](apps/nelnet) | Nelnet | United States | Student loan statements, 1098-E, notices | **Contributed by [@tylerverry](https://github.com/tylerverry), 47 documents in one full run.** The inbox list, paged and read from the page, each statement taken from its own Download button. The 1098-E is the Tax Info page printed after its own year's button is pressed |
 | [`newrez`](apps/newrez) | Newrez | United States | Mortgage statements, escrow analysis, 1098 | **Confirmed by [@watling777](https://github.com/watling777)**, whose run saved every document, three years of statements through the statements page's year picker and the 1098s ([#38](https://github.com/rheeloaded/paperpull/issues/38)) |
 | [`optum`](apps/optum) | Optum Bank (HSA) | United States | HSA statements, 5498-SA and 1099-SA tax forms | **Contributed by [@JasperDale19](https://github.com/JasperDale19), 21 statements and the 5498-SA saved on a full run.** Every document a plain link on the member site, fetched by its own address, nothing clicked. One HSA so far, so more than one product is untested |
+| [`ottonova`](apps/ottonova) | ottonova (private health insurance) | Germany | Settlements (Leistungsabrechnungen), corrections and cancellations | **Built and run on the contributor's own account.** Read from what the web app is answered as it opens its own pages, nothing clicked, the page's own writes cut off |
 | [`paypal`](apps/paypal) | PayPal | United States, may work elsewhere | Monthly statements | **Built on the maintainer's own account, 25 statements.** The site's own statements list and download from inside the page, nothing clicked for a personal account, and three years are online |
 | [`norisbank`](apps/norisbank) | norisbank | Germany | Account statements and other Postfach PDFs you have already opened | **Untested beyond the contributor's own account.** Contributed by [@MelleD](https://github.com/MelleD) ([#296](https://github.com/rheeloaded/paperpull/pull/296)). Each row's own Herunterladen menu entry in Nachrichten, taken once its title, date and account match one row of the list. A row shown as unread waits until you open it at norisbank. Requested in [#294](https://github.com/rheeloaded/paperpull/issues/294) |
 | [`nwnatural`](apps/nwnatural) | NW Natural (Oregon and Washington natural gas) | United States | Monthly bills, the whole history the payment portal keeps | **Built and run on a contributor's own account, 84 bills listed and the newest saved by a Pilot.** Read from the Paymentus portal's Bill History and each bill's View address, from inside the tab you signed in with, nothing clicked. One account at a time |
@@ -1091,9 +1092,9 @@ and [SECURITY.md](SECURITY.md).
 
 ## Status & roadmap
 
-- ✅ All **one hundred twenty-five** apps pass their tests, the one hundred two that are
+- ✅ All **one hundred twenty-six** apps pass their tests, the one hundred three that are
   supported, the seventeen still waiting for a tester and the CIBC, MBNA,
-  Progressive, Office Depot, Sam's Club and Rocket Mortgage shells, 67,256 of them
+  Progressive, Office Depot, Sam's Club and Rocket Mortgage shells, 67,519 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).

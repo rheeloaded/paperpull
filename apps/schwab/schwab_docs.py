@@ -25,6 +25,7 @@ from paperpull_core import failure
 from paperpull_core import listing
 from paperpull_core import renaming
 from paperpull_core import saved_copy
+from paperpull_core.storage import document_digest
 from paperpull_core import tabs
 from paperpull_core.journal import Journal
 from paperpull_core.api_census import Requests
@@ -51,6 +52,10 @@ def ask(prompt: str) -> str:
         print("\nNo interactive console available to answer a required prompt.")
         print("Run this from a real console window (use the .bat files).")
         raise SystemExit(3)
+
+
+def account_key(label: str) -> str:
+    return _account_component(sanitize_component(label or ""))
 
 
 class Document:
@@ -101,7 +106,7 @@ class Document:
         # of the same product collide, because the masked digits that say
         # which one it is sit at the end, and the second card's whole
         # history was then read as already downloaded and dropped.
-        acct = _account_component(sanitize_component(self.account or ""))
+        acct = account_key(self.account)
         base = (f"{acct}:{self.doc_type}:{self.date}:"
                 f"{sanitize_component(self.title)[:60]}")
         return base if not self.occurrence else f"{base}#{self.occurrence}"
@@ -134,6 +139,7 @@ def migrate_legacy_keys(records: dict) -> int:
 
 
 class App:
+    listing_scope_flags = ("type", "account")
     _journal = None
     _requests = None
 
@@ -337,6 +343,41 @@ class App:
         labels = self.config.get("account_labels") or {}
         return labels.get(account) or account
 
+    def _distinguish_bank_accounts(self, accounts: List[dict]):
+        # Keep a numbered label with the account that used it before, even
+        # if the account list changes order or no longer includes its twin.
+        banking = sorted((a for a in accounts if a["banking"]), key=lambda a: a["account_id"])
+        if not banking:
+            return
+        # Compare the account part of the key. Two labels can be the same
+        # once punctuation is taken out or a long name is cut to forty.
+        owners, previous = {}, {}
+        for store in (self.progress, self.discovery):
+            for key, row in store.data.items():
+                if not isinstance(row, dict):
+                    continue
+                owner = row.get("account_digest") or document_digest(row.get("account_id"))
+                if owner:
+                    part = key.partition(":")[0]
+                    owners.setdefault(part, owner)
+                    prefix = re.match(r"^\(\d+\) ", part)
+                    if prefix:
+                        previous[owner] = prefix.group()
+        for account in accounts:
+            if not account["banking"]:
+                owners[account_key(account["label"])] = document_digest(account["account_id"])
+        for account in banking:
+            owner, base = document_digest(account["account_id"]), account["label"]
+            label = previous.get(owner, "") + base
+            if owners.get(account_key(label)) != owner:
+                label = base
+            number = 1
+            while owners.get(account_key(label), owner) != owner:
+                number += 1
+                label = f"({number}) {base}"
+            account["label"] = label
+            owners[account_key(label)] = owner
+
     def _record_schwab_doc(self, d: dict, charitable_ids: set, sure: bool = True) -> int:
         title = re.sub(r"\s+", " ", (d.get("title") or "")).strip()
         if doc_types.should_skip(title, self.rules):
@@ -389,16 +430,24 @@ class App:
                        occurrence=int(d.get("occurrence", 0) or 0),
                        href=site.URLS["documents"])
         if not sure:
-            # Which of the documents alike this row is cannot be told, so
-            # its id is kept for no record, and a new record has none to
-            # download by (paperpull_core.keys.told_apart).
+            # Neither the id nor the year may name a download when the
+            # list could not tell this row from a saved document.
             doc.document_id = ""
+            doc.period = ""
         if sure and d.get("place") and isinstance(getattr(self, "_placed", None), dict):
             # Where this run's own list put it among documents alike, which a
             # download in this same run may go by when the provider's ids
             # change with every list it gives (site.download_document).
             self._placed[doc.key] = tuple(d["place"])
         existing = self.discovery.get(doc.key)
+        if category == CAT_TAX:
+            # Keep a year learned on a later list in both stores. Resume
+            # reads discovery and a move to another computer takes progress.
+            saved = self.progress.data.get(doc.key)
+            doc.period = doc.period or (saved or {}).get("period", "")
+            for record in (existing, saved):
+                if record is not None and doc.period and not record.get("period"):
+                    record["period"] = doc.period
         if existing is None:
             rec = doc.to_dict()
             rec["state"] = State.DISCOVERED.value
@@ -433,9 +482,20 @@ class App:
 
 
         try:
-            charitable_ids = {a["account_id"] for a in site.list_accounts(page)
-                              if a["charitable"]}
-            raw = site.collect_documents(page)
+            accounts = site.list_accounts(page)
+            charitable_ids = {a["account_id"] for a in accounts if a["charitable"]}
+            include_bank = any(doc_types.wanted(category, self.config)
+                               and (not self.args.type or self.args.type.lower() == category.lower())
+                               for category in (CAT_STATEMENT, CAT_TAX))
+            if include_bank:
+                self._distinguish_bank_accounts(accounts)
+            else:
+                accounts = [a for a in accounts if not a["banking"]]
+            account = getattr(self.args, "account", None)
+            if account:
+                last4 = str(account).strip()[-4:]
+                accounts = [a for a in accounts if a["account_id"][-4:] == last4]
+            raw = site.collect_documents(page, accounts)
         except site.ListStopped as stop:
             # Nothing of this list is recorded, and the listing stays noted as
             # one that stopped, so neither this run nor a Resume calls it whole.
@@ -467,7 +527,7 @@ class App:
         alike = ("doc_type", "title", "date", "account")
         for d, (occ, sure), place in zip(raw, _told_apart(
                 raw, self.discovery.data, fields=alike, saved=self.progress.data,
-                key_of=listed_key), _places(raw, fields=alike)):
+                key_of=listed_key, distinguish_by=("period",)), _places(raw, fields=alike)):
             d["occurrence"] = occ
             d["place"] = place
             n_new += self._record_schwab_doc(d, charitable_ids, sure)
@@ -595,9 +655,8 @@ class App:
         if not site.ensure_statements(page):
             self.check_session(page)
             site.ensure_statements(page)
-        # The document is the one under the id its record keeps, never
-        # whichever stands in its place among documents alike, since a list
-        # in another order puts another one there.
+        # Match the id and the tax year before falling back to the place
+        # among documents alike.
         alone = _twins(doc.to_dict(), self.discovery.data,
                        fields=("doc_type", "title", "date")) == 1
         taken, why = site.download_document(page, doc.account_id, doc.charitable,
@@ -605,7 +664,8 @@ class App:
                                             document_id=doc.document_id,
                                             on_demand_type=doc.on_demand_type,
                                             alone=alone,
-                                            place=getattr(self, "_placed", {}).get(doc.key))
+                                            place=getattr(self, "_placed", {}).get(doc.key),
+                                            tax_year=doc.period if doc.category == CAT_TAX else "")
         if not taken and why:
             # Refused rather than guessed, so nothing is saved twice and no
             # document is marked done while another is never taken. A
@@ -937,6 +997,7 @@ class App:
                 info["error"] = "the list stopped"
             info["accounts_api"] = [{"label": site.redact_label(a["label"]),
                                      "account_type": a["account_type"],
+                                     "banking": bool(a.get("banking")),
                                      "charitable": a["charitable"],
                                      "closed": a["closed"]}
                                     for a in accounts]
