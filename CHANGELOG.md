@@ -69,9 +69,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   (#388).** A document that could not be saved took the limit's place on
   every run and kept others waiting. A limited Resume now puts documents an
   earlier one already chose behind the rest and names the ones it passed
-  over. A run with no limit takes them all as before. E\*TRADE also says how
-  many documents the limit left before a run that stops partway. Receipt
-  apps' own limit is unchanged.
+  over. A run with no limit takes them all as before. Receipt apps' own
+  limit is unchanged.
 - comdirect's failure reports now show which filter signals stopped the PostBox
   list and whether the page held hidden document rows.
 - E*TRADE reports how many documents the limit leaves for another run even

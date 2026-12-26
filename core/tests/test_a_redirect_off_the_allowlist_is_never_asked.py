@@ -331,7 +331,7 @@ def redirects():
     return importlib.import_module("paperpull_core.redirects")
 
 
-@pytest.mark.parametrize("slug", ["comdirect", "ottonova"])
+@pytest.mark.parametrize("slug", ["comdirect", "huntington", "oneandone", "ottonova"])
 @pytest.mark.parametrize("then, opens", [
     ("away", False), ("hop", True), ("hopaway", False), ("script", False), ("lookalike", False),
 ])
