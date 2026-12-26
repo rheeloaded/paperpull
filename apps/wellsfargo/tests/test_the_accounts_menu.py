@@ -792,7 +792,7 @@ def _config(tmp_path):
 def _diagnose(pg, tmp_path, monkeypatch):
     monkeypatch.setattr(site, "survey", lambda page, dwell_ms=4000, max_follow=6: {
         "pages": [site._page_summary(page)], "responses": [], "followed": max_follow})
-    monkeypatch.setattr(site, "expand_all", lambda page: None)
+    monkeypatch.setattr(site, "expand_all", lambda page, before=None: None)
     monkeypatch.setattr(site, "scroll_full_page", lambda page, *a, **k: None)
 
     def page(self):
