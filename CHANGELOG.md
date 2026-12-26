@@ -23,6 +23,15 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- Santander Bank waits for open statement requests and reports an incomplete
+  list if a request is still open after the wait.
+
+- Santander Bank reports an incomplete list if a statement list request fails,
+  is canceled, redirects away from the list, or is a refresh during a page
+  turn, or if the first page changes while the list is read. The one request a
+  page turn makes itself is no fault. A PDF request for one statement no longer
+  holds up the list.
+
 - Kaiser Permanente waits for My Documents to finish resizing before
   changing pages or opening a document. If it cannot locate the frame
   before a click, it rechecks the list and control for up to four seconds.

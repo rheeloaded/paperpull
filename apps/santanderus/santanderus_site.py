@@ -19,7 +19,7 @@ THE MORTGAGE LIST (MORTGAGE)
   * The number is a link to "#", and pressing it begins the download.
   * The page fills the table from a GET to apiint.santanderbank.com,
     /santander-bank/internal-catalog/v1/mortgages/<id>/statements. This app
-    does not ask it or listen to it.
+    listens to the page's own request and never makes it.
 
 THE BANK LIST (BANK), checking and savings
   * /OnlineBanking/statements-and-documents/statements, a table headed
@@ -71,10 +71,11 @@ import re
 import secrets
 import tempfile
 import time
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
-from urllib.parse import parse_qsl, unquote
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from paperpull_core import delivery, intake, pressing, redirects
 from paperpull_core.api_census import path_shape
@@ -845,9 +846,10 @@ def parse_date(text: str) -> str:
     return ""
 
 
-def _wait_for_table(page, settle: bool) -> dict:
+def _wait_for_table(page, settle: bool, heard=None) -> dict:
     """The table once it shows rows, and with `settle` once they have held
-    still for SETTLE_MS, so a list still arriving is not read as whole."""
+    still for SETTLE_MS. When a list request is still open, wait up to the
+    same deadline before taking the rows that are already there."""
     deadline = time.monotonic() + LIST_WAIT_MS / 1000
     last, since = None, 0.0
     while True:
@@ -867,7 +869,11 @@ def _wait_for_table(page, settle: bool) -> dict:
                     deadline = max(deadline, now + (SETTLE_MS + _POLL_MS) / 1000)
                 last, since = state, now
             if not settle or now - since >= SETTLE_MS / 1000:
-                return state
+                if heard is None or not heard.pending:
+                    return state
+                if now >= deadline:
+                    heard.timed_out = True
+                    return state
             if now >= deadline:
                 raise ListStopped("The statements list kept changing, so it was not read. "
                                   "Run this again once the page is still.")
@@ -895,11 +901,12 @@ def open_list(page, kind: str, again: bool = False) -> None:
     address = URLS[kind]
     if not is_safe_url(address):
         raise ListStopped("The statements address is not Santander's, so it was not opened.")
-    with _ListRequests(page) as heard:
+    # A list request of the page being left is canceled as it is left.
+    with _ListRequests(page, new_only=True) as heard:
         failed = _load_list(page, kind, address)
     if failed is None and not heard.failed:
         return
-    if failed or heard.failed:
+    if failed or heard.failed or heard.pending:
         raise ListStopped("The %s statements page opened and its list could not be read. Look at it "
                           "in the browser, then run this again." % FILED_UNDER[kind].lower(),
                           "the page could not be read")
@@ -909,37 +916,66 @@ def open_list(page, kind: str, again: bool = False) -> None:
         "the page showed no list")
 
 
+# The address of one statement's PDF or document, under the list's own.
+_ONE_STATEMENT = re.compile(r"/statements?/(?:[^/]*\d[^/]*/(?:pdf|documents?)|[^/]+\.pdf)/?$", re.I)
+
+
 class _ListRequests:
     """The page's own requests for its list while it is opened or read, as a
-    with block. `failed` holds once one was answered with an error or lost,
-    whatever comes after it."""
+    with block. Keep each request until it finishes or is lost, and remember
+    an error even if a later request succeeds. With `new_only`, one that began
+    before this listened is not heard."""
 
-    def __init__(self, page):
-        self.page, self.failed = page, False
+    def __init__(self, page, new_only: bool = False):
+        self.page, self.failed, self.timed_out = page, False, False
+        self.new_only, self.pending, self.seen = new_only, set(), set()
+        self.started, self.overlapped_turn = 0, False
+        # How many list requests each page turn made, in order.
+        self.turns = []
 
     def __enter__(self):
+        self.page.on("request", self._started)
         self.page.on("response", self._answered)
+        self.page.on("requestfinished", self._finished)
         self.page.on("requestfailed", self._lost)
         return self
 
     def __exit__(self, *_):
+        self.page.remove_listener("request", self._started)
         self.page.remove_listener("response", self._answered)
+        self.page.remove_listener("requestfinished", self._finished)
         self.page.remove_listener("requestfailed", self._lost)
 
-    def _judge(self, request, status: int) -> None:
-        # The page's own request for its list, by its address without the query.
-        path = request.url.split("?", 1)[0]
-        if (request.resource_type in ("xhr", "fetch") and is_safe_url(path)
-                and re.search(r"/statements?(/|$)", path, re.I) and status >= 400):
+    @staticmethod
+    def _is_list(request) -> bool:
+        return (request.resource_type in ("xhr", "fetch") and is_safe_url(request.url)
+                and re.search(r"/statements?(/|$)", urlsplit(request.url).path, re.I) is not None
+                # One statement's own PDF or document is not the list.
+                and not _ONE_STATEMENT.search(urlsplit(request.url).path))
+
+    def _heard(self, request) -> bool:
+        return self._is_list(request) and (not self.new_only or request in self.seen)
+
+    def _started(self, request) -> None:
+        if self._is_list(request):
+            self.pending.add(request)
+            self.seen.add(request)
+            self.started += 1
+        elif request.redirected_from and self._heard(request.redirected_from):
+            # A redirect target comes in as a new request.
             self.failed = True
 
     def _answered(self, response) -> None:
-        self._judge(response.request, response.status)
+        if response.status >= 400 and self._heard(response.request):
+            self.failed = True
+
+    def _finished(self, request) -> None:
+        self.pending.discard(request)
 
     def _lost(self, request) -> None:
-        # One the page itself gave up is no failure of the site's.
-        if "ERR_ABORTED" not in (request.failure or ""):
-            self._judge(request, 599)
+        self._finished(request)
+        if self._heard(request):
+            self.failed = True
 
 
 def _load_list(page, kind: str, address: str) -> Optional[bool]:
@@ -1107,7 +1143,7 @@ def _pages_beyond(state) -> Optional[bool]:
     return False
 
 
-def _turn(page, way: str, sure: bool = True, again: bool = False) -> bool:
+def _turn(page, way: str, sure: bool = True, again: bool = False, heard=None) -> bool:
     """Turn the bank list one page `way`. False when there is no such page,
     which a shorter page, an arrow turned off or the list's own count says.
     Without `sure` a full page with no arrow to a next one is taken as the last,
@@ -1171,7 +1207,7 @@ def _turn(page, way: str, sure: bool = True, again: bool = False) -> bool:
             if not again:
                 # It may not be drawn yet, so the page is read once more.
                 _wait_for_table(page, settle=True)
-                return _turn(page, way, sure, again=True)
+                return _turn(page, way, sure, again=True, heard=heard)
             if way == "prev" or not sure or bar:
                 return False    # the bar has an arrow to a next page where there is one
         raise NotReadWhole("The statements list may have a further page, and its arrow was not "
@@ -1179,6 +1215,8 @@ def _turn(page, way: str, sure: bool = True, again: bool = False) -> bool:
                            "page open, which writes how the arrow is built.",
                            "several next page controls" if these else "no next page control was known")
     before = [(r["title"], r["account"], r["date"]) for r in rows]
+    started = heard.started if heard is not None else 0
+    was_pending = heard is not None and bool(heard.pending)
     try:
         with _Watched(page, "page the table", own=lambda: held) as watched:
             pressing.click_when_clear(page, control, watched.until_ended(find), limit_ms=LOADING_MS, css=held.css,
@@ -1199,6 +1237,17 @@ def _turn(page, way: str, sure: bool = True, again: bool = False) -> bool:
                     return True
     finally:
         held.let_go()
+        # One request is the turn's own, where the bank pages its list, and
+        # its failure is heard by itself. One open at the press or a second
+        # one is a refresh. So is a turn that asks when another turn did
+        # not: a list the bank pages asks on every turn and one the browser
+        # pages on none, so a lone request on one turn of several is a
+        # refresh, whichever page it changed (review). One the first page
+        # shows is also told by reading it again at the end.
+        if heard is not None:
+            heard.turns.append(heard.started - started)
+            if was_pending or heard.started - started > 1 or len(set(heard.turns)) > 1:
+                heard.overlapped_turn = True
     if goes_on or beyond or bar:
         if not sure:
             return False
@@ -1210,9 +1259,9 @@ def _turn(page, way: str, sure: bool = True, again: bool = False) -> bool:
     raise ListStopped("The statements list did not turn its page.", "the list did not change its page")
 
 
-def _to_first_page(page) -> None:
+def _to_first_page(page, heard=None) -> None:
     for _ in range(MAX_PAGES):
-        if not _turn(page, "prev"):
+        if not _turn(page, "prev", heard=heard):
             return
     raise ListStopped("The statements list has more pages than expected.")
 
@@ -1275,19 +1324,33 @@ class Listed(list):
 
 
 def collect_documents(page, keep=None, config: Optional[dict] = None,
-                      turn_pages: bool = True, asked=lambda date: True) -> Listed:
+                      turn_pages: bool = True, asked=lambda date: True, heard=None) -> Listed:
     """_collect, with the page's own requests for its list heard to the end,
-    as the rows settle and the pages turn. One that failed leaves it unread."""
-    with _ListRequests(page) as heard:
-        out = _collect(page, keep, config, turn_pages, asked)
+    as the rows settle and the pages turn."""
+    with (nullcontext(heard) if heard is not None else _ListRequests(page)) as heard:
+        out = _collect(page, keep, config, turn_pages, asked, heard)
+        if heard.pending and not (out.unread or heard.failed or heard.timed_out):
+            # A request made after the last read can still change the list.
+            _wait_for_table(page, settle=True, heard=heard)
+            if not (heard.failed or heard.timed_out):
+                out = _collect(page, keep, config, turn_pages, asked, heard)
     if heard.failed:
         out.unread = out.unread or NotReadWhole(
             "The statements list asked Santander for its statements while it was read, and that "
-            "failed, so the list is not read whole.", "the page could not be read")
+            "request failed or went to another address, so the list is not read whole.",
+            "the page could not be read")
+    elif heard.timed_out or heard.pending:
+        out.unread = out.unread or NotReadWhole(
+            "Santander was still loading statements after the wait, so the list is not read whole.",
+            "a request for the list was still open")
+    elif heard.overlapped_turn:
+        out.unread = out.unread or NotReadWhole(
+            "Santander was loading statements while the list turned a page, so the list is not "
+            "read whole. Run this again.", "the list was still loading when the page changed")
     return out
 
 
-def _collect(page, keep, config, turn_pages, asked) -> Listed:
+def _collect(page, keep, config, turn_pages, asked, heard) -> Listed:
     """Every statement of the list the tab shows, the bank list page by page,
     or with `turn_pages` false only the page that shows, with nothing
     pressed. A part that cannot be read is noted in `unread` and the rest is
@@ -1314,6 +1377,9 @@ def _collect(page, keep, config, turn_pages, asked) -> Listed:
 
     def read() -> list:
         found, state = _documents(page, settle=True)
+        if heard.pending and not heard.timed_out:
+            _wait_for_table(page, settle=True, heard=heard)
+            found, state = _documents(page, settle=True)
         deadline = time.monotonic() + LIST_WAIT_MS / 1000
         while blank(state) and time.monotonic() < deadline:
             # Its icon may still be on its way.
@@ -1345,9 +1411,11 @@ def _collect(page, keep, config, turn_pages, asked) -> Listed:
                 "the bank list has a filter")
         return [doc for _, doc in found]
 
+    # The list's requests made so far. A later one came as the pages turned.
+    heard_before = heard.started
     if bank and turn_pages:
         try:
-            _to_first_page(page)
+            _to_first_page(page, heard=heard)
         except NotReadWhole as error:
             out.unread = error
     try:
@@ -1355,10 +1423,11 @@ def _collect(page, keep, config, turn_pages, asked) -> Listed:
     except NotReadWhole as error:
         out.unread, out.closed = error, True
         return out
+    first = list(out)
     if bank and turn_pages:
         for _ in range(MAX_PAGES):
             try:
-                if not _turn(page, "next"):
+                if not _turn(page, "next", heard=heard):
                     break
             except NotReadWhole as error:
                 out.unread = error
@@ -1377,7 +1446,13 @@ def _collect(page, keep, config, turn_pages, asked) -> Listed:
                 "The statements list counts other than the %d read, so the list is not read "
                 "whole." % len(out), "the count says there are other statements")
         try:
-            _to_first_page(page)
+            _to_first_page(page, heard=heard)
+            if not out.unread and heard.started != heard_before:
+                _wait_for_table(page, settle=True, heard=heard)
+                if [doc for _, doc in _documents(page, settle=True)[0]] != first:
+                    out.unread = NotReadWhole(
+                        "The statements list changed while it was read, so it is not read whole. "
+                        "Run this again.", "the first page changed")
         except NotReadWhole as error:
             out.unread = out.unread or error
     if keep is not None:
