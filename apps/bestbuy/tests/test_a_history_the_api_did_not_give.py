@@ -305,6 +305,13 @@ def fake_bestbuy(server, monkeypatch):
                         lambda page, timeout_ms=30000, names_ms=10000:
                         real_wait(page, timeout_ms=min(timeout_ms, 2000),
                                   names_ms=min(names_ms, 2000)))
+    # The app settles for a second or more after the menu, after a year and
+    # after each failed ask. Nothing on these pages is drawn on a timer. A
+    # press changes the page, and sends its request, in the same step.
+    from playwright.sync_api import Page
+    pause = Page.wait_for_timeout
+    monkeypatch.setattr(Page, "wait_for_timeout",
+                        lambda page, ms: pause(page, ms if ms <= 500 else 250))
     return SITE
 
 
