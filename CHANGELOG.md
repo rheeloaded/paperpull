@@ -9,6 +9,24 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- **ottonova, a German private health insurer (#320, thanks @tylerverry).**
+  Downloads settlements (Leistungsabrechnungen), corrections and cancellations,
+  and writes an index linking them to the invoices they answer.
+
+### Fixed
+
+- Ottonova keeps settlement details out of run logs, protects existing PDFs,
+  and uses its own sign-in port. Resumed runs and imported history keep
+  settlements with the right family member.
+- Ottonova refreshes its settlement index on Resume even if the list is
+  incomplete and all known PDFs are saved. Empty Ottonova previews keep Apply
+  disabled. Files can be refiled on drives that only support ordinary renames.
+- Ottonova pilot reports show which settlements need attention, including when
+  Download again saved nothing new.
+- Shared naming previews enable Apply only when a file would change. Case-only
+  refiles work on shares that only support ordinary renames.
 ### Fixed
 
 - comdirect's failure reports now show which filter signals stopped the PostBox
