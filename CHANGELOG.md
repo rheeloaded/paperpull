@@ -36,6 +36,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   over. A run with no limit takes them all as before. E\*TRADE also says how
   many documents the limit left before a run that stops partway. Receipt
   apps' own limit is unchanged.
+- comdirect's failure reports now show which filter signals stopped the PostBox
+  list and whether the page held hidden document rows.
 - PayPal reads date ranges without spaces and keeps German reports with
   different end times separate. After an upgrade, an expired report no
   longer causes PaperPull to skip a new report or resume the wrong one.
