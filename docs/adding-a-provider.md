@@ -160,7 +160,7 @@ the cross-app tests for the slug. Before submission run whole suites.
 
 ```
 python -m pytest core/tests -k <slug>
-python tools/run_all_tests.py --suites <slug>,core,core-censuses-1,core-censuses-2,core-browsers,gui
+python tools/run_all_tests.py --suites <slug>,core,core-more,core-censuses-1,core-censuses-2,core-browsers,gui
 ```
 
 Each suite runs in a pytest of its own. A pytest that reaches into two, such

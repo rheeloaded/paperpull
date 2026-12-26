@@ -275,17 +275,18 @@ def test_the_file_names_only_suites_that_are_planned_and_times_each_half():
     a file that had fallen far behind CI's own times. A name left over from
     a suite that is gone, core-censuses among them, plans nothing and hides
     that the file was not refreshed. Every core suite has a time of its
-    own, and the halves of the censuses are each about half of their sum,
-    as a measured split gives. A new app may still come without a time for
+    own, and the halves of the censuses, like core and core-more, are each
+    about half of their sum, as a measured split gives. A new app may still come without a time for
     its first push (see the far-longer test)."""
     times = rat.load_times(REPO / "tools" / "suite_times.json")
     planned = [n for n, _d, _kind in rat.suites(False)]
     assert set(times) <= set(planned), sorted(set(times) - set(planned))
     assert set(rat.CORE_PARTS) <= set(times)
     assert set(CENSUS_HALVES) < set(rat.CORE_PARTS)
-    both = sum(times[n] for n in CENSUS_HALVES)
-    for name in CENSUS_HALVES:
-        assert 0.4 * both <= times[name] <= 0.6 * both, (name, times[name], both)
+    for halves in (CENSUS_HALVES, ("core", "core-more")):
+        both = sum(times[n] for n in halves)
+        for name in halves:
+            assert 0.4 * both <= times[name] <= 0.6 * both, (name, times[name], both)
 
 
 def test_neither_half_of_the_censuses_is_the_next_to_split():
@@ -303,7 +304,7 @@ def test_neither_half_of_the_censuses_is_the_next_to_split():
 
 def test_the_canary_runs_in_exactly_one_part_of_ci():
     parts = ci_parts()
-    assert parts == 12
+    assert parts == 14
     times = rat.load_times(REPO / "tools" / "suite_times.json")
     names = [n for n, _d, _kind in rat.suites(False)]
     holding = [k for k in range(1, parts + 1) if rat.CANARY_SUITE in rat.shard_of(names, times, k, parts)]
@@ -311,12 +312,12 @@ def test_the_canary_runs_in_exactly_one_part_of_ci():
     assert rat.canary_part(names, times, parts) == holding[0]
 
 
-def test_tests_yml_keeps_twelve_parts_of_45_minutes_and_the_runners_own_checks():
+def test_tests_yml_keeps_fourteen_parts_of_45_minutes_and_the_runners_own_checks():
     text = TESTS_YML.read_text(encoding="utf-8")
     part_job = text[text.index("\n  part:\n"):text.index("\n  posix:\n")]
     assert "timeout-minutes: 45\n" in part_job
-    assert ci_parts() == 12
-    assert len(re.findall(r"--shard \$\{\{ matrix\.part \}\}/12 ", text)) == 1
+    assert ci_parts() == 14
+    assert len(re.findall(r"--shard \$\{\{ matrix\.part \}\}/14 ", text)) == 1
     posix = text[text.index("\n  posix:\n"):]
     assert "core/tests/test_run_all_tests_parallel.py core/tests/test_run_all_tests_tool.py" in posix
 
