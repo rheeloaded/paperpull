@@ -378,7 +378,7 @@ def test_the_sign_in_window_opens_the_request_address_and_says_to_record(tmp_pat
     app = _app(tmp_path, "--open-browser")
     del app.config["cdp_url"]
     app.cmd_open_browser()
-    assert opened == [("9348", "https://www.huntington.com/", True)]
+    assert opened == [("9350", "https://www.huntington.com/", True)]
     said = " ".join(capsys.readouterr().out.split())
     assert "press Record steps (More, then Get help), and click your way to one document" in said
     assert "pilot" not in said.lower() and "newest few" not in said

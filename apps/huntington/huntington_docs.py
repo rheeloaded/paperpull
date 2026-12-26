@@ -282,7 +282,7 @@ class App:
         saved session - so nothing is duplicated in the launcher scripts. You
         sign in, and the tool attaches afterwards.
         """
-        port = browser_launcher.port_from_cdp_url(self.config.get("cdp_url", ""), "9348")
+        port = browser_launcher.port_from_cdp_url(self.config.get("cdp_url", ""), "9350")
         profile = self.config["profile_dir"]
         url = site.URLS.get("login") or site.URLS["home"]
         name = browser_launcher.open_signin_browser(profile, port, url,

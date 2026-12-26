@@ -30,7 +30,7 @@ def test_an_install_starts_with_the_shells_document_defaults():
     template = json.loads((APP / "config.example.json").read_text(encoding="utf-8"))
     assert template["document_types"] == every
     assert storage.SPEC.config_defaults["document_types"] == every
-    assert template["cdp_url"] == "http://127.0.0.1:9348"
+    assert template["cdp_url"] == "http://127.0.0.1:9350"
 
 
 @pytest.mark.parametrize("title", ["Document", "Account Correspondence"])

@@ -3,7 +3,7 @@
   "owner_in_filename": false,
   "output_dir": ".",
   "profile_dir": "./huntington-browser-profile",
-  "cdp_url": "http://127.0.0.1:9348",
+  "cdp_url": "http://127.0.0.1:9350",
   "document_types": [
     "Other Document"
   ],
