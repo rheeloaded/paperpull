@@ -11,6 +11,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Added
 
+- **Huntington Bank and 1&1, first shells for testers (#421, thanks
+  @sullivan190-dev, and #306, thanks @OberstK).** Add either from the panel,
+  sign in with Open sign-in window, then press Record steps (More, then Get
+  help) and make one trip to a document. The shells open the providers'
+  sites, press nothing and list or download nothing yet.
+
 - **ottonova, a German private health insurer (#320, thanks @tylerverry).**
   Downloads settlements (Leistungsabrechnungen), corrections and cancellations,
   and writes an index linking them to the invoices they answer.
