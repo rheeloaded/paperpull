@@ -16,7 +16,10 @@ computer or a server at home, and turns your purchases and transactions
 into spreadsheets. You sign in yourself, typing your password and
 answering the two-factor prompt in a real browser window. From there
 PaperPull **only downloads**. It never pays a bill, moves money or changes
-a setting (see [how that is enforced](#read-only-by-construction)). Free and
+a setting (see [how that is enforced](#read-only-by-construction)).
+**PaperPull is not an AI tool or an AI agent.** It is a Python program that
+follows the same written steps every time, and no AI model takes part when
+it runs (see [the FAQ](#is-paperpull-an-ai-tool-or-an-ai-agent)). Free and
 open source, no account, no cloud. Made for archiving (into
 [paperless-ngx](https://docs.paperless-ngx.com/) or a folder of your own)
 instead of clicking through each site by hand.
@@ -875,6 +878,28 @@ The questions people ask most, answered briefly. The
 [full FAQ](https://paperpull.net/faq.html) on the website has more, on where
 documents are kept, encryption, browser profiles, PaperPull Server's
 security, the spreadsheets and moving to a new computer.
+
+### Is PaperPull an AI tool or an AI agent?
+
+No. PaperPull is an ordinary program, written in Python, that runs on your
+own computer or server. No AI model takes part when it runs. There is no
+chatbot to instruct and no agent deciding what to do next. Each provider
+has its own app, a fixed set of steps written out in code you can read in
+this repository, and it does the same thing on every run. It opens that
+provider's document pages, lists what is there and downloads the PDFs.
+
+Banks have started warning customers not to give their login details to AI
+tools and agents, and not to let them make payments or change settings.
+That is good advice, and PaperPull is built so you never have to. You sign
+in yourself on the provider's own page, and PaperPull never sees or stores
+your password. It has no code that pays, transfers or changes a setting, so
+there is nothing it could be talked into doing. Your documents are saved on
+your computer or your server and sent nowhere else.
+
+AI coding assistants help write and review PaperPull's code, and a
+volunteer may use one to build the app for a new provider. Every change is
+reviewed and tested before it ships, and none of that happens on your
+computer or with your accounts.
 
 ### Does PaperPull see or store my passwords?
 
