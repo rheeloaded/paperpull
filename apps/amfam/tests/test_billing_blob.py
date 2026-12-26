@@ -39,14 +39,25 @@ def _billing(control: str) -> str:
             "}</script></body></html>" % control)
 
 
-@pytest.fixture()
-def drive():
+@pytest.fixture(scope="module")
+def browser():
+    """One Chromium for the whole file. Each test has contexts of its own,
+    which hold its pages, cookies, storage and routes, and are closed as
+    it ends, so no test sees another's."""
     pw = pytest.importorskip("playwright.sync_api")
+    driver = pw.sync_playwright().start()
     try:
-        driver = pw.sync_playwright().start()
-        browser = driver.chromium.launch(headless=True)
+        b = driver.chromium.launch(headless=True)
     except Exception as e:
-        pytest.skip("no browser to drive: %s" % e)
+        driver.stop()
+        pytest.skip("no browser to drive, %s" % e)
+    yield b
+    b.close()
+    driver.stop()
+
+
+@pytest.fixture()
+def drive(browser):
     opened = []
 
     def start(control):
@@ -69,8 +80,8 @@ def drive():
         return pg
 
     yield start
-    browser.close()
-    driver.stop()
+    for ctx in opened:
+        ctx.close()
 
 
 def test_billing_is_where_the_statements_are_looked_for_first():
@@ -242,16 +253,12 @@ STATEMENT_ROW = ("<div data-cy='statement-row'><span>Statement date 09/12/2026</
 
 
 @pytest.fixture()
-def billing():
-    pw = pytest.importorskip("playwright.sync_api")
-    try:
-        driver = pw.sync_playwright().start()
-        browser = driver.chromium.launch(headless=True)
-    except Exception as e:
-        pytest.skip("no browser to drive: %s" % e)
+def billing(browser):
+    opened = []
 
     def start(billing_html, documents_html="<html><body><h1>Welcome</h1></body></html>"):
         ctx = browser.new_context(accept_downloads=False)
+        opened.append(ctx)
         ctx.route("**/*", lambda r: r.abort())
         ctx.route("%s/billing" % BASE, lambda r: r.fulfill(
             status=200, content_type="text/html", body=billing_html))
@@ -266,8 +273,8 @@ def billing():
         return pg
 
     yield start
-    browser.close()
-    driver.stop()
+    for ctx in opened:
+        ctx.close()
 
 
 @pytest.mark.parametrize("words", ["Get your statements online", "Get statements by US mail",
