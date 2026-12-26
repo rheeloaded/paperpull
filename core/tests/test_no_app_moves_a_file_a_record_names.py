@@ -144,7 +144,7 @@ OTHER_MOVES = {
     "spectrum_site.py take_mobile part.replace(out_path)": 1,
     "storage.py atomic_write_text os.replace(tmp, path)": 1,
     "storage.py free_to_write os.replace(path, path)": 1,
-    "storage.py refile path.replace(target)": 1,
+    "storage.py refile shared_folder.move_new(path, target, staged=False)": 1,
     "strike_docs.py write_bytes os.replace(part, path)": 1,
     "target_receipts.py _place_invoice if kept, staged.replace(out)": 1,
     "target_receipts.py _take_invoice again.replace(staged)": 1,

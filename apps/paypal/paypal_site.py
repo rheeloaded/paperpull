@@ -942,12 +942,14 @@ _MON = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(
 # and day.month.year with a two or four digit year (a two digit one read as
 # 20YY), always day first, as a German account writes 31.10.26 and a US one
 # never does (#284). An ISO day may be followed by its time, so a range of
-# two timestamps is two days like any other. The dotted form needs no digit
+# two timestamps is two days like any other. A dash before the next ISO
+# day starts the range separator. The dotted form needs no digit
 # or point before it and none after it, so the date and time a created cell
 # runs together, 08.12.202622:41:32, are not cut at 08.12.20.
 _DAY_RE = re.compile(
     r"(?<!\d)(?P<iy>\d{4})-(?P<im>\d{2})-(?P<id>\d{2})"
-    r"(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?(?!\d)"
+    r"(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?"
+    r"(?:Z|(?!-\d{4}-\d{2}-\d{2})[+-]\d{2}:?\d{2})?)?(?!\d)"
     r"|(?<!\d)(?P<sy>\d{4})(?P<sm>\d{2})(?P<sd>\d{2})(?:\d{6})?(?!\d)"
     r"|(?<![\d/])(?P<um>\d{1,2})/(?P<ud>\d{1,2})/(?P<uy>\d{4})(?![\d/])"
     r"|(?<![\d/])(?P<tm>\d{1,2})/(?P<td>\d{1,2})/(?P<ty>\d{2})(?![\d/])"
@@ -1035,23 +1037,27 @@ def _holds_digits(value) -> bool:
     return True
 
 
-def _days_of(value, depth: int = 0) -> List[str]:
+def _date_pair(value) -> tuple:
+    if isinstance(value, dict):
+        starts = [v for k, v in value.items() if str(k).lower() in _START_KEYS]
+        ends = [v for k, v in value.items() if str(k).lower() in _END_KEYS]
+        if len(starts) == 1 and len(ends) == 1:
+            return starts[0], ends[0]
+    elif isinstance(value, (list, tuple)) and len(value) == 2:
+        return tuple(value)
+    return ()
+
+
+def _days_of(value) -> List[str]:
     """The days a value of the list's answer names. A string is read for its
     dates. An object is read for one start and one end, by their keys, and
     a list of two for one day each. A number names none, since a count of
     milliseconds says a day only in a time zone the answer does not give."""
     if isinstance(value, str):
         return days_in(value)
-    pair = []
-    if depth == 0 and isinstance(value, dict):
-        starts = [v for k, v in value.items() if str(k).lower() in _START_KEYS]
-        ends = [v for k, v in value.items() if str(k).lower() in _END_KEYS]
-        if len(starts) == 1 and len(ends) == 1:
-            pair = [starts[0], ends[0]]
-    elif depth == 0 and isinstance(value, (list, tuple)) and len(value) == 2:
-        pair = list(value)
-    if pair:
-        first, last = _days_of(pair[0], 1), _days_of(pair[1], 1)
+    pair = _date_pair(value)
+    if pair and all(isinstance(day, str) for day in pair):
+        first, last = map(days_in, pair)
         if len(first) == 1 and len(last) == 1:
             return [first[0], last[0]]
     return []
@@ -1098,15 +1104,17 @@ class PayPalIdentity(Identity):
 
 
 _RANGE_GAP_RE = re.compile(r"\s*(?:[-/\u2013\u2014]|\bto\b|\bbis\b)\s*", re.I)
-_RANGE_TIME_RE = re.compile(r"\s*(?:until|bis)\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]\.?m\.?)?", re.I)
+_END_CLOCK = r"(?:[01]\d|2[0-3]):[0-5]\d"
+_RANGE_TIME_RE = re.compile(
+    r"\s*(?:bis\s+(?P<end_time>" + _END_CLOCK + r")(?![\d:])"
+    r"|(?:until|bis)\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]\.?m\.?)?)", re.I)
 
 
-def split_ranges(text: str) -> Tuple[List[Tuple[str, str]], str]:
+def split_ranges(text: str) -> Tuple[List[Tuple[str, str, str]], str]:
     """A row's words as the period ranges they hold, each as its first and
-    last day, and the words with every range taken out, a day, a dash, a day
-    and any Until or Bis time after them, whatever way the days are written
-    (#284). A made day is looked for only in what is left, and a period only
-    in a range, so one is never taken for the other where they share a day."""
+    last day and any Bis end time, and the words with every range taken out.
+    A made day is looked for only in what is left, and a period only in a
+    range, so one is never taken for the other where they share a day."""
     text = str(text or "")
     found = list(_DAY_RE.finditer(text))
     ranges, cut, i = [], [], 0
@@ -1119,7 +1127,8 @@ def split_ranges(text: str) -> Tuple[List[Tuple[str, str]], str]:
             if t:
                 end = t.end()
             if len(days) == 2:
-                ranges.append((days[0], days[1]))
+                end_time = (t["end_time"] or "") if t else ""
+                ranges.append((days[0], days[1], end_time))
             cut.append((a.start(), end))
             i += 2
         else:
@@ -1143,13 +1152,20 @@ def _made_in(iso: str, low: str) -> bool:
                if not re.fullmatch(r"\d{1,2}\.\d{1,2}\.\d{4}", v))
 
 
+def matches_end_time(expected: str, times: set[str], others) -> bool:
+    """A row or PDF must agree with a known cutoff. It can supply a
+    missing one only if no other report for these days claims it."""
+    return times == {expected} if expected else times.isdisjoint(others)
+
+
 @dataclass(frozen=True)
 class Period:
-    """The days one business statement covers, its first and its last, or
-    only the day PayPal made it when the list names no period for it."""
+    """The first and last days of a business statement and any Bis end time,
+    or only the day PayPal made it when the list names no period for it."""
     start: str = ""
     end: str = ""
     created: str = ""
+    end_time: str = ""
 
     @property
     def date(self) -> str:
@@ -1166,20 +1182,24 @@ class Period:
     def title(self) -> str:
         got = self.month()
         if got:
-            return f"Monthly Statement - {_MONTH_NAMES[got[1] - 1]} {got[0]}"
+            title = f"Monthly Statement - {_MONTH_NAMES[got[1] - 1]} {got[0]}"
+            return f"{title} {self.end_time}" if self.end_time else title
         if self.start:
-            return f"Statement - {self.start} to {self.end}"
+            return f"Statement - {self.covers()}"
         return f"Statement - created {self.created}"
 
     def covers(self) -> str:
-        """The days, as the CSV's Period column shows them."""
-        return f"{self.start} to {self.end}" if self.start else f"created {self.created}"
+        """The period as the CSV shows it."""
+        if not self.start:
+            return f"created {self.created}"
+        return f"{self.start} to {self.end}" + (f" {self.end_time}" if self.end_time else "")
 
     def href(self) -> str:
         """What a record keeps to find this statement again. The page and the
-        days, never the report's id, which can carry the account's."""
+        period, never the report's id, which can carry the account's."""
         if self.start:
-            return f"{REPORTS_PATH}#period={self.start}..{self.end}"
+            time = f"T{self.end_time}" if self.end_time else ""
+            return f"{REPORTS_PATH}#period={self.start}..{self.end}{time}"
         return f"{REPORTS_PATH}#created={self.created}"
 
     def identity(self) -> Optional[Identity]:
@@ -1195,14 +1215,20 @@ class Period:
             return None
         return PayPalIdentity(date=self.end, start=self.start, kind="statement")
 
-    def named_in(self, text: str) -> int:
-        """How plainly a row's words name these days. 2 for the month or
-        for the first day and the last, 1 for the last day alone, 0 for
-        neither. Each is found only as a date of its own, so the 1st is not
-        found inside the 11th. A month is looked for only by its name,
-        August 2026 or Aug 2026, never as digits, since July written 07/2031
-        is found inside the September day 09/07/2031 and the ISO 2031-07
-        begins every ISO day of July."""
+    def printed_end_times(self, text: str) -> set[str]:
+        """The cutoffs printed with these dates in the statement's text."""
+        ranges, _ = split_ranges(text)
+        return {clock for start, end, clock in ranges
+                if (start, end) == (self.start, self.end) and clock}
+
+    def named_in(self, text: str, *, other_end_times=()) -> int:
+        """How plainly a row names this period. 2 for the exact range or
+        the month, 1 for the last day alone or a range with an extra end
+        time, and 0 for no match. Each day is found only as a date of its own,
+        so the 1st is not found inside the 11th. A month is looked for only
+        by its name, August 2026 or Aug 2026, never as digits, since July
+        written 07/2031 is found inside the September day 09/07/2031 and
+        the ISO 2031-07 begins every ISO day of July."""
         ranges, rest = split_ranges(text)
         low = rest.lower()
 
@@ -1214,10 +1240,11 @@ class Period:
 
         if not self.start:
             return 2 if _made_in(self.created, low) else 0
-        if ranges:
-            # A row that shows a range fits only the range of both days, so a
-            # range that shares one day with these names another statement.
-            return 2 if (self.start, self.end) in ranges else 0
+        if ranges or self.end_time:
+            times = {t for a, b, t in ranges if (a, b) == (self.start, self.end)}
+            if len(times) != 1 or not matches_end_time(self.end_time, times, other_end_times):
+                return 0
+            return 2 if self.end_time in times else 1
         got = self.month()
         named = [v for v in period_variants("%04d-%02d" % got) if any(c.isalpha() for c in v)] \
             if got else []
@@ -1233,21 +1260,24 @@ class Period:
 
 
 _REF_RE = re.compile(r"^" + re.escape(REPORTS_PATH) + r"#(?:period=(\d{4}-\d{2}-\d{2})\.\."
-                     r"(\d{4}-\d{2}-\d{2})|created=(\d{4}-\d{2}-\d{2}))$")
+                     r"(\d{4}-\d{2}-\d{2})(?:T(?P<end_time>" + _END_CLOCK + r"))?"
+                     r"|created=(?P<created>\d{4}-\d{2}-\d{2}))$")
 
 
 def business_ref(href: str) -> Optional[Period]:
-    """The days a record's link names when it is one of this app's business
+    """The period a record's link names when it is one of this app's business
     statements (Period.href), and None for anything else, a personal
     account's download address included."""
     m = _REF_RE.match(href or "")
     if not m:
         return None
-    if m.group(3):
-        made = _checked_date(m.group(3), None)
+    if m["created"]:
+        made = _checked_date(m["created"], None)
         return Period(created=made) if made else None
     first, last = _checked_date(m.group(1), None), _checked_date(m.group(2), None)
-    return Period(start=first, end=last) if first and last and first <= last else None
+    if first and last and first <= last:
+        return Period(start=first, end=last, end_time=m["end_time"] or "")
+    return None
 
 
 def _words_of(value, depth: int = 0) -> str:
@@ -1307,7 +1337,15 @@ def period_of(row: dict) -> Optional[Period]:
     if _holds_digits(duration):
         days = _days_of(duration)
         if len(days) == 2 and days[0] <= days[1]:
-            return Period(start=days[0], end=days[1])
+            if isinstance(duration, str):
+                ranges, _ = split_ranges(duration)
+                end_time = ranges[0][2] if ranges else ""
+            else:
+                last = _date_pair(duration)[1]
+                day = _DAY_RE.search(last)
+                clock = _RANGE_TIME_RE.match(last, day.end())
+                end_time = (clock["end_time"] or "") if clock else ""
+            return Period(start=days[0], end=days[1], end_time=end_time)
         if not days and isinstance(duration, str):
             got = month_in(duration)
             if got:
@@ -1816,7 +1854,7 @@ def _made_maybe_running(created, last_day: str) -> bool:
 
 def listing_of(view: Reports) -> Listing:
     """The statements every page of the list read holds, newest first, each
-    once. A report of a whole period is kept by its days. Extra reports
+    once. A report is kept by its days and any Bis end time. Extra reports
     that may have been made while a period was running or that name only
     the same made day count as reports this app could not tell apart."""
     rows, taken, docs, unread = set(), set(), [], []
@@ -1929,6 +1967,22 @@ def _index_in(reports, ref: Period) -> int:
     return -1
 
 
+def periods_for_days(view: Reports, ref: Period) -> dict[Period, bool]:
+    """Each PDF period covering these days and whether it is ready. An
+    expired report can still be the one a previous run saw or saved."""
+    periods = {}
+    if not ref.start:
+        return periods
+    for rows, _ in view.forward_pages or view.pages:
+        for row in rows:
+            status, other = read_row(row)
+            if status == NOT_READY:
+                other = period_of(row)
+            if other and (other.start, other.end) == (ref.start, ref.end):
+                periods[other] = status == READY or periods.get(other, False)
+    return periods
+
+
 # The words of each row of the drawn list in order, read the way a person
 # sees them.
 ROWS_JS = r"""(sel) => [...document.querySelectorAll(sel)].map(
@@ -2012,7 +2066,7 @@ def _table_drawn(page, wait_ms: int = 10000) -> bool:
         return False
 
 
-def choose_row(rows, ref: Period) -> Tuple[int, int, str]:
+def choose_row(rows, ref: Period, *, other_end_times=()) -> Tuple[int, int, str]:
     """Which drawn row is the statement's, as (its place among the rows, how
     plainly it names the days, why none is), found by the days the rows'
     words name and never by a position. A row naming a kind of file other
@@ -2021,7 +2075,7 @@ def choose_row(rows, ref: Period) -> Tuple[int, int, str]:
     it only when no other names them as plainly, and otherwise none is. The
     place a statement has in the list's answer decided between them once,
     and a table drawn in another order sent July's press to August's row."""
-    named = [(i, ref.named_in(words)) for i, words in enumerate(rows)
+    named = [(i, ref.named_in(words, other_end_times=other_end_times)) for i, words in enumerate(rows)
              if not OTHER_KIND_RE.search(words)]
     named = [(i, level) for i, level in named if level]
     if len(named) > 1:
@@ -2034,8 +2088,14 @@ def choose_row(rows, ref: Period) -> Tuple[int, int, str]:
     return named[0][0], named[0][1], ""
 
 
+@dataclass(frozen=True)
+class ReportRequest(DocumentRequest):
+    end_time: str = ""
+    other_end_times: frozenset[str] = frozenset()
+
+
 def statement_request(page, ref: Period, view: Reports,
-                      rivals=()) -> Tuple[Optional[DocumentRequest], str]:
+                      rivals=()) -> Tuple[Optional[ReportRequest], str]:
     """Everything up to the press, for the business statement `ref` names,
     or None and why not, in words of this app's own.
 
@@ -2067,9 +2127,12 @@ def statement_request(page, ref: Period, view: Reports,
     rows = _drawn_rows(page) if _table_drawn(page) else []
     if not rows:
         return None, NO_ROWS
-    chosen, level, why = choose_row(rows, ref)
+    others = frozenset(p.end_time for p in periods_for_days(view, ref) if p != ref)
+    chosen, level, why = choose_row(rows, ref, other_end_times=others)
     if chosen < 0:
         return None, why
+    clocks = ref.printed_end_times(rows[chosen]) if not ref.end_time else set()
+    end_time = ref.end_time or next(iter(clocks), "")
     row = page.locator("table tbody tr").nth(chosen)
     controls = row.locator("button, a[href], [role='button'], [role='link']")
     try:
@@ -2090,15 +2153,18 @@ def statement_request(page, ref: Period, view: Reports,
         # drawn again since it was chosen can hold another statement in the
         # same place, one that ends on the same day included, and a control
         # can be given another label.
-        if choose_row(_drawn_rows(page), ref)[:2] != (chosen, level):
+        current = _drawn_rows(page)
+        if (choose_row(current, ref, other_end_times=others)[:2] != (chosen, level)
+                or (not ref.end_time and ref.printed_end_times(current[chosen]) != clocks)):
             raise RuntimeError("the rows no longer choose this statement's row")
         if not is_download_control(*read_twice(control)) or not is_plain_press(control):
             raise RuntimeError("the control no longer reads as its Download")
         view.require_load(page)
         control.click(timeout=8000)
 
-    return DocumentRequest(trigger=press, expect=ref.identity(), rivals=tuple(rivals),
-                           close_new_tabs=True, hints=(DOWNLOAD,)), ""
+    return ReportRequest(trigger=press, expect=ref.identity(), rivals=tuple(rivals),
+                         close_new_tabs=True, hints=(DOWNLOAD,), end_time=end_time,
+                         other_end_times=others), ""
 
 
 def is_reports_file(href: str) -> bool:

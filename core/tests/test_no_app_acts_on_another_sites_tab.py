@@ -147,6 +147,13 @@ class Tab:
 
     once = remove_listener = on
 
+    def route(self, *_a, **_kw):
+        # A guard put on a tab before its first page is opened reads nothing
+        # of the tab and sends it nowhere, so it is no act on it.
+        return None
+
+    unroute = unroute_all = route
+
     def set_default_timeout(self, *_a, **_kw):
         return None
 

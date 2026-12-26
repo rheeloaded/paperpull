@@ -633,6 +633,31 @@ def test_a_run_says_what_it_saved_and_logs_it(base, root):
     assert row["last_run"] == entry and row["last_outcome"] == "" and row["running"] is None
 
 
+def test_an_ottonova_run_logs_the_count_without_settlement_filenames(root, monkeypatch):
+    install = root / "ottonova"
+    install.mkdir()
+    (install / "ottonova_docs.py").write_text(STANDIN, encoding="utf-8")
+    (install / "storage.py").write_text(_storage("ottonova", "DOCUMENT"), encoding="utf-8")
+    (install / "config.json").write_text(json.dumps({"output_dir": "."}), encoding="utf-8")
+    filename = "Invented settlement 2026-001.pdf"
+    _plan(install, saved=["Statements/" + filename])
+    monkeypatch.setattr(app_module, "_close_sign_in_window", lambda *a: [])
+
+    async def run_sync(call, *args):
+        return call(*args)
+
+    monkeypatch.setattr(app_module.to_thread, "run_sync", run_sync)
+
+    async def read():
+        response = app_module.api_run("ottonova", action="pilot")
+        return "".join([part async for part in response.body_iterator])
+
+    out = asyncio.run(read())
+    assert events(out, "done") == ["0"]
+    assert [json.loads(s)["new_files"] for s in events(out, "result")] == [1]
+    assert filename not in (install / app_module.RUN_LOG).read_text(encoding="utf-8")
+
+
 def test_a_run_moved_to_its_documents_folder_still_says_what_it_saved(base, root):
     """appchamp's Citi run saved 23 requested statements and its page said
     Nothing new (#103). His account had a documents folder, so the panel
