@@ -238,6 +238,9 @@ class Document:
 class App:
     _journal = None
     _requests = None
+    # A limited Resume names no settlement it passes over, only how many:
+    # the run's output holds counts and fixed words alone (README).
+    NAMES_IN_RUN_OUTPUT = False
 
     def __init__(self, args):
         self.args = args
