@@ -5966,6 +5966,7 @@ def _start_run(app: str, account: str, action: str, scope_flags, redownload=Fals
         handed = None
         # What the run saved, read once its process has ended (below).
         saved = None
+        private_names = meta.get("script_name") == "ottonova_docs.py"
 
         def note(code, result, closed=False):
             if root is None:
@@ -5976,8 +5977,11 @@ def _start_run(app: str, account: str, action: str, scope_flags, redownload=Fals
                     "started": _RUNS.get((app, account), {}).get("started", ""),
                     "ended": datetime.now().isoformat(timespec="seconds"),
                     "exit_code": code, "closed": closed, "result": result,
-                    "scope": list(scope_flags), "redownload": bool(redownload),
-                    "saved": _saved_this_run(root, started) if saved is None else saved}
+                    "scope": list(scope_flags), "redownload": bool(redownload), "saved": []}
+                # Ottonova settlement filenames can carry medical billing
+                # details. The live file list is still used for filing.
+                if not private_names:
+                    entry["saved"] = _saved_this_run(root, started) if saved is None else saved
                 if _whole_clean_run(entry):
                     # The gaps a whole run that left nothing to take could
                     # not fill, which settles them on the home page
