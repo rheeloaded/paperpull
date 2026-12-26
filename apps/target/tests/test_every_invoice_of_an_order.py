@@ -449,6 +449,14 @@ def fake_target(server, monkeypatch):
     # A page from this machine has finished drawing by the time the network
     # is quiet. Absent before the fix, and the old code runs these too.
     monkeypatch.setattr(site, "INVOICE_SETTLE_MS", 200, raising=False)
+    # Every page here is whole once it has loaded or been pressed, none draws
+    # on a timer. So the app's one long wait after each step, 1.5 to 3
+    # seconds, is short. Its polls, 500 ms or less, keep their pace, since
+    # what they look for can come late on a slow machine.
+    from playwright.sync_api import Page
+    pause = Page.wait_for_timeout
+    monkeypatch.setattr(Page, "wait_for_timeout",
+                        lambda page, ms: pause(page, ms if ms <= 500 else 100))
     yield SITE
     pressed = [p for p in SITE.seen if p.startswith("/tripwire/")]
     assert not pressed, "pressed a control it must never press, %s" % pressed
