@@ -796,7 +796,9 @@ def _diagnose(pg, tmp_path, monkeypatch):
     monkeypatch.setattr(site, "scroll_full_page", lambda page, *a, **k: None)
 
     def page(self):
+        # As the app's own page() does, so Diagnose's survey has its check.
         self._work_page = pg
+        self.requests
         return pg
     monkeypatch.setattr(app_mod.App, "page", page)
     monkeypatch.setattr(app_mod.App, "close", lambda self: None)
