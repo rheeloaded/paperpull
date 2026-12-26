@@ -135,24 +135,56 @@ def _route(route):
                       body="<script>%s</script>%s" % (SEND, PAGES.get(path, "")))
 
 
+class _Shared:
+    """One Chromium for every test of this file, started by the first test
+    that asks for it. Each test has a context of its own, which holds its
+    own pages, cookies, storage and routes, so no test sees another's."""
+    driver = browser = None
+
+    def started(self):
+        if self.browser is None:
+            pw = pytest.importorskip("playwright.sync_api")
+            try:
+                self.driver = pw.sync_playwright().start()
+                self.browser = self.driver.chromium.launch(headless=True)
+            except Exception as e:
+                self.stop()
+                pytest.skip("no browser to drive: %s" % e)
+        return self.browser
+
+    def stop(self):
+        browser, driver = self.browser, self.driver
+        self.browser = self.driver = None
+        try:
+            if browser is not None:
+                browser.close()
+        finally:
+            if driver is not None:
+                driver.stop()
+
+
+@pytest.fixture(scope="module")
+def shared():
+    got = _Shared()
+    yield got
+    got.stop()
+
+
 @pytest.fixture()
-def context():
-    pw = pytest.importorskip("playwright.sync_api")
-    driver = None
+def own_playwright(shared):
+    """For a test that starts a Playwright of its own, since a thread holds
+    one at a time. The next test that wants the shared one starts it again."""
+    shared.stop()
+
+
+@pytest.fixture()
+def context(shared):
+    ctx = shared.started().new_context()
     try:
-        driver = pw.sync_playwright().start()
-        browser = driver.chromium.launch(headless=True)
-    except Exception as e:
-        if driver is not None:
-            driver.stop()
-        pytest.skip("no browser to drive: %s" % e)
-    try:
-        ctx = browser.new_context()
         ctx.route("**/*", _route)
         yield ctx
     finally:
-        browser.close()
-        driver.stop()
+        ctx.close()
 
 
 def _start(ctx, path="/docs", **kw):
@@ -619,7 +651,7 @@ def test_a_host_the_app_names_for_signing_in_is_not_read(context, bodies_read):
     assert bodies_read == []
 
 
-def test_a_frame_that_stops_answering_does_not_hold_up_stop():
+def test_a_frame_that_stops_answering_does_not_hold_up_stop(own_playwright):
     """One on another host has a process of its own, so only it is stuck."""
     import time
     pw = pytest.importorskip("playwright.sync_api")
@@ -675,7 +707,7 @@ def test_a_field_that_becomes_one_for_a_code_is_seen(context, bodies_read, chang
     assert bodies_read == []
 
 
-def test_a_frame_that_stops_answering_midway_does_not_hold_up_the_start():
+def test_a_frame_that_stops_answering_midway_does_not_hold_up_the_start(own_playwright):
     import time
     pw = pytest.importorskip("playwright.sync_api")
     with pw.sync_playwright() as driver:
@@ -719,7 +751,7 @@ def test_nothing_looks_for_a_field_once_the_recording_is_over(context):
 
 @pytest.mark.parametrize("first_saw_sign_in", [False, True], ids=["ordinary", "after-sign-in"])
 def test_a_later_recording_of_the_same_document_hears_it_again(
-        tmp_path_factory, first_saw_sign_in):
+        own_playwright, tmp_path_factory, first_saw_sign_in):
     """As it is done, each one attached to the same open browser anew."""
     from paperpull_core import browser as browser_launcher, testkit
     pw = pytest.importorskip("playwright.sync_api")
@@ -1277,7 +1309,7 @@ def test_an_address_is_a_sign_ins_by_its_words(url, is_one):
     assert recorder.sign_in_address(url) is is_one
 
 
-def test_a_redirect_of_a_sign_in_is_not_read(bodies_read):
+def test_a_redirect_of_a_sign_in_is_not_read(own_playwright, bodies_read):
     """Against a server on this machine, since a made-up answer may not be a
     redirect. A 307 has the browser send the same body again."""
     import threading
