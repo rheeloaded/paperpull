@@ -29,6 +29,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   refiles work on shares that only support ordinary renames.
 ### Fixed
 
+- comdirect's failure reports now show which filter signals stopped the PostBox
+  list and whether the page held hidden document rows.
 - PayPal reads date ranges without spaces and keeps German reports with
   different end times separate. After an upgrade, an expired report no
   longer causes PaperPull to skip a new report or resume the wrong one.
