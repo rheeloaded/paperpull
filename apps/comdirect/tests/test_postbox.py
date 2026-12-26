@@ -1816,7 +1816,7 @@ HIDDEN_TABLE_WITH_NOTICE = page_html(row("one")).replace(
     '<div id="wrap">', '<div id="wrap" style="display:none">').replace(
     "</main>", '<div role="dialog" aria-label="Hinweis"><p>Neu</p></div></main>')
 COUNTS = {"on_postbox_address": 0, "tables_shown": 0, "table_rows_shown": 0,
-          "row_links_shown": 0, "row_menus_shown": 0, "dialogs_shown": 1}
+          "row_links_shown": 0, "row_menus_shown": 0, "dialogs_shown": 1, "document_rows_hidden": 0}
 
 
 @pytest.mark.parametrize("html", [START_PAGE, EMPTY_WITH_NOTICE, HIDDEN_TABLE_WITH_NOTICE])
@@ -2332,6 +2332,75 @@ def _run_on(browser, html, tmp_path, monkeypatch, *args):
         context.close()
 
 
+@pytest.mark.parametrize("filters, expected", [
+    pytest.param(
+        '<aside><button type="button" aria-controls="tbl" aria-pressed="true">'
+        'Nur Kontoauszüge</button></aside>',
+        {"filter_controls": 1, "filter_pressed_controls": 1, "filter_controls_outside_list": 1},
+        id="sidebar"),
+    pytest.param(
+        '<input form="list" type="date" value="2025-12-01">'
+        '<input form="list" type="date" value="2025-12-31" id="until">'
+        '<script>document.getElementById("until").value = "2026-01-31";</script>',
+        {"filter_date_fields": 2, "filter_date_fields_at_default": 1}, id="date-range"),
+])
+def test_a_list_filtered_stop_among_48_dialogs_names_what_matched(open_page, filters, expected):
+    layers = '<div role="dialog" hidden></div>' * 47
+    page = open_page(Served(page_html(row("one")) + filters + layers))
+    assert page.locator('[role="dialog"]').count() == 48
+    with pytest.raises(site.ListStopped) as stop:
+        site.list_documents(page)
+    assert stop.value.guard == "list_filtered"
+    assert {key: count for key, count in stop.value.facts.items() if count} == expected
+    assert page.evaluate("window.clicks") == 0
+
+
+def test_no_list_with_notice_counts_hidden_document_rows_separately(open_page):
+    link = '<a href="/details" target="_blank" aria-label="Details">Details</a>'
+    table = '<table>' + f'<tr><td>{link}</td></tr>' * 3 + '<tr><td>Example</td></tr></table>'
+    other = '<table>' + '<tr><td>Example</td></tr>' * 4 + '</table>'
+    notices = '<div role="dialog"><p>Notice</p></div>' * 10
+    html = '<!doctype html><main>' + table + other + '</main>' + notices + SCRIPT
+    page = open_page(Served(html))
+    counts = {"on_postbox_address": 0, "tables_shown": 2, "table_rows_shown": 8,
+              "row_links_shown": 3, "row_menus_shown": 0, "dialogs_shown": 10,
+              "document_rows_hidden": 0}
+    with pytest.raises(site.ListStopped) as stop:
+        site.list_documents(page)
+    assert stop.value.guard == "no_list_with_notice"
+    assert stop.value.facts == counts
+    assert page.evaluate("window.clicks") == 0
+
+    hidden_table = '<table hidden>' + row("one") + '</table>'
+    with pytest.raises(site.ListStopped) as stop:
+        site.list_documents(open_page(Served(html + hidden_table)))
+    assert stop.value.guard == "no_list_with_notice"
+    assert stop.value.facts == {**counts, "document_rows_hidden": 1}
+
+
+@pytest.mark.parametrize("guard, counts", [
+    ("list_filtered", {"filter_date_fields": 1, "filter_date_fields_at_default": 1}),
+    ("no_list_with_notice", {"document_rows_hidden": 1}),
+])
+def test_the_list_stop_writes_only_known_counts(guard, counts, tmp_path, monkeypatch):
+    got = {**counts, "unlisted_field": 47123}
+    page = Mock(url=LIST_URL)
+    monkeypatch.setattr(site, "looks_signed_out", lambda p: False)
+    if guard == "list_filtered":
+        seen = {"rows": [{}], "hidden": 0, "tables": 1, "strays": 0, "filtered": True,
+                "filterFacts": got}
+    else:
+        seen = {"dialog": True}
+        page.locator.return_value.count.return_value = 0
+        page.evaluate.return_value = {"href": LIST_URL, **got}
+    monkeypatch.setattr(site, "_settled_rows", lambda p: seen)
+    monkeypatch.setattr(comdirect_docs.App, "page", lambda self: page)
+    with pytest.raises(run_reporting.ListNotRead):
+        comdirect_docs.main(["--config", str(_config(tmp_path)), "--discover"])
+    (path,) = list((tmp_path / "out").rglob("*failure*.json"))
+    assert json.loads(path.read_text(encoding="utf-8"))["extra"] == {guard: True, **counts}
+
+
 def test_the_no_list_stop_reaches_the_discover_failure_file(browser, tmp_path, monkeypatch,
                                                             asked):
     with pytest.raises(run_reporting.ListNotRead):
@@ -2354,9 +2423,7 @@ def test_a_key_the_page_adds_to_the_no_list_counts_never_reaches_the_file(
     (path,) = list((tmp_path / "out").rglob("*failure*.json"))
     text = path.read_text(encoding="utf-8")
     extra = json.loads(text)["extra"]
-    assert extra == {"no_list_with_notice": True, "on_postbox_address": 0, "tables_shown": 0,
-                     "table_rows_shown": 1000, "row_links_shown": 0, "row_menus_shown": 0,
-                     "dialogs_shown": 1}
+    assert extra == {"no_list_with_notice": True, **COUNTS, "table_rows_shown": 1000}
     assert "47123" not in text and "4711000" not in text
 
 
