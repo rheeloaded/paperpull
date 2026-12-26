@@ -591,6 +591,26 @@ def test_a_code_asked_for_by_one_contract_opens_no_more_of_them(served, page):
     assert served.count(contract_id(3)) == 0
 
 
+def test_a_redirected_contract_that_asks_for_a_code_is_not_read(served, page):
+    """Its list of documents is answered all the same."""
+    for n in (1, 2, 3):
+        give(served, n, document(n * 10 + 1))
+    served.pages["/zz/" + contract_id(2)] = ("redirect", "/yy/" + contract_id(2))
+    served.pages["/yy/" + contract_id(2)] = "<p>Bitte Code eingeben</p>" + CONTRACT_PAGE
+    assert skipped(served, page) == {"code_requested": 1, "not_opened_after_code": 1}
+    assert site.facts()["rows"]["taken"] == 1
+    assert served.count(contract_id(3)) == 0
+
+
+def test_a_page_that_renames_itself_to_an_action_is_not_read(served, page):
+    give(served, 1, document(11))
+    served.pages["/zz/" + contract_id(1)] = (
+        "<script>history.pushState(0, '', '?confirm=1');"
+        "fetch(location.pathname + '/documents')</script>")
+    assert skipped(served, page) == {"names_an_action": 1}
+    assert site.facts()["rows"]["taken"] == 0
+
+
 # -- each page load is checked before it is asked -----------------------------------
 
 @pytest.mark.parametrize("how", ["redirect", "script", "refresh"])
@@ -1369,7 +1389,7 @@ def test_the_pilot_steps_name_columns_the_index_has():
 
 # -- what a failure file says of a link passed over (#290) ----------------------------------------
 
-def mock_activity_pages(monkeypatch, activities, documents, statuses=None):
+def mock_activity_pages(monkeypatch, activities, documents, statuses=None, redirects=None):
     answers = {REAL_ACTIVITIES_URL: (
         "https://kundenbereich.check24.de/zz/api/activities", {"activities": activities})}
     for link, rows in documents.items():
@@ -1380,15 +1400,18 @@ def mock_activity_pages(monkeypatch, activities, documents, statuses=None):
     session = page.context.new_cdp_session.return_value
     session.send.return_value = {"frameTree": {"frame": {"id": "main"}}}
     page.wait_for_function.return_value.json_value.return_value = "rows"
+    page.locator.return_value.inner_text.return_value = ""
     visited = []
 
     def goto(url, **_):
         if url != "about:blank":
             paused = session.on.call_args.args[1]
-            paused({"requestId": "page", "frameId": "main", "request": {"url": url, "method": "GET"}})
-            if session.send.call_args.args[0] != "Fetch.continueRequest":
-                return
-            visited.append(url)
+            loads = (url, redirects[url]) if redirects and url in redirects else (url,)
+            for url in loads:
+                paused({"requestId": "page", "frameId": "main", "request": {"url": url, "method": "GET"}})
+                if session.send.call_args.args[0] != "Fetch.continueRequest":
+                    return
+                visited.append(url)
             where, body = answers[url]
             request = SimpleNamespace(method="GET", url=where)
             response = SimpleNamespace(url=where, request=request, status=(statuses or {}).get(url, 200),
@@ -1406,9 +1429,11 @@ def mock_activity_pages(monkeypatch, activities, documents, statuses=None):
 
 def test_activity_links_open_travel_and_energy_contracts_on_their_own_hosts(monkeypatch):
     """The activity and document answers are made up, with the reported link shapes."""
-    travel = "https://zzzzzzzzz.check24.de/zz/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    host = "https://zzzzzzzzz.check24.de"
+    path = "/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    travel, redirected = host + "/zz" + path, host + path + "?zzzzzzz=7"
     energy = "https://zzzzzzzzzzzzz.zzzz.check24.de/zzzzz/%08d/zzzzzzz"
-    contracts = [travel] + [energy % n for n in range(2, 6)]
+    energy_links = [energy % n for n in range(2, 6)]
     insurance = ("https://zzz.check24.de/zzzzzzzzzz/zzz/zorvex-%05d"
                  "?zzz=1&xxxx=1&yyyy=1&zzzzzzzzzzzz=change&zzzzzzzz=1&xxxxx=1")
     activities = [activity(1, link=travel, key="travel", label="Reise")]
@@ -1416,28 +1441,94 @@ def test_activity_links_open_travel_and_energy_contracts_on_their_own_hosts(monk
                    for n in range(2, 6)]
     activities += [activity(n, link=insurance % n, key="insurance") for n in (6, 7)]
     activities += [
-        activity(8, link="https://zzzzzzzz.check24.de/zzzzzzzzzzzzz?zzzzzz=12345678&zzzzzzzzzzzz=q1",
+        activity(8, link=("https://zzzzzzzz.check24.de/zzzzzzzzzzzzz"
+                          "?zzzzzz=56781234&zzzzzzzzzzzz=quilled"),
                  key="internet"),
-        activity(9, link="https://zzzzzzzz.check24.de/zzzzzzzzzzzzz/zzzzzz?zzzzzzzzzz=1&zzzzzzzzzzzz=",
+        activity(9, link=("https://zzzzzzzz.check24.de/zzzzzzzzzzzzz/zzzzzz"
+                          "?zzzzzzzzzz=zx90000&zzzzzzzzzzzz=quilled"),
                  key="internet")]
-    page, visited = mock_activity_pages(monkeypatch, activities,
-                                        {link: [document(n)] for n, link in enumerate(contracts, 1)})
+    page, visited = mock_activity_pages(
+        monkeypatch, activities,
+        {link: [document(n)] for n, link in enumerate([redirected, *energy_links], 1)},
+        redirects={travel: redirected})
     rows = site.collect_documents(page)
-    assert visited == [REAL_ACTIVITIES_URL, *contracts]
+    assert visited == [REAL_ACTIVITIES_URL, travel, redirected, *energy_links]
     assert len(rows) == len({row["document_id"] for row in rows}) == 5
     assert {row["account"] for row in rows} == {
         "Reise " + contract_id(1)[-4:].upper(), "Strom 0002", "Strom 0003", "Strom 0004", "Strom 0005"}
     facts = site.facts()
     assert facts["contracts"]["named_by_the_activity"] == 5
     activity_paths, _ = page.wait_for_function.call_args_list[0].kwargs["arg"]
-    assert all(re.fullmatch(activity_paths, site._path(link)) for link in contracts)
+    assert all(re.fullmatch(activity_paths, site._path(link)) for link in [travel, *energy_links])
     assert facts["skipped"] == {"names_an_action": 2, "another_address": 2}
-    refused, _, internet = facts["each_skipped"]
+    refused, internet, other_internet = facts["each_skipped"]
     assert refused["times"] == 2
     assert refused["forms"]["action_in"] == "query value"
     assert refused["forms"]["action_list"] == "whole words" and refused["forms"]["action_entry"] == 5
-    assert internet["query_value_holds"] == ["numbers", "empty"]
+    assert internet["query_value_holds"] == ["numbers", "letters"]
+    assert other_internet["query_value_holds"] == ["both", "letters"]
     assert not site.list_is_whole()
+
+
+def test_a_travel_redirect_keeps_the_host_route_and_contract():
+    host = "https://zzzzzzzzz.check24.de"
+    path = "/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    asked = site._route_of(site.contract_of(host + "/zz" + path))
+    redirect = host + path + "?zzzzzzz=7"
+    assert site._refused_load(redirect, asked=asked) == ""
+    assert site._refused_load(redirect) == "another_address"
+    assert site._refused_load(redirect, asked=site.contract_of(redirect)) == "another_contract"
+    assert site._refused_load(redirect, "POST", asked) == "not_a_plain_load"
+    assert site._refused_load(redirect.replace(".de/", ".de.other.test/"), asked=asked) == "left_check24"
+    for link in (redirect.replace("//zz", "//yy"), redirect.replace("/zzzz/", "/yyyy/"),
+                 redirect.replace(contract_id(1), contract_id(2))):
+        assert site._refused_load(link, asked=asked) == "another_contract"
+    for suffix in ("", "?zzzzzzz=77", "?zzzzzzz=7&yyyyyyy=1", "?zzzzzzz=7#other"):
+        assert site._refused_load(host + path + suffix, asked=asked) == "another_address"
+    for query in ("orderId=7", "zzzzzzz=cancel", "zzzzzzz=change"):
+        assert site._refused_load(host + path + "?" + query, asked=asked) == "names_an_action"
+
+
+def test_a_document_shaped_address_with_an_action_is_left(monkeypatch):
+    link = "https://zzzzzzzzz.check24.de/zz/" + contract_id(1)
+    paths = [address(n).replace("zzzzzzz", word)
+             for n, word in enumerate(("cancel", "change", "order"), 1)]
+    page, _ = mock_activity_pages(
+        monkeypatch, [activity(1, link=link)],
+        {link: [document(n, name="Rechnung %d" % n, path=path)
+                for n, path in enumerate(paths, 1)] + [document(4)]})
+    rows = site.collect_documents(page)
+    assert len(rows) == 1
+    row, = rows
+    assert site._ROWS[row["document_id"]].address == "https://zzzzzzzzz.check24.de" + address(4)
+    assert site.facts()["addresses"]["names_an_action"] == 3
+    assert site.facts()["rows"]["address_not_known"] == 3
+
+
+def test_an_approval_verb_is_refused_for_a_redirect_and_a_document_route(monkeypatch):
+    host = "https://zzzzzzzzz.check24.de"
+    path = "/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    asked = site._route_of(site.contract_of(host + "/zz" + path))
+    assert site._refused_load(host + path + "?approve=1", asked=asked) == "names_an_action"
+    words = ("freigeben", "approve", "zustimmen", "genehmigen", "akzeptieren", "unterschreiben")
+    for word in words:
+        assert not site.is_safe_control(word + " PDF"), word
+    link = host + "/zz/" + contract_id(1)
+    paths = [address(n).replace("zzzzzzz", word) for n, word in enumerate(words, 1)]
+    page, _ = mock_activity_pages(
+        monkeypatch, [activity(1, link=link)],
+        {link: [document(n, path=path) for n, path in enumerate(paths, 1)]})
+    assert site.collect_documents(page) == []
+    assert site.facts()["addresses"]["names_an_action"] == len(words)
+
+
+def test_an_action_word_inside_an_opaque_id_or_signature_keeps_the_document(monkeypatch):
+    link = "https://zzzzzzzzz.check24.de/zz/" + contract_id(1)
+    path = "/ajax/zzzzzzz/document/%s/%s/1700000001" % ("1cancel".ljust(64, "0"),
+                                                         "2storno".ljust(32, "0"))
+    page, _ = mock_activity_pages(monkeypatch, [activity(1, link=link)],
+                                  {link: [document(1, path=path)]})
+    assert len(site.collect_documents(page)) == 1 and site.list_is_whole()
 
 
 def test_an_energy_link_with_the_long_host_label_second_is_read(monkeypatch):
@@ -1797,6 +1888,32 @@ def test_a_failure_file_tells_the_missing_query_value_shapes(tmp_path):
         assert note["query_value_holds"] == ["numbers", "both"]
         for private in ("zorvexquilled", "vexorb", "34700182", "quillzorvexx", "zx47"):
             assert private not in text
+    finally:
+        site.reset()
+
+
+def test_a_failure_file_tells_which_energy_address_form_failed(tmp_path):
+    class Tab:
+        opened = False
+
+    site.reset()
+    try:
+        host, path = "https://zzzzzzzzzzzzz.zzzz.check24.de", "/zzzzz/87654321/zzzzzzz"
+        other_host = "https://zzzz.zzzzzzzzzzzzz.check24.de"
+        for n, link in enumerate((host + ":443" + path, other_host + path + "/"), 1):
+            why = site._refused_load(link)
+            assert why == "another_address"
+            site._note_skipped(Tab(), activity(n), why, link)
+        written = failure.write_failure(str(tmp_path), "all", "read every contract",
+                                        "some were passed over", provider="CHECK24", say=lambda *a: None,
+                                        extra=site.facts())
+        text = Path(written).read_text(encoding="utf-8")
+        notes = json.loads(text)["extra"]["each_skipped"]
+        assert all(note["on_site"] for note in notes)
+        assert "87654321" not in text and "zzzzzzzzzzzzz" not in text
+        shapes = [note["forms"] for note in notes]
+        assert [(form["energy_host_form"], form["energy_path_form"]) for form in shapes] == [
+            (False, True), (True, False)]
     finally:
         site.reset()
 
