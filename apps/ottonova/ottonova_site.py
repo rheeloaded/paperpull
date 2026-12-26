@@ -33,7 +33,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 from urllib.parse import parse_qsl, urlsplit
 
-from paperpull_core import intake, routed
+from paperpull_core import intake, redirects, routed
 from paperpull_core.characters import whole_json
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here.
@@ -298,15 +298,9 @@ def detect_security_challenge(page) -> Optional[str]:
 
 def open_sign_in(page) -> bool:
     """The web app, opened in a tab this run opened itself. True when the tab
-    ended on the site."""
-    try:
-        page.goto(URLS["login"], wait_until="domcontentloaded", timeout=30000)
-    except Exception as e:
-        log.info("sign-in page failed: %s", type(e).__name__)
-    try:
-        return is_safe_url(page.url or "")
-    except Exception:
-        return False
+    ended on the site. Each load is checked before the browser makes it, so
+    a redirect off the allowed hosts is never asked."""
+    return redirects.open_sign_in(page, URLS["login"], is_safe_url)
 
 
 # -- keeping the page read-only --------------------------------------------

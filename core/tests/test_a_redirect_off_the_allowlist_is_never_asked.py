@@ -331,11 +331,13 @@ def redirects():
     return importlib.import_module("paperpull_core.redirects")
 
 
+@pytest.mark.parametrize("slug", ["comdirect", "ottonova"])
 @pytest.mark.parametrize("then, opens", [
     ("away", False), ("hop", True), ("hopaway", False), ("script", False), ("lookalike", False),
 ])
-def test_sign_in_checks_the_next_host_before_navigating(then, opens, page, server, monkeypatch):
-    site = site_of("comdirect")
+def test_sign_in_checks_the_next_host_before_navigating(slug, then, opens, page, server,
+                                                        monkeypatch):
+    site = site_of(slug)
     monkeypatch.setattr(site, "is_safe_url", guard_for(server))
     monkeypatch.setitem(site.URLS, "login", base(server) + "/sign-in?then=" + then)
 
