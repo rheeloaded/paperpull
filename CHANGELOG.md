@@ -40,6 +40,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 - comdirect's failure reports now show which filter signals stopped the PostBox
   list and whether the page held hidden document rows.
+- E*TRADE reports how many documents the limit leaves for another run even
+  if you stop it, and how many are still to take when you stop a full run or
+  a Resume with Ctrl+C. PaperPull can use a Windows setup from WSL. Setup
+  run from WSL leaves a Windows setup unchanged and says to run it from
+  Windows.
 - PayPal reads date ranges without spaces and keeps German reports with
   different end times separate. After an upgrade, an expired report no
   longer causes PaperPull to skip a new report or resume the wrong one.
