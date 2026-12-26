@@ -817,37 +817,69 @@ _ROWS_JS = (r"""(sel) => {
   // A button, tab or link around the list that says it is pressed, chosen
   // or current is a filter unless it says all (review of 2833a881).
   // In a panel, the control's words are never read.
-  const chosenControl = Array.from(controls).some(el =>
+  const chosenControls = Array.from(controls).filter(el =>
       !el.closest(sel) && (el.closest(dialogPart) ? shown(el)
         : !allChoice(el.getAttribute('aria-label') || el.textContent || '')));
-  const filtered = chosenControl || Array.from(fields).some(el => {
-    if (el.closest(sel) || credential.test(el.getAttribute('autocomplete') || '')) return false;
+  // Keep the counts for a stop without returning any labels or values.
+  const filterFacts = {filter_controls: chosenControls.length,
+    filter_pressed_controls: chosenControls.filter(el => el.matches(pressed)).length,
+    filter_controls_outside_list: chosenControls.filter(el => !region.contains(el)).length,
+    filter_panel_fields: 0, filter_options: 0, filter_checked_fields: 0,
+    filter_search_fields: 0, filter_date_fields: 0, filter_date_fields_at_default: 0};
+  const fieldFilter = el => {
+    if (el.closest(sel) || credential.test(el.getAttribute('autocomplete') || '')) return null;
     const inPanel = !!el.closest(dialogPart);
-    if (inPanel && !shown(el)) return false;
+    if (inPanel && !shown(el)) return null;
     const type = (el.getAttribute('type') || 'text').toLowerCase();
     // A list box is taken for no filter only when its chosen option says
     // all, Alle, Alle Dokumente or All. Any other choice is a filter.
-    if (el.tagName === 'SELECT')
-      return inPanel || !allChoice(el.selectedIndex >= 0 ? el.options[el.selectedIndex].text : '');
-    if (type === 'checkbox') return inPanel || el.checked;
+    if (el.tagName === 'SELECT') {
+      if (inPanel) return 'filter_panel_fields';
+      const choice = el.selectedIndex >= 0 ? el.options[el.selectedIndex].text : '';
+      return allChoice(choice) ? null : 'filter_options';
+    }
     // A chosen radio button is a filter unless its label says all.
-    if (type === 'radio') return inPanel || el.checked && !allChoice(
-      (el.labels && el.labels.length ? el.labels[0].textContent : '')
-      || el.getAttribute('aria-label') || '');
+    if (type === 'checkbox' || type === 'radio') {
+      if (inPanel) return 'filter_panel_fields';
+      if (!el.checked) return null;
+      if (type === 'radio' && allChoice(
+          (el.labels && el.labels.length ? el.labels[0].textContent : '')
+          || el.getAttribute('aria-label') || '')) return null;
+      return 'filter_checked_fields';
+    }
     const named = [el.name, el.id, el.getAttribute('placeholder'), el.getAttribute('aria-label')]
       .some(n => searchLike.test(n || ''));
+    const date = ['date', 'month', 'week'].includes(type);
     const typed = type === 'search' || el.getAttribute('role') === 'searchbox'
-      || ['date', 'month', 'week'].includes(type)
+      || date
       || (['text', ''].includes(type) || el.tagName === 'TEXTAREA') && named;
-    return typed && (inPanel || (el.value || '').trim() !== '');
-  });
+    if (!typed) return null;
+    if (inPanel) return 'filter_panel_fields';
+    const value = el.value || '';
+    if (!value.trim()) return null;
+    // A match to the markup default is a clue about the field's initial state.
+    if (date && value === el.defaultValue) filterFacts.filter_date_fields_at_default += 1;
+    return date ? 'filter_date_fields' : 'filter_search_fields';
+  };
+  let filtered = chosenControls.length > 0;
+  for (const el of fields) {
+    const key = fieldFilter(el);
+    if (!key) continue;
+    filtered = true;
+    filterFacts[key] += 1;
+  }
   // A table that says it has more rows than it holds, as a list drawn a
   // part at a time does.
   const rowcount = tables.length ? tables[0].getAttribute('aria-rowcount') : null;
   const moreRows = rowcount !== null && !(parseInt(rowcount, 10) >= 0
     && parseInt(rowcount, 10) <= tables[0].rows.length);
-  return {rows, tables: tables.length + dated.size, strays, busy, filtered, dialog, moreRows};
+  return {rows, tables: tables.length + dated.size, strays, busy, filtered, filterFacts,
+          dialog, moreRows};
 }""") % {"title": repr(TITLE_LINK), "menu": repr(ROW_MENU), "dialog": repr(_DIALOG_PARTS)}
+
+_FILTER_FACT_KEYS = ("filter_controls", "filter_pressed_controls", "filter_controls_outside_list",
+                     "filter_panel_fields", "filter_options", "filter_checked_fields",
+                     "filter_search_fields", "filter_date_fields", "filter_date_fields_at_default")
 
 # How many listed rows the last read left aside, by why. Counts only.
 _left = {"unread": 0}
@@ -1175,12 +1207,14 @@ _SHAPE_JS = r"""(parts) => {
             location.pathname === parts.path ? 1 : 0,
           tables_shown: n('table'), table_rows_shown: n('tr'),
           row_links_shown: n(parts.link), row_menus_shown: n(parts.menu),
-          dialogs_shown: n('[role="dialog"], [role="alertdialog"], dialog[open]')};
+          dialogs_shown: n('[role="dialog"], [role="alertdialog"], dialog[open]'),
+          document_rows_hidden: Array.from(document.querySelectorAll(parts.row))
+            .filter(el => !shown(el)).length};
 }"""
 
 
 _SHAPE_FACT_KEYS = ("on_postbox_address", "tables_shown", "table_rows_shown", "row_links_shown", "row_menus_shown",
-                    "dialogs_shown")
+                    "dialogs_shown", "document_rows_hidden")
 
 
 def _counts_of(got, keys) -> dict:
@@ -1202,7 +1236,8 @@ def shape_facts(page) -> dict:
         before = page.url or ""
         if not is_safe_url(before):
             return {}
-        got = page.evaluate(_SHAPE_JS, {"link": TITLE_LINK, "menu": ROW_MENU, "path": POSTBOX_PATH})
+        got = page.evaluate(_SHAPE_JS, {"row": ROWS, "link": TITLE_LINK, "menu": ROW_MENU,
+                                        "path": POSTBOX_PATH})
         after = page.url or ""
         if after != before or not is_safe_url(after) or not is_safe_url(str(got.get("href"))):
             return {}
@@ -1249,9 +1284,10 @@ def list_documents(page) -> List[dict]:
         raise ListStopped("The comdirect PostBox table says it has more rows than it shows.",
                           guard="table_says_more_rows")
     if seen.get("filtered"):
+        facts = _counts_of(seen.get("filterFacts"), _FILTER_FACT_KEYS)
         raise ListStopped("The comdirect PostBox has a search or filter filled in, so its "
                           "rows may be only what it matched. Clear it and run again.",
-                          guard="list_filtered")
+                          guard="list_filtered", facts=facts)
     try:
         more = _shows_more(page, len(rows))
     except Exception:
