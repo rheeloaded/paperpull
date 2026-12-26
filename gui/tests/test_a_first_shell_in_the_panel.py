@@ -54,12 +54,15 @@ def _rows():
 
 
 SHELLS = {
-    "cibc", "mbna", "officedepot", "progressive", "rocketmortgage", "samsclub",
+    "cibc", "huntington", "mbna", "officedepot", "oneandone", "progressive",
+    "rocketmortgage", "samsclub",
 }
 
 
 def test_the_cards_mark_the_shells_and_nothing_else():
     assert {s for s, c in CARDS.items() if c.get("shell") is True} == SHELLS
+    assert CARDS["huntington"]["group"] == "banks"
+    assert CARDS["oneandone"]["group"] == "bills"
     assert CARDS["rocketmortgage"]["group"] == "loans"
 
 

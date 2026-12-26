@@ -88,7 +88,7 @@ from .failure import SAFE_TAGS as _SAFE_TAGS
 from .failure import _count
 from .urls import sign_in_address
 from .words import (Fixed, shape, shape_label, shape_name, shape_tree,
-                    shape_url, words_for)
+                    shape_recorded_label, shape_url, words_for)
 
 # The only thing a typed value is ever recorded as.
 REDACTED = "[REDACTED]"
@@ -1915,14 +1915,21 @@ class Recorder:
             "label": shape_label(label, self.words)[:120],
             "at": _timestamp(record.get("at")),
         }
+        recorded = {
+            "label": shape_recorded_label(label, self.words)[:120],
+            "locator": self._clean_locator(loc, mask_names=True),
+        }
         if action == "select":
             # An option is held to the words a name may keep. A statement
             # picker's options are dates, which stay, and an account
             # picker's are the accounts, "Custom Cash ...1234", whose words
             # are all on the list (#103).
-            step["option"] = shape_label(str(record.get("option") or ""), self.words)[:60]
-        if action == "select" and not step["option"]:
-            step["option"] = ""
+            option = str(record.get("option") or "")
+            step["option"] = shape_label(option, self.words)[:60]
+            recorded["option"] = shape_recorded_label(option, self.words)[:60]
+        # Keep the usual shapes in memory for the console check. Only the
+        # masked fields replace them in the report that can leave the app.
+        step["_recorded"] = recorded
         if action == "check" and not unnamed:
             step["checked"] = bool(record.get("checked"))
         if action == "fill":
@@ -1990,7 +1997,7 @@ class Recorder:
             self.dropped["repeat"] += 1
             step["i"] = len(self.steps)
 
-    def _clean_locator(self, loc: dict) -> dict:
+    def _clean_locator(self, loc: dict, *, mask_names: bool = False) -> dict:
         """Rebuilt from the lists, because what the page sent is not
         necessarily what the listener above would send. How it was found
         and its role and tag are words of ours or "other", and its name or
@@ -2009,7 +2016,10 @@ class Recorder:
                 # name may keep (#103). A test id or an id is the site's
                 # markup, read by the whole list like an address.
                 shaper = shape_label if key == "name" else shape
-                out[key] = shaper(str(value), self.words)[:80]
+                if mask_names:
+                    out[key] = shape_recorded_label(value, self.words, full_list=key == "value")[:80]
+                else:
+                    out[key] = shaper(str(value), self.words)[:80]
         tag = loc.get("tag")
         if tag not in (None, "", [], {}):
             tag = str(tag).strip().lower()
@@ -2245,7 +2255,7 @@ class Recorder:
         step["effect"]["download"] = True
         try:
             step["effect"]["download_name"] = shape_name(
-                download.suggested_filename or "", self.words)
+                download.suggested_filename or "", self.words, mask_names=True)
         except Exception:
             pass
         # Where it came from. A tab that downloads closes blank, so nothing
@@ -2660,7 +2670,7 @@ class Recorder:
 
     # -- the file ----------------------------------------------------------
 
-    def report(self) -> dict:
+    def report(self, *, _for_console: bool = False) -> dict:
         """The steps the account holder can check before sharing.
 
         Every field above is already built from the lists, and the whole of
@@ -2672,7 +2682,9 @@ class Recorder:
                       if isinstance(s.get("at"), int)), None)
         steps = []
         for s in self.steps:
-            out = {k: v for k, v in s.items() if k not in ("at", "_key")}
+            out = {k: v for k, v in s.items() if k not in ("at", "_key", "_recorded")}
+            if not _for_console:
+                out.update(s["_recorded"])
             if first is not None and isinstance(s.get("at"), int):
                 out["seconds_in"] = max(0, (s["at"] - first) // 1000)
             steps.append(out)
@@ -2809,7 +2821,7 @@ def _name_shaped(text: str, ours=frozenset()) -> list:
     return out
 
 
-def concerns(report: dict) -> list:
+def concerns(report: dict, written: Optional[dict] = None) -> list:
     """What a person should look at, worst first. Each is a sentence, not a
     verdict. This does not edit the file and does not claim the file is
     clean, because no check can.
@@ -2821,7 +2833,12 @@ def concerns(report: dict) -> list:
     A recording written since the fixed word list cannot hold any of these,
     since a word off the list leaves as its shape and every digit as a 9.
     This reads a file a person has had in a text editor, and one written
-    before, so it looks anyway."""
+    before, so it looks anyway.
+
+    written is the report as saved, when report is the copy from before its
+    names were masked, so a name the file no longer holds is not one the
+    person is asked to replace."""
+    in_file = dict(_strings(written, "")) if written is not None else None
     found: dict = {}
     ours = words_for(str(report.get("provider") or "")) \
         if isinstance(report, dict) else frozenset()
@@ -2853,9 +2870,15 @@ def concerns(report: dict) -> list:
                 "digit as a 9, so this one was written some other way. If it "
                 "is part of an account number, replace it with x's.")
         for hit in _name_shaped(text, ours):
-            add(("name", hit), where,
-                '%s reads "' + hit + '". If that is a person\'s name rather '
-                "than the name of a button, replace it.")
+            kept = None if in_file is None else in_file.get(where, "")
+            if kept is None or hit in kept or hit in re.sub(r"[-_]+", " ", kept):
+                add(("name", hit), where,
+                    '%s reads "' + hit + '". If that is a person\'s name rather '
+                    "than the name of a button, replace it.")
+            else:
+                add(("masked", hit), where,
+                    '%s read "' + hit + '" on the page. The label was masked in '
+                    "the recording.")
         # Only when nothing above named the thing. An email is caught by
         # the line above and by this one, and the line above says more.
         if not said and shape(text, ours) != text:
@@ -3149,7 +3172,7 @@ def record_session(page, site, diagnostics_dir, provider: str = "",
 
     # Even a name can be made of words on the list.
     try:
-        worry = concerns(report)
+        worry = concerns(rec.report(_for_console=True), report)
     except Exception:
         # The file is already on disk and is the thing that matters. A
         # check that fails is not a reason to lose it.

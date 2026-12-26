@@ -96,6 +96,18 @@ def test_caddy_is_kept_to_what_it_needs():
         assert setting in CADDYFILE, setting
 
 
+def test_caddys_error_log_keeps_the_path_without_the_query():
+    # The default logger covers errors before the request reaches the panel.
+    options = CADDYFILE.split("\n{\n", 1)[1].split("\n}\n", 1)[0]
+    rule = re.search(r'^\tlog \{\n\t\tformat filter \{\n\t\t\twrap json\n'
+                     r'\t\t\tfields \{\n\t\t\t\trequest>uri regexp "([^"]+)" "([^"]*)"$',
+                     options, re.M)
+    assert rule
+    pattern, replacement = rule.groups()
+    assert re.sub(pattern, replacement, "/api/run?app=Demo&account=test&year=2025") == "/api/run"
+    assert re.sub(pattern, replacement, "/api/apps") == "/api/apps"
+
+
 def test_the_https_file_keeps_the_house_punctuation():
     for text in (HTTPS, CADDYFILE):
         assert "—" not in text
