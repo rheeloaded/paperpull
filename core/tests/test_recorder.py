@@ -993,6 +993,111 @@ def test_with_an_owner_set_it_does_not_say_that(tmp_path, monkeypatch):
     assert not any("cannot be removed" in s for s in said)
 
 
+@pytest.mark.parametrize(("label", "expected"), [
+    ("June Bill", "aaaa aaaa"),
+    ("Grant Will", "aaaaa aaaa"),
+    ("June Price", "aaaa aaaaa"),
+    ("June Field", "aaaa aaaaa"),
+    ("June B. Will", "aaaa a. aaaa"),
+    ("JUNE BILL", "aaaa aaaa"),
+    ("Bill, June", "aaaa, aaaa"),
+    ("June-Bill", "aaaa-aaaa"),
+    ("View Bill", "View Bill"),
+    ("View Statement", "View Statement"),
+    ("View October Bill", "View October Bill"),
+    ("Next Page", "Next Page"),
+    ("Tax Forms", "Tax Forms"),
+    ("October Statement", "October Statement"),
+    ("Sign Out", "Sign Out"),
+    ("Billing History", "Billing History"),
+    ("My Account", "My Account"),
+    ("Bill", "Bill"),
+    ("June B Will", "aaaa a aaaa"),
+    ("J.B. Will", "a.a. aaaa"),
+    ("June-B-Will", "aaaa-a-aaaa"),
+    ("(J. Will)", "(a. aaaa)"),
+    ("June B.", "aaaa a."),
+    ("April J. May", "aaaaa a. aaa"),
+    ("AT&T Bill", "AT&a Bill"),
+    ("View AT&T Bill", "View AT&a Bill"),
+    ("PG&E Bill", "aa&a Bill"),
+    ("E-Bill", "a-Bill"),
+    ("Sunday, March 7, 2032", "Sunday, March 9, 9999"),
+    ("April-June", "April-June"),
+    ("March, April, May", "March, April, May"),
+    ("Page A", "Page a"),
+    ("Download statement", "Download statement"),
+    ("Sign in", "Sign in"),
+    ("View June bill", "View June bill"),
+    ("Print Receipt", "Print Receipt"),
+])
+def test_recorded_control_text_masks_names(tmp_path, monkeypatch, label, expected):
+    def record_steps(page):
+        page.fire({"action": "select", "label": label, "option": label,
+                   "locator": {"how": "role", "role": "combobox", "name": label}})
+        page.fire({"action": "click", "label": label, "tag": "button",
+                   "locator": {"how": "text", "value": label}})
+        page.fire({"action": "click", "label": label,
+                   "locator": {"how": "label", "value": label}})
+
+    _, out = _session(tmp_path, monkeypatch, "", record_steps)
+
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    select, text, accessible = report["steps"]
+    assert select["label"] == select["option"] == select["locator"]["name"] == expected
+    assert text["label"] == text["locator"]["value"] == expected
+    assert accessible["label"] == accessible["locator"]["value"] == expected
+
+
+@pytest.mark.parametrize("how", ["testid", "id", "name"])
+@pytest.mark.parametrize(("value", "expected"), [
+    ("June Bill", "aaaa aaaa"),
+    ("holder-June-Bill", "holder-aaaa-aaaa"),
+    ("June_Bill", "aaaa_aaaa"),
+    ("view-statement", "view-statement"),
+    ("Next-Page", "Next-Page"),
+])
+def test_recorded_markers_mask_names(tmp_path, monkeypatch, how, value, expected):
+    def record_steps(page):
+        page.fire({"action": "click", "label": "View Statement", "tag": "button",
+                   "locator": {"how": how, "value": value}})
+
+    _, out = _session(tmp_path, monkeypatch, "", record_steps)
+
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert report["steps"][0]["locator"]["value"] == expected
+
+
+@pytest.mark.parametrize(("name", "expected"), [
+    ("June Bill.pdf", "aaaa aaaa.pdf"),
+    ("Bill, June.pdf", "aaaa, aaaa.pdf"),
+    ("View Statement.pdf", "View Statement.pdf"),
+    ("October Statement.pdf", "October Statement.pdf"),
+])
+def test_recorded_download_names_mask_names(tmp_path, monkeypatch, name, expected):
+    def record_steps(page):
+        page.fire({"action": "click", "label": "Download", "tag": "button",
+                   "locator": {"how": "role", "role": "button", "name": "Download"}})
+        page.emit("download", type("D", (), {"suggested_filename": name})())
+
+    _, out = _session(tmp_path, monkeypatch, "", record_steps)
+
+    report = json.loads(Path(out).read_text(encoding="utf-8"))
+    assert report["steps"][0]["effect"]["download_name"] == expected
+
+
+def test_the_warning_says_a_masked_label_is_masked(tmp_path, monkeypatch):
+    def record_steps(page):
+        page.fire({"action": "click", "label": "June Will", "tag": "button",
+                   "locator": {"how": "role", "role": "button", "name": "June Will"}})
+
+    said, _ = _session(tmp_path, monkeypatch, "", record_steps)
+
+    warned = [s for s in said if '"June Will"' in s]
+    assert warned and all("masked in the recording" in s for s in warned)
+    assert not any("replace it" in s for s in warned)
+
+
 @pytest.mark.parametrize("word", ["Steps", "Click", "Action", "Json"])
 def test_record_keeps_its_fields_and_actions(tmp_path, monkeypatch, word):
     def record_one_step(page):

@@ -4,6 +4,7 @@ from codecs import BOM_UTF8
 import json
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -116,6 +117,10 @@ def _login(tmp_path, monkeypatch, page, own):
     monkeypatch.setattr(app_mod.App, "page", lambda self: page)
     monkeypatch.setattr(app_mod.App, "close", lambda self: None)
     monkeypatch.setattr(app_mod.tabs, "is_own", lambda tab: own)
+    # This stand-in has no browser to pause and its goto records the call.
+    context = Mock()
+    context.new_cdp_session.return_value.send.return_value = {"frameTree": {"frame": {"id": "main"}}}
+    monkeypatch.setattr(page, "context", context, raising=False)
     app.cmd_login()
 
 

@@ -383,6 +383,32 @@ def test_a_form_listed_for_one_year_that_prints_another_goes_to_manual_review(tm
     assert app.stats["wrong_document"] == 1
 
 
+@pytest.mark.parametrize("tax_form", [False, True])
+def test_a_review_move_does_not_delete_a_replacement_at_the_source(tmp_path, monkeypatch, tax_form):
+    app = _app(tmp_path)
+    doc = _listed("2021")
+    path = tmp_path / "file.pdf"
+    path.write_bytes(b"the incoming file")
+
+    def changed(source, target, *args, **kwargs):
+        source.replace(target)
+        source.write_bytes(b"a later file")
+        raise robinhood_docs.shared_folder.ReviewSourceChanged(target)
+
+    monkeypatch.setattr(robinhood_docs.receipt_pdf, "move_to_review", changed)
+    if tax_form:
+        app._refuse_other_year(doc, path, path, "2021", "2022")
+    else:
+        app._to_review_unrecorded(doc, path, path, "Could not check this statement.",
+                                  "Unchecked", "the statement could not be checked")
+
+    assert path.read_bytes() == b"a later file"
+    kept = app.paths.manual_review / path.name
+    assert kept.read_bytes() == b"the incoming file"
+    assert app.index_csv.read_all()[-1]["PDF Full Path"] == str(kept)
+    assert app.progress.get(doc.key)["pdf_path"] == ""
+
+
 def test_a_form_saved_under_its_year_is_not_kept_again_from_an_undated_listing(tmp_path, monkeypatch):
     app = _app(tmp_path)
     saved = _listed("2022")
@@ -431,14 +457,14 @@ def test_a_form_left_under_the_name_it_was_delivered_to_is_finished_by_rename(tm
     real_replace = Path.replace
 
     def held_open(self, target):
-        if self.name.endswith(".delivering"):
+        if self.suffix == ".rht":
             raise PermissionError(32, "The file is being used by another process")
         return real_replace(self, target)
     monkeypatch.setattr(Path, "replace", held_open)
     doc = _listed("2004")
     app.download_one(_Page(), doc, storage.build_pdf_filename(doc.date, doc.summary, ""))
     monkeypatch.setattr(Path, "replace", real_replace)
-    staged = "2004-12-31 Robinhood Consolidated 1099 Tax Form.pdf.delivering"
+    staged = "2004-12-31 Robinhood Consolidated 1099 Tax Form.rht"
     assert _everything(app) == [staged]
     assert app.index_csv.read_all()[0]["PDF Filename"] == staged
 
@@ -450,7 +476,53 @@ def test_a_form_left_under_the_name_it_was_delivered_to_is_finished_by_rename(tm
     assert app.progress.get(doc.key)["pdf_path"] == row["PDF Full Path"]
 
 
-def test_a_form_that_failed_its_check_is_left_for_the_next_run(tmp_path, monkeypatch):
+@pytest.mark.parametrize("depth,limit", [(224, 240), (225, 250), (227, 240)])
+def test_a_tax_form_can_be_staged_for_retry_in_a_deep_folder(tmp_path, monkeypatch, depth, limit):
+    extra = depth - core_storage.path_length(tmp_path / "Tax Documents") - 1
+    app = _app(tmp_path / ("x" * extra), apply=True)
+    app.config["max_path_length"] = limit
+    folder = app.paths.folder_for(doc_types.TAX)
+    assert core_storage.path_length(folder) == depth
+    doc = _listed("2004")
+    name = storage.build_pdf_filename(doc.date, doc.summary, "")
+    target = folder / core_storage.fitted_name(folder, name, limit)
+
+    def locked(*args, **kwargs):
+        raise PermissionError("held open")
+
+    _fake_download(monkeypatch, FORM_2022)
+    with monkeypatch.context() as patch:
+        patch.setattr(shared_folder, "_rename_refusing", locked)
+        app.download_one(_Page(), _listed("2004"), name)
+    earlier = Path(app.index_csv.read_all()[0]["PDF Full Path"])
+    assert core_storage.path_length(earlier) <= limit
+    original = earlier.read_bytes()
+    _fake_download(monkeypatch, FORM_2004)
+
+    replace = Path.replace
+
+    def held_open(path, destination):
+        if destination == target:
+            raise PermissionError("held open")
+        return replace(path, destination)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", held_open)
+        app.download_one(_Page(), doc, name)
+
+    staged = Path(app.progress.get(doc.key)["pdf_path"])
+    assert app._already_done(doc)
+    assert staged != earlier and staged.is_file()
+    assert core_storage.path_length(staged) <= limit
+    assert not _names(app)
+    app.cmd_rename()
+    assert app.progress.get(doc.key)["pdf_path"] == str(target)
+    assert app.index_csv.read_all()[-1]["PDF Full Path"] == str(target)
+    assert target.is_file() and not staged.exists()
+    assert earlier.read_bytes() == original
+
+
+def test_a_form_that_failed_its_check_is_left_for_the_next_run(tmp_path, monkeypatch, capsys):
     """A form that fails its check goes to Manual Review, and when that move
     fails too it stays under the name it was written to beside its place,
     marked for review. Rename leaves it so, and the next run fetches the
@@ -466,15 +538,20 @@ def test_a_form_that_failed_its_check_is_left_for_the_next_run(tmp_path, monkeyp
     real_replace = shared_folder._rename_refusing
 
     def held_open(self, target):
-        if self.name.endswith(".delivering"):
+        if self.suffix == ".rht":
             raise PermissionError(32, "The file is being used by another process")
         return real_replace(self, target)
     monkeypatch.setattr(shared_folder, "_rename_refusing", held_open)
     doc = _listed("2004")
     name = storage.build_pdf_filename(doc.date, doc.summary, "")
     app.download_one(_Page(), doc, name)
+    said = capsys.readouterr().out
+    assert "It is still in the original folder" in said
+    assert "moved to manual review" not in said.lower()
     monkeypatch.setattr(shared_folder, "_rename_refusing", real_replace)
-    staged = "2004-12-31 Robinhood Consolidated 1099 Tax Form.pdf.delivering"
+    staged = "2004-12-31 Robinhood Consolidated 1099 Tax Form.rht"
+    left = app.paths.folder_for(doc_types.TAX) / staged
+    original = left.read_bytes()
     assert _everything(app) == [staged]
     assert app.progress.get(doc.key)["state"] == State.NEEDS_MANUAL_REVIEW.value
 
@@ -484,7 +561,30 @@ def test_a_form_that_failed_its_check_is_left_for_the_next_run(tmp_path, monkeyp
 
     _fake_download(monkeypatch, FORM_2004)
     app.download_one(_Page(), _listed("2004"), name)
-    assert _everything(app) == ["2004-12-31 Robinhood Consolidated 1099 Tax Form.pdf"]
+    assert _everything(app) == [name, staged]
+    assert left.read_bytes() == original
+
+
+def test_a_wrong_year_form_survives_a_failed_retry(tmp_path, monkeypatch):
+    app = _app(tmp_path)
+    _fake_download(monkeypatch, FORM_2022)
+    doc = _listed("2021")
+    name = storage.build_pdf_filename(doc.date, doc.summary, "")
+
+    def locked(*args, **kwargs):
+        raise PermissionError("held open")
+
+    monkeypatch.setattr(shared_folder, "_rename_refusing", locked)
+    app.download_one(_Page(), doc, name)
+    left = app.paths.folder_for(doc_types.TAX) / Path(name).with_suffix(".rht")
+    original = left.read_bytes()
+    assert not app._already_done(doc)
+
+    monkeypatch.setattr(site, "download_named", lambda *args, **kwargs: False)
+    app.download_one(_Page(), _listed("2021"), name)
+    assert app.stats["failed"] == 1
+    assert left.read_bytes() == original
+    assert _everything(app) == [left.name]
 
 
 def test_rename_leaves_alone_the_date_of_a_row_it_does_not_hold(tmp_path):

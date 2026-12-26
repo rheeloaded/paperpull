@@ -9,6 +9,15 @@
 # connection as wss. Nothing here needs changing. The names and the address
 # it answers to are x-names and x-address in compose.https.yaml.
 {
+	# Proxy errors can include the request URI before the panel sees it.
+	log {
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp "[?].*" ""
+			}
+		}
+	}
 	# The one port compose.https.yaml publishes.
 	https_port 8765
 	# No plain HTTP port is published, so there is nothing to send to HTTPS.

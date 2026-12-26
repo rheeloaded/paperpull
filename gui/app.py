@@ -32,6 +32,7 @@ import io
 import hashlib
 import html
 import json
+import logging
 import mimetypes
 import os
 from datetime import date, datetime, timedelta
@@ -560,6 +561,65 @@ def _run_request(body) -> dict:
         if not asked.get(key):
             raise HTTPException(400, "a run needs its %s" % key)
     return asked
+
+
+def _omit_access_query(record: logging.LogRecord) -> bool:
+    """Keep request paths in the access log without their private fields."""
+    # The formatter receives the address as a separate argument.
+    # Refuse a record in an unfamiliar format since it may carry the query.
+    if (record.msg != '%s - "%s %s HTTP/%s" %d'
+            or not isinstance(record.args, tuple) or len(record.args) != 5):
+        return False
+    client, method, target, version, status = record.args
+    if not isinstance(target, str):
+        return False
+    record.args = (client, method, target.partition("?")[0], version, status)
+    return True
+
+
+# A request target ("/path?query"), alone or inside a request line.
+_QUERIED_TARGET = re.compile(r"((?:[A-Z]+ )?/[^\s?]*)\?\S*( HTTP/[0-9.]+)?")
+
+
+def _omit_websocket_query(record: logging.LogRecord) -> bool:
+    """Keep handshake paths in the log without their private fields."""
+    if record.msg not in ('%s - "WebSocket %s" [accepted]',
+                          '%s - "WebSocket %s" 403',
+                          '%s - "WebSocket %s" %d'):
+        # The websockets library is handed this logger too, and at debug
+        # level writes the request line it was sent.
+        if isinstance(record.args, tuple):
+            if record.msg == "< GET %s HTTP/1.1":
+                record.args = tuple(a.partition("?")[0] if isinstance(a, str) else a
+                                    for a in record.args)
+            else:
+                record.args = tuple(
+                    _QUERIED_TARGET.sub(r"\1\2", a)
+                    if isinstance(a, str) and _QUERIED_TARGET.fullmatch(a) else a
+                    for a in record.args)
+        return True
+    if not isinstance(record.args, tuple) or len(record.args) < 2:
+        return False
+    client, target, *rest = record.args
+    if not isinstance(target, str):
+        return False
+    record.args = (client, target.partition("?")[0], *rest)
+    return True
+
+
+def _omit_trace_query(record: logging.LogRecord) -> bool:
+    """Keep the trace scope's query out of the log."""
+    if record.msg == "%s [%d] Started scope=%s":
+        prefix, number, scope = record.args
+        if scope.get("query_string"):
+            record.args = (prefix, number, dict(scope, query_string=b""))
+    return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_omit_access_query)
+logging.getLogger("uvicorn.error").addFilter(_omit_websocket_query)
+logging.getLogger("uvicorn.asgi").addFilter(_omit_trace_query)
+
 
 # FastAPI serves /docs, /docs/oauth2-redirect, /redoc and /openapi.json
 # unless it is told not to. /docs and /redoc load their script from
@@ -2981,6 +3041,7 @@ _TEMPLATE_SKIP = {".venv", "__pycache__", ".pytest_cache", "tests", "Backups",
 
 _PERSONAL_RUNTIME_FILES = ("config.json", "progress.json", "discovery.json",
                            "last-listing.json", "account-names.json",
+                           "resume-turns.json",
                            "panel-runs.json", "plans.json",
                            "new-this-run.txt", "run-summary.txt",
                            # ING's home account, remembered per install (#169).
@@ -5965,6 +6026,7 @@ def _start_run(app: str, account: str, action: str, scope_flags, redownload=Fals
         handed = None
         # What the run saved, read once its process has ended (below).
         saved = None
+        private_names = meta.get("script_name") == "ottonova_docs.py"
 
         def note(code, result, closed=False):
             if root is None:
@@ -5975,8 +6037,11 @@ def _start_run(app: str, account: str, action: str, scope_flags, redownload=Fals
                     "started": _RUNS.get((app, account), {}).get("started", ""),
                     "ended": datetime.now().isoformat(timespec="seconds"),
                     "exit_code": code, "closed": closed, "result": result,
-                    "scope": list(scope_flags), "redownload": bool(redownload),
-                    "saved": _saved_this_run(root, started) if saved is None else saved}
+                    "scope": list(scope_flags), "redownload": bool(redownload), "saved": []}
+                # Ottonova settlement filenames can carry medical billing
+                # details. The live file list is still used for filing.
+                if not private_names:
+                    entry["saved"] = _saved_this_run(root, started) if saved is None else saved
                 if _whole_clean_run(entry):
                     # The gaps a whole run that left nothing to take could
                     # not fill, which settles them on the home page

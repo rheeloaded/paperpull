@@ -262,11 +262,11 @@ The `.gitignore` already blocks all of the following. Do not override it.
     list's Next, the items toggle) and check every receipt control against
     the blocklist inline, since a document allowlist would refuse the paging
     they need.
-  - **Apps that click nothing at all during a run** (1822direkt, Affirm, Amazon, Amazon Visa,
+  - **Apps that click nothing at all during a run** (1&1, 1822direkt, Affirm, Amazon, Amazon Visa,
     American Express Banking, Anthem, AOK, Apple, BBVA, Cetera, CHECK24, CIBC, Citi, Cloudflare, Consorsbank,
     DKB, E-ZPass Virginia, FedEx, Fidelity, Fidelity Direct, Gap, GitHub,
-    Home Depot, ING, Invest529, IRS, Kroger, Lowe's, Marin Water, MBNA, MILITARY STAR, myPay,
-    NetBenefits, NW Natural, Office Depot, Optum Bank, Paylocity, Poppins Payroll, Portland General Electric,
+    Home Depot, Huntington Bank, ING, Invest529, IRS, Kroger, Lowe's, Marin Water, MBNA, MILITARY STAR, myPay,
+    NetBenefits, NW Natural, Office Depot, Optum Bank, ottonova, Paylocity, Poppins Payroll, Portland General Electric,
     Progressive, Raisin, Renault Bank direkt, Rocket Mortgage,
     Sam's Club, Scalable Capital, Schwab, SDG&E, Sonic, Stripe, Strike, Trade Republic, TSP, Tualatin Water, Uber, Ubiquiti Store, UKG, UPS,
     Verizon Mobile and Ziply Fiber) open the provider's
@@ -279,6 +279,12 @@ The `.gitignore` already blocks all of the following. Do not override it.
     NetBenefits and TSP, run by hand to help repair a provider, may follow up to six
     links whose whole text is a section name it knows, such as Statements or
     Documents, each through `is_safe_control()`.
+  - **ottonova cuts off the page's own writes, within the browser's
+    ordinary requests.** While it drives the tab, every write the page sends
+    to ottonova is aborted but the session's renewal, and a tab sent to
+    another site is never read. A script on ottonova's own page that used an
+    already open socket, or a service worker, is outside that, and the app
+    trusts that page's scripts as the person does when they use it.
   - **Every app has a host allowlist.** A stored or page-supplied URL that
     resolves to any other host is refused before the browser goes there.
     So is an address Python and a browser could read differently, one with

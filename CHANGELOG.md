@@ -9,8 +9,77 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- **Huntington Bank and 1&1, first shells for testers (#421, thanks
+  @sullivan190-dev, and #306, thanks @OberstK).** Add either from the panel,
+  sign in with Open sign-in window, then press Record steps (More, then Get
+  help) and make one trip to a document. The shells open the providers'
+  sites, press nothing and list or download nothing yet.
+
+- **ottonova, a German private health insurer (#320, thanks @tylerverry).**
+  Downloads settlements (Leistungsabrechnungen), corrections and cancellations,
+  and writes an index linking them to the invoices they answer.
+
 ### Fixed
 
+- Santander Bank waits for open statement requests and reports an incomplete
+  list if a request is still open after the wait.
+
+- Santander Bank reports an incomplete list if a statement list request fails,
+  is canceled, redirects away from the list, or is a refresh during a page
+  turn, or if the first page changes while the list is read. The one request a
+  page turn makes itself is no fault. A PDF request for one statement no longer
+  holds up the list.
+
+- Kaiser Permanente waits for My Documents to finish resizing before
+  changing pages or opening a document. If it cannot locate the frame
+  before a click, it rechecks the list and control for up to four seconds.
+- Run dates, providers and accounts stay out of the panel and bundled HTTPS proxy logs.
+- Ottonova keeps settlement details out of run logs, protects existing PDFs,
+  and uses its own sign-in port. Resumed runs and imported history keep
+  settlements with the right family member.
+- Ottonova refreshes its settlement index on Resume even if the list is
+  incomplete and all known PDFs are saved. Empty Ottonova previews keep Apply
+  disabled. Files can be refiled on drives that only support ordinary renames.
+- Ottonova pilot reports show which settlements need attention, including when
+  Download again saved nothing new.
+- Shared naming previews enable Apply only when a file would change. Case-only
+  refiles work on shares that only support ordinary renames.
+### Fixed
+
+- Manual Review preserves existing files and reserved names and stops if a
+  drive cannot move a file safely (#412).
+- Manual Review keeps tax forms across failed retries, respects reserved ZIP
+  names, and reports when a file stayed in its original folder (#412).
+- Robinhood tax downloads stay within the path limit, and Rename can file
+  earlier retries even when the folder left no room for the full name (#412).
+- Manual Review keeps names reserved after you move and rename the path
+  column in the index (#412).
+- Record steps writes a person's name made of listed words, "June Bill", as
+  its shape. Masked are two or more adjacent capitalized words, all capitals
+  included, joined by spaces, a hyphen, an underscore or a comma, when every
+  one is on a short list of words that are also names or is a single initial
+  written apart. Dates and month ranges, "AT&T Bill" and "E-Bill" are kept.
+  This covers control labels, options, locators (test ids, ids and name
+  attributes too) and downloaded file names. A run with any other word, such
+  as "View Bill" or "Next Page", is kept as before, so a name beside such a
+  word is kept too, as is a name in lowercase or written together.
+- **Resume with a small document limit no longer gets stuck on one document
+  (#388).** A document that could not be saved took the limit's place on
+  every run and kept others waiting. A limited Resume now puts documents an
+  earlier one already chose behind the rest and names the ones it passed
+  over. A run with no limit takes them all as before. Receipt apps' own
+  limit is unchanged.
+- comdirect's failure reports now show which filter signals stopped the PostBox
+  list and whether the page held hidden document rows.
+- E*TRADE reports how many documents the limit leaves for another run even
+  if you stop it, and how many are still to take when you stop a full run or
+  a Resume with Ctrl+C. PaperPull can use a Windows setup from WSL. Setup
+  run from WSL leaves a Windows setup unchanged and says to run it from
+  Windows.
+- Until the sign-in page's content has loaded, PaperPull stops redirects before
+  they leave the provider's allowed hosts.
 - PayPal reads date ranges without spaces and keeps German reports with
   different end times separate. After an upgrade, an expired report no
   longer causes PaperPull to skip a new report or resume the wrong one.
@@ -20,6 +89,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
   another port, and Diagnose's survey reads nothing from a tab at an address
   the app does not read, and says so instead. The detailed file and the
   screenshot Diagnose writes beside the survey are not covered yet (#431).
+- CHECK24 reads travel documents when the deep contract page redirects to
+  the same contract on the same host (#290).
+- CHECK24 refuses approval words in redirects and document routes, and does
+  not read a contract whose page asks for a code or renames itself to an
+  action. An action word inside an opaque document id no longer drops the
+  PDF (#290).
+- AOK reports more counts when it cannot recognize the open Postfach or read
+  all its pages (#303).
 
 ## [0.82.0] - 2026-12-23
 

@@ -392,6 +392,83 @@ def test_a_download_keeps_its_name_in_manual_review(tmp_path, monkeypatch, zippe
     assert review(first) == original
 
 
+def test_review_retry_skips_a_name_kept_for_another_document(tmp_path, monkeypatch):
+    sonic = fixtures(monkeypatch, "sonic", "test_bills")
+    app = sonic._app(tmp_path, monkeypatch, sonic.Page())
+    source = tmp_path / "Bill.pdf"
+    source.write_bytes(b"the incoming file")
+    target = app.paths.manual_review / source.name
+    target.write_bytes(b"already here")
+    reserved = target.with_name("Bill (2).pdf")
+    app.progress.update("another bill", {"pdf_path": str(reserved)})
+
+    kept = receipt_pdf.move_to_review(source, target, 240)
+
+    assert kept == target.with_name("Bill (3).pdf")
+    assert kept.read_bytes() == b"the incoming file" and not reserved.exists()
+    assert target.read_bytes() == b"already here" and not source.exists()
+
+
+def test_a_review_archive_skips_names_kept_by_the_index_and_progress(tmp_path, monkeypatch):
+    sonic = fixtures(monkeypatch, "sonic", "test_bills")
+    app = sonic._app(tmp_path, monkeypatch, sonic.Page())
+    source = app.paths.folder_for("Statement") / "Form.pdf"
+    with zipfile.ZipFile(source, "w") as archive:
+        archive.writestr("first.pdf", sonic.pdf())
+        archive.writestr("second.pdf", sonic.pdf())
+    incoming = source.read_bytes()
+    folder = app.paths.manual_review
+    indexed, recorded = folder / "FORM.ZIP", folder / "Form (2).zip"
+    app.index_csv.append_rows([{"PDF Filename": indexed.name, "PDF Full Path": str(indexed)}])
+    app.progress.update("another form", {"pdf_path": str(recorded)})
+    app = sonic._app(tmp_path, monkeypatch, sonic.Page())
+
+    opened = receipt_pdf.open_zip(source, app.paths.manual_review)
+
+    assert opened.pdf is None and opened.kept == folder / "Form (3).zip"
+    assert opened.kept.read_bytes() == incoming and not source.exists()
+    assert set(folder.iterdir()) == {opened.kept}
+
+
+@pytest.mark.parametrize("reordered", [False, True])
+def test_an_index_path_header_edit_keeps_its_reservations_after_restart(tmp_path, monkeypatch,
+                                                                       reordered):
+    sonic = fixtures(monkeypatch, "sonic", "test_bills")
+    app = sonic._app(tmp_path, monkeypatch, sonic.Page())
+    folder = app.paths.folder_for("Statement")
+    index_only = folder / "Index.pdf"
+    progress_only = folder / "Progress.pdf"
+    app.index_csv.append_rows([{"PDF Filename": index_only.name, "PDF Full Path": str(index_only)}])
+    app.progress.update("another bill", {"pdf_path": str(progress_only)})
+    assert storage.unique_path(folder, index_only.name) != index_only
+    path = app.index_csv.path
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        columns, first = csv.reader(f)
+    columns[columns.index("PDF Full Path")] = "My path"
+    if reordered:
+        for fields in (columns, first):
+            fields.reverse()
+    with path.open("w", encoding="utf-8-sig", newline="") as f:
+        csv.writer(f).writerows([columns, first])
+    review = app.paths.manual_review / "Review.pdf"
+    app.index_csv.append_rows([{"PDF Filename": review.name, "PDF Full Path": str(review)}])
+
+    sonic._app(tmp_path, monkeypatch, sonic.Page())
+
+    assert storage.unique_path(folder, index_only.name) == folder / "Index (2).pdf"
+    assert storage.unique_path(folder, progress_only.name) == folder / "Progress (2).pdf"
+    assert storage.unique_path(review.parent, review.name).name == "Review (2).pdf"
+
+
+def test_a_reordered_receipt_index_reserves_the_path_under_its_edited_heading(tmp_path):
+    columns = ["PDF Filename", "PDF Full Path", "Notes"]
+    path = tmp_path / "Receipt Index.csv"
+    path.write_text("PDF Filename,Notes,My path\n", encoding="utf-8")
+    row = {"PDF Filename": "Form.pdf", "PDF Full Path": str(tmp_path / "Form.pdf"), "Notes": "Held"}
+    storage.CsvFile(path, columns).append_rows([row])
+    assert storage.CsvFile(path, columns)._rows_for_names() == [row]
+
+
 def test_sharp_s_and_double_s_are_distinct_download_names(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "platform", "darwin")
     assert storage.unique_path(tmp_path, "Strasse.pdf", held={"Straße.pdf"}).name == "Strasse.pdf"

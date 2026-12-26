@@ -24,6 +24,9 @@ progress.json
 last-listing.json
 # Scalable Capital keeps one for each portfolio too (#170).
 last-listing.json.*
+# Which documents a Resume with a limit chose (#388).
+resume-turns.json
+resume-turns.json.*
 kaiser-sign-in-resume.json
 kaiser-sign-in-resume.json.*
 **/.kaiser-downloads/

@@ -1593,7 +1593,10 @@ def _set_aside(path: Path, folder=None) -> Optional[Path]:
     to .zip when it wears a PDF's name, since a file that is not a PDF
     must not. An archive already kept under that name that holds the same
     files is the same answer again, and this one goes, so a document tried
-    on every run does not pile up copies. None only when it is gone."""
+    on every run does not pile up copies. A missing archive's recorded name
+    stays taken. None only when it is gone."""
+
+    from .storage import _collision_name, _paths_for
 
     path = Path(path)
     if not path.exists():
@@ -1603,6 +1606,8 @@ def _set_aside(path: Path, folder=None) -> Optional[Path]:
     where = Path(folder) if folder is not None else path.parent
     try:
         where.mkdir(parents=True, exist_ok=True)
+        paths = _paths_for(where)
+        held = paths._recorded_names(where, "", ()) if paths is not None else None
         target = where / (path.stem + ".zip")
         original = path.lstat()
         n = 1
@@ -1612,7 +1617,8 @@ def _set_aside(path: Path, folder=None) -> Optional[Path]:
         while True:
             if not os.path.samestat(original, path.lstat()):
                 return None
-            if not os.path.lexists(target):
+            reserved = held is not None and held(_collision_name(target.name))
+            if not reserved and not os.path.lexists(target):
                 try:
                     return move_to_review(path, target, max_path_length=None)
                 except FileExistsError:

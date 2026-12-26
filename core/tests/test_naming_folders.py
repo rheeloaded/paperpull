@@ -322,14 +322,61 @@ def test_refile_refused_takes_away_the_folder_it_made(base, monkeypatch):
     old = filed(base, named(account=""))
     old.write_bytes(b"%PDF-")
 
-    def refuse(self, target):
+    def refuse(source, target, **_):
         raise PermissionError(13, "held by another program")
 
-    monkeypatch.setattr(Path, "replace", refuse)
+    monkeypatch.setattr(storage.shared_folder, "move_new", refuse)
     with pytest.raises(PermissionError):
         storage.refile(old, base, named(account="Checking 1111"), limit_for(base))
     assert old.read_bytes() == b"%PDF-"
     assert not (base / "Testco" / "Checking 1111").exists()
+
+
+def test_refile_never_replaces_a_file_that_arrives_at_the_move(base, monkeypatch):
+    old = filed(base, named(account="List Account"))
+    old.write_bytes(b"%PDF- ours")
+    replace = Path.replace
+    rename = storage.shared_folder._rename_refusing
+
+    def taken(move):
+        def move_after_another_file(source, target):
+            target.write_bytes(b"%PDF- theirs")
+            move(source, target)
+        return move_after_another_file
+
+    monkeypatch.setattr(Path, "replace", taken(replace))
+    monkeypatch.setattr(storage.shared_folder, "_rename_refusing", taken(rename))
+    with pytest.raises(FileExistsError):
+        storage.refile(old, base, named(account="Checking 1111"), limit_for(base))
+    assert old.read_bytes() == b"%PDF- ours"
+    assert (base / "Testco" / "Checking 1111" / old.name).read_bytes() == b"%PDF- theirs"
+
+
+def test_refile_moves_a_saved_file_when_the_drive_cannot_move_it_exclusively(base, monkeypatch):
+    old = filed(base, named(account="List Account"))
+    old.write_bytes(b"%PDF- ours")
+    monkeypatch.setattr(storage.shared_folder, "_move_exclusive", lambda *a, **kw: False)
+    new = storage.refile(old, base, named(account="Checking 1111"), limit_for(base))
+    assert new == base / "Testco" / "Checking 1111" / old.name
+    assert new.read_bytes() == b"%PDF- ours" and not old.exists()
+
+
+def test_refile_changes_case_on_a_drive_that_cannot_move_exclusively(base, monkeypatch):
+    old, new = base / "report.pdf", base / "Report.pdf"
+    old.write_bytes(b"%PDF- ours")
+    lstat = os.lstat
+
+    def case_insensitive_lstat(path, *args, **kwargs):
+        if os.fspath(path) == str(new):
+            path = old
+        return lstat(path, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(storage.shared_folder, "_move_exclusive", lambda *a, **kw: False)
+        m.setattr(os, "lstat", case_insensitive_lstat)
+        assert storage.refile(old, base, new.name, limit_for(base)).name == new.name
+    assert [p.name for p in base.iterdir()] == [new.name]
+    assert new.read_bytes() == b"%PDF- ours"
 
 
 def test_an_empty_folder_is_taken_away_and_nothing_else(base):

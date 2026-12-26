@@ -68,7 +68,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, List, Optional
 
-from . import shared_folder
+from . import doc_types, shared_folder
 from .characters import whole_json
 from .models import State
 from .storage import (DOCUMENT_KEY_COLUMN, FileName, FlatRoot, JsonStore, _collision_name,
@@ -138,6 +138,7 @@ class Result:
     # Each folder a rename made for a pattern's folders, the outermost first,
     # so one left with nothing in it can be taken away (tidy).
     made: list = field(default_factory=list)
+    proposed: int = 0
 
 
 # Why a row naming something on disk is left out of a rename, when that
@@ -165,32 +166,48 @@ def held_document(text: str, folders) -> Optional[Path]:
 
 def held_row(row: dict, folders, path_key: str = "PDF Full Path") -> Optional[Path]:
     """held_document for a row of an index, which also holds a PDF still
-    under the name it was written to beside its place, ending
-    ".pdf.delivering", when the row says it was saved. Robinhood records a
-    tax form so when moving it into place fails, for Rename to finish. It
-    also leaves a form that failed its check so, when moving that one to
-    Manual Review fails, and that row says it needs review.
+    under the name it was written to beside its place, when the row says
+    it was saved. Robinhood records a tax form so when moving it into place
+    fails, for Rename to finish. A form that failed its check can also
+    stay staged when its move to Manual Review fails. Its row says it
+    needs review.
 
     It also holds a PDF Rename left under the temporary name it gives a file
     trading names with others (apply), ending ".pdf.renaming" and perhaps a
     number. Rename points a row there when the file's own name holds another
     file by then, and the next Rename finishes it. Left out as not held, it
     stayed there for good."""
-    return _held_row(row, _real(folders), path_key)
-
-
-def _held_row(row: dict, real_folders: List[Path],
-              path_key: str = "PDF Full Path") -> Optional[Path]:
-    saved = (row.get("Processing Status") or "").strip().lower() == "completed"
-    return _held(row.get(path_key), real_folders, staged=saved, aside=True)
+    return _held(row.get(path_key), _real(folders), row)
 
 
 # The temporary name apply gives a file trading names with others
 # (_rename_ring), once or, for a file put aside again, more than once.
 _ASIDE = re.compile(r"\.pdf(\.renaming\d*)+$")
+# Robinhood stages a tax form under an ending as short as .pdf. Older
+# versions added .delivering and sometimes a number after .pdf.
+TAX_STAGE = ".rht"
+_STAGED_PDF = re.compile(r"\.pdf(?: \([0-9]+\))?\.delivering\Z")
 # What a document ends in. A Wealthfront tax form can come with a workbook or
 # a table beside its PDF, and those go where the PDF goes (_invoices_alone).
 VALID_DOC_EXTS = (".pdf", ".xls", ".xlsx", ".csv")
+
+
+def _staged_pdf(path: Path, row: dict) -> bool:
+    if _text(row.get("Processing Status")).lower() != "completed":
+        return False
+    name = path.name.lower()
+    if _STAGED_PDF.search(name):
+        return True
+    if _text(row.get("Category")) != doc_types.TAX:
+        return False
+    if name.endswith(TAX_STAGE):
+        return True
+    # In a deep folder the old name could lose .pdf altogether. Check the
+    # file itself, leaving delivery's hidden temporary files alone.
+    if name.endswith(".delivering") and not name.startswith("."):
+        with shared_folder.open_to_read(path, "rb") as f:
+            return b"%PDF-" in f.read(64)
+    return False
 
 
 def _real(folders) -> List[Path]:
@@ -229,22 +246,19 @@ def _flat(folder) -> bool:
     return isinstance(folder, FlatRoot) or callable(getattr(folder, "holds", None))
 
 
-def _held(text: str, real_folders: List[Path], staged: bool = False,
-          aside: bool = False) -> Optional[Path]:
-    """held_document, with the folders already found where they really are,
-    with `staged` a PDF under its staging name as well, and with `aside` one
-    under Rename's temporary name. Kroger hands it a record's path, and one
-    that is not text holds nothing (_text)."""
+def _held(text: str, real_folders: List[Path], row: Optional[dict] = None) -> Optional[Path]:
+    """held_document with the folders already resolved. Only an index row
+    can hold a file under a staging name or Rename's temporary name."""
     text = _text(text)
     if not text:
         return None
-    ends = VALID_DOC_EXTS + (".pdf.delivering",) if staged else VALID_DOC_EXTS
     try:
         path = Path(text).resolve()
         name = path.name.lower()
-        held = ((name.endswith(ends) or (aside and _ASIDE.search(name))) and path.is_file()
-                and not Path(text).is_symlink()
-                and _in_held_folder(path, real_folders))
+        held = (path.is_file() and not Path(text).is_symlink()
+                and _in_held_folder(path, real_folders)
+                and (name.endswith(VALID_DOC_EXTS)
+                     or (row is not None and (_ASIDE.search(name) or _staged_pdf(path, row)))))
     except (OSError, RuntimeError, ValueError):
         return None
     return Path(text) if held else None
@@ -506,7 +520,7 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
                                           reason="its file could not be looked at (%s)"
                                                  % (e.strerror or type(e).__name__)))
                     continue
-        if on_disk and _held_row(row, inside, path_key) is None:
+        if on_disk and _held(raw, inside, row) is None:
             changes.append(Change(row, old_path, old_name, reason=NOT_HELD))
             continue
         try:
@@ -2053,10 +2067,11 @@ def run_for(app, apply_changes: bool = False, say=print,
                   or (c.reason or "").startswith("its destination could not be read"))
 
     if not apply_changes:
-        if any(c.renaming for c in changes):
+        proposed = sum(c.renaming for c in changes)
+        if proposed:
             say("")
             say("Nothing has been changed. Run this again with --apply to do it.")
-        return Result()
+        return Result(proposed=proposed)
     if not any(c.renaming and c.new_path for c in changes):
         return Result(failed=blocked)
 
