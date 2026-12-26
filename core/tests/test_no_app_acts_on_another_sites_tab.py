@@ -69,6 +69,9 @@ HELD = {
     ("anthem", "_save_collected"):
         "apps/anthem/tests/test_resume_with_no_tab_open.py::"
         "test_a_member_document_is_never_fetched_from_a_tab_off_anthem",
+    ("ing", "process"):
+        "apps/ing/tests/test_manual_period.py::"
+        "test_filtered_group_stops_if_the_holder_leaves_ing",
 }
 
 

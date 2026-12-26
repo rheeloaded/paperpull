@@ -177,7 +177,8 @@ def test_the_failure_file_has_a_journal_even_when_nothing_was_saved(entry):
     checkpoint as the run gives up makes it, and records the page's state
     at that moment."""
     m = re.search(r"def write_failure\(self.*?(?=\n    def )", source(entry), re.S)
-    assert m and 'self.journal.checkpoint("when the run gave up")' in m.group(0)
+    assert m and re.search(r'self\.journal\.checkpoint\("when the run gave up"(?:, page=page)?\)',
+                           m.group(0))
     assert m.group(0).index("when the run gave up") < m.group(0).index(
         "failure.write_failure(")
 

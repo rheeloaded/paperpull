@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import storage  # noqa: F401  binds this provider's AppSpec
 import ing_site as site
+from supervised_page import FIELDS
 from paperpull_core import redact
 
 pw_api = pytest.importorskip("playwright.sync_api")
@@ -121,12 +122,16 @@ class Site:
             % (kind, subject, date, version, account, n)
             for n, (kind, subject, date) in enumerate(DOCS[account]))
         notice = "" if rows else "Zu Ihrer Suche können keine Dokumente angezeigt werden"
+        # These original tests exercise tab navigation and row parsing, not
+        # the holder's filter response. The fixture supplies a maximum-filter
+        # list; the real response observer is tested in the supervised browser suite.
+        fields = "".join('<input name="%s" value="%s">' % item for item in FIELDS.items())
         return ('<html><body><nav><a href="/app/obligo">Meine Konten</a>'
-                '<a href="/app/postbox/postbox_archiv">Archiv</a></nav><main>%s'
+                '<a href="/app/postbox/postbox_archiv">Archiv</a></nav><main>%s%s'
                 '<div class="ibbr-table-wrapper-postbox">%s%s</div></main>'
                 '<script>window.clicked = false; document.addEventListener("click",'
                 ' () => { window.clicked = true; }, true);</script></body></html>'
-                % (bar, rows, notice))
+                % (fields, bar, rows, notice))
 
 
 @pytest.fixture
@@ -134,9 +139,14 @@ def bank(monkeypatch):
     monkeypatch.setattr(redact, "_PRIVATE_WORDS", [])
     made = Site()
     state = {"version": 0}
+    # These tests exercise account traversal with the default range.
+    def read_default(page, tab, source, *, required, scroll):
+        return None, site._look(page, scroll)
+
+    monkeypatch.setattr(site, "_manual_refresh", read_default)
     with pw_api.sync_playwright() as driver:
         browser = driver.chromium.launch(headless=True, args=ARGS)
-        context = browser.new_context()
+        context = browser.new_context(service_workers="block")
 
         def answer(route):
             url = urlsplit(route.request.url)
@@ -175,6 +185,12 @@ def listing(bank):
     return site._all_rows(bank.tab_page, {"read_archive": False}, fresh=True)
 
 
+def download_child(bank, out, numbered):
+    return site.download_document(bank.tab_page, "Kontoauszug 02/2031", "2031-02-28", out,
+                                  category=site.ACCOUNT, number_rows=numbered,
+                                  config={"read_archive": False}, tab="Mia Muster")
+
+
 @pytest.mark.parametrize("mark", ["class", "aria-selected", "aria-current", "superset"])
 def test_each_accounts_rows_are_read_behind_its_own_tab(bank, mark):
     bank.mark = mark
@@ -205,9 +221,7 @@ def test_a_childs_document_is_fetched_from_its_own_tab(bank, tmp_path):
             seen[k] = seen.get(k, 0) + 1
         return numbers
 
-    saved = site.download_document(bank.tab_page, "Kontoauszug 02/2031", "2031-02-28", out,
-                                   category=site.ACCOUNT, number_rows=numbered,
-                                   config={"read_archive": False}, tab="Mia Muster")
+    saved = download_child(bank, out, numbered)
     assert saved and b"document acct1doc0" in out.read_bytes()
     assert bank.tab_page.evaluate("window.clicked") is False
 
@@ -370,9 +384,7 @@ def test_a_childs_document_is_fetched_from_its_tab_beside_a_section_switch(bank,
             seen[k] = seen.get(k, 0) + 1
         return numbers
 
-    saved = site.download_document(bank.tab_page, "Kontoauszug 02/2031", "2031-02-28", out,
-                                   category=site.ACCOUNT, number_rows=numbered,
-                                   config={"read_archive": False}, tab="Mia Muster")
+    saved = download_child(bank, out, numbered)
     assert saved and b"document acct1doc0" in out.read_bytes()
     assert not section_followed(bank)
     assert bank.tab_page.evaluate("window.clicked") is False

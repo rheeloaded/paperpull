@@ -1084,6 +1084,42 @@ def test_a_stop_out_of_a_download_stops_the_loop_at_once(name, stop, tmp_path, m
                         "page": lambda *a, **k: page}.items():
         monkeypatch.setattr(app, attr, value, raising=False)
     docs = two_documents(mod, app.config)
+    if name == "ing":
+        # ING's download loop requires a complete current discovery and a
+        # newly confirmed list. Simulate only the browser observations;
+        # keep the real discovery, numbering, grouping and batch guards.
+        app.config["read_archive"] = False
+        page.url = mod.site.URLS["documents"] + "?fixture"
+        identity = ((), None)
+        raw = {"table_present": True, "settled": True, "truncated": False,
+               "pagination": 0, "empty": False,
+               "rows": [dict(kind="", subject=d.title, date=d.date, unread=False,
+                             hrefs=[page.url + "-download-" + str(i)])
+                        for i, d in enumerate(docs)]}
+
+        element = MagicMock()
+        element.evaluate.return_value = False
+
+        def observe_filter(*args, required, scroll):
+            return dict(identity=identity, origin=1, page_url=page.url,
+                        element=element, filtered=True), raw
+
+        for attr, value in {
+            "_accounts": lambda page, source, *, require_readable=False: [""],
+            "_manual_view_matches": lambda *a: True,
+            "_manual_refresh": observe_filter,
+            "_manual_identity": lambda *a: identity,
+            "_document_origin": lambda *a: 1,
+            "_filter_is_max": lambda *a: True,
+            "_look": lambda *a: raw,
+        }.items():
+            monkeypatch.setattr(mod.site, attr, value)
+        rows = mod.site.collect_documents(page, config=app.config)
+        assert len(rows) == len(docs)
+        for row, (occurrence, sure) in zip(rows, app._numbered(rows)):
+            app._record_statement_doc(row, occurrence, sure)
+        docs = app._select()
+        assert len(docs) == 2
     with pytest.raises(SystemExit) as end:
         app.process(docs)
     assert taken == [docs[0].key], "%s went on past a %s" % (name, stop)

@@ -15,6 +15,7 @@ import csv
 import json
 import re
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -28,6 +29,7 @@ import ing_docs as docs
 import ing_site as site
 from paperpull_core import renaming
 from paperpull_core import storage as core_storage
+from paperpull_core.run_reporting import MARK_ENV, PREFIX, ListNotRead
 
 from test_a_run_against_the_postfach import (ARCHIVE, LISTS, POSTBOX, Bank, Home, statement,
                                               tax, whose, pdf_of)
@@ -100,6 +102,8 @@ class TabbedBank(Bank):
         self.answer = None
 
     def goto(self, url, **kw):
+        if self.list_session is not None:
+            return super().goto(url, **kw)
         m = TAB_HREF.search(urlsplit(url).query) if urlsplit(url).query else None
         area = site._list_area(url)
         if m and area:
@@ -265,6 +269,139 @@ def three_accounts(home):
     b.by_account[LEO]["postbox"] = [statement("L1", 1), statement("L2", 2)]
 
 
+@pytest.mark.parametrize("ambiguous", [False, True])
+def test_default_range_downloads_when_the_holder_leaves_the_filter_alone(home, monkeypatch, ambiguous):
+    three_accounts(home)
+    if ambiguous:
+        home.bank.bars = 2
+    home.bank.apply_filter = False
+    observe = home.bank.expect_response
+
+    @contextmanager
+    def observe_with_other_traffic(predicate, timeout):
+        from supervised_page import Request
+
+        with observe(predicate, timeout) as pending:
+            yield pending
+            request = Request(home.bank.url, home.bank.main_frame)
+            request.post_data = "poll=1"
+            home.bank.listeners["request"](request)
+
+    monkeypatch.setattr(home.bank, "expect_response", observe_with_other_traffic)
+    code, said = home.run_all()
+    assert code == 0, said
+    assert sorted(home.files().values()) == (
+        ["O1", "O2", "O3"] if ambiguous else ["L1", "L2", "M1", "M2", "O1", "O2", "O3"])
+    assert ("Only the account the Postbox opens on was read" in said) == ambiguous
+
+
+def test_a_filtered_postbox_can_be_downloaded_with_the_default_archive(home, monkeypatch):
+    three_accounts(home)
+    observe = home.bank.expect_response
+
+    def filter_postbox_only(predicate, timeout):
+        home.bank.apply_filter = site._list_area(home.bank.url) == "postbox"
+        return observe(predicate, timeout)
+
+    monkeypatch.setattr(home.bank, "expect_response", filter_postbox_only)
+    code, said = home.run_all()
+    assert code == 0, said
+    assert sorted(home.files().values()) == ["L1", "L2", "M1", "M2", "O1", "O2", "O3"]
+    assert {area for area, _ in home.bank.manual_filters} == {"postbox"}
+
+
+def test_a_new_child_tab_cannot_claim_the_home_folder_during_filter_confirmation(home, monkeypatch):
+    home.configure(home_account_folder="Family", read_archive=False)
+    home.bank.by_account[OWN]["postbox"] = [statement("O1")]
+    activate = site.activate_guarded_download_area
+
+    def add_child(page, *args):
+        page.accounts.append("Family")
+        return activate(page, *args)
+
+    monkeypatch.setattr(site, "activate_guarded_download_area", add_child)
+    _code, said = home.run_all()
+
+    assert isinstance(home.stopped, ListNotRead), said
+    assert home.bank.fetched == []
+    assert home.files() == {}
+    assert not home.listed_whole()
+
+
+def test_home_only_fallback_leaves_resume_with_an_incomplete_listing(home):
+    three_accounts(home)
+    home.bank.bars = 2
+
+    code, said = home.run_all()
+    assert code == 0 and isinstance(home.stopped, ListNotRead), said
+    assert sorted(home.files().values()) == ["O1", "O2", "O3"]
+    assert "Discovery partial." in said
+    assert not home.listed_whole()
+
+    _code, said = home.run("--resume")
+    assert isinstance(home.stopped, ListNotRead), said
+    assert home.bank.fetched == []
+
+
+@pytest.mark.parametrize("flags", [("--all", "--yes"), ("--pilot",)], ids=["all", "pilot"])
+def test_a_failed_home_download_keeps_its_status_with_a_partial_list(home, monkeypatch, flags):
+    home.configure(read_archive=False)
+    home.bank.bars = 2
+    home.bank.by_account[OWN]["postbox"] = [statement("O1")]
+    home.bank.answer_with["O1"] = "failed"
+    mark = "a" * 32
+    monkeypatch.setenv(MARK_ENV, mark)
+
+    code, said = home.run(*flags)
+
+    assert home.bank.fetched
+    assert home.files() == {}
+    assert home.failed()
+    result = json.loads(said.split(PREFIX + mark + " ", 1)[1])
+    assert result["failed"] == result["stopped"] == result["list_not_read"] == 1
+    assert not home.listed_whole()
+    assert code == 1
+
+
+def test_a_failed_home_download_on_resume_keeps_its_status_with_a_partial_list(home, monkeypatch):
+    home.configure(read_archive=False)
+    home.bank.bars = 2
+    home.bank.by_account[OWN]["postbox"] = [statement("O1")]
+    home.bank.answer_with["O1"] = "failed"
+    code, said = home.run("--pilot")
+    assert code == 1, said
+    mark = "b" * 32
+    monkeypatch.setenv(MARK_ENV, mark)
+    home.bank.fetched.clear()
+
+    code, said = home.run("--resume")
+
+    assert home.bank.fetched
+    assert home.files() == {}
+    result = json.loads(said.split(PREFIX + mark + " ", 1)[1])
+    assert result["failed"] == result["stopped"] == result["list_not_read"] == 1
+    assert not home.listed_whole()
+    assert code == 1
+
+
+def test_an_empty_home_only_fallback_reports_an_unread_list(home, monkeypatch):
+    home.configure(read_archive=False)
+    home.bank.bars = 2
+    home.bank.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    home.bank.by_account[MIA]["postbox"] = [statement("M1", 2)]
+    mark = "a" * 32
+    monkeypatch.setenv(MARK_ENV, mark)
+
+    code, said = home.run_all("--start-date", "2026-02-01", "--end-date", "2026-02-28")
+
+    assert code == 0, said
+    assert "Discovery partial." in said
+    assert not home.listed_whole()
+    result = json.loads(said.split(PREFIX + mark + " ", 1)[1])
+    assert result["new_files"] == 0
+    assert result["stopped"] == result.get("list_not_read") == 1, result
+
+
 def names_said(text: str) -> list:
     low = text.lower()
     return [n for n in (OWN, MIA, LEO, "Muster", "Mia", "Leo") if n.lower() in low]
@@ -309,6 +446,7 @@ def test_two_accounts_with_one_document_alike_each_keep_their_own(home):
 def test_documents_saved_before_tabs_are_neither_fetched_again_nor_renamed(home):
     """An install that read only the first account (every run before #169),
     then the same Postbox with the children's tabs beside it."""
+    home.bank.apply_filter = False
     accounts = home.bank.accounts
     home.bank.accounts = [OWN]
     home.bank.by_account[OWN]["postbox"] = [statement("O1", 1), statement("O1b", 1)]
@@ -781,7 +919,9 @@ def test_after_a_tab_was_followed_a_list_with_no_tabs_is_not_read_as_yours(home)
         bank.bars = 0
     b.at_fetch["M1"] = tabs_gone
     home.run("--resume")
-    assert "M1" in home.files().values()
+    assert home.stopped is not None and not home.listed_whole()
+    assert b.fetched == ["M1"]
+    assert home.files() == {} and home.held() == {}
     assert "O1" not in home.files().values() and "O1" not in b.fetched
 
 
@@ -1548,6 +1688,35 @@ def test_the_failure_file_counts_empty_and_count_only_labels_and_alike_rows(home
     assert (tabs["button_links"], tabs["button_rows"], tabs["script_links"]) == (3, 1, 2)
 
 
+def test_first_discovery_uses_home_with_existing_marked_row_hint(home):
+    _marked_row_page(home)
+    code, said = home.run("--discover")
+    assert code == 0, said
+    assert "One of the rows of links shows exactly one link selected" in said
+    assert "read_marked_account_row" in said
+    assert not home.bank.tab_gotos and not home.bank.fetched
+    assert failure_file(home)["extra"]["tabs"]["why"] == "two rows of account tabs"
+
+
+def test_first_discovery_uses_home_without_hint_for_refused_row(home):
+    _marked_row_page(home)
+    home.bank.labels_shown = [OWN, MIA, MIA]
+    code, said = home.run("--discover")
+    assert code == 0, said
+    assert "read_marked_account_row" not in said
+    assert not home.bank.tab_gotos and not home.bank.fetched
+
+
+def test_first_discovery_uses_home_with_original_unknown_selection_code(home):
+    three_accounts(home)
+    home.bank.mark = "none"
+    code, said = home.run("--discover")
+    assert code == 0, said
+    assert "selected cannot be told" in said
+    assert failure_file(home)["extra"]["tabs"]["why"] == "selected tab not known"
+    assert not home.bank.tab_gotos and not home.bank.fetched
+
+
 # -- optional folder for the home account -------------------------------------
 
 def test_named_home_folder_keeps_each_accounts_documents_apart(home):
@@ -2186,7 +2355,7 @@ def test_named_home_folder_refuses_unreadable_account_tabs(home, reason, resume)
         home.bank.mark = reason
     if resume:
         assert home.run("--discover")[0] == 0
-        assert home.listed_whole()
+        assert not home.listed_whole()
     home.configure(home_account_folder=folder)
     code, said = home.run("--resume") if resume else home.run_all()
     assert "the ing list could not be read" in said.lower() or "list_not_read" in said, (code, said)
@@ -2227,3 +2396,64 @@ def test_named_home_folder_without_account_tabs_still_files_documents(home):
     assert code == 0 and home.listed_whole(), said
     assert len(home.files()) == 1 and next(iter(home.files())).startswith(f"Kontoauszuege/{OWN}/")
     assert home.bank.fetched == ["O1"]
+
+
+def test_a_child_list_that_cannot_be_reloaded_stops_only_that_account(home, monkeypatch):
+    home.configure(read_archive=False)
+    b = home.bank
+    # Newest first, so the child's list is taken before the home account's.
+    b.by_account[MIA]["postbox"] = [statement("M1", 3), statement("M2", 2)]
+    b.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    goto = b.goto
+
+    def stay_at_callback(address, **kwargs):
+        response = goto(address, **kwargs)
+        if b.tab_gotos and address == b.tab_gotos[-1]:
+            b.url = address
+        return response
+
+    monkeypatch.setattr(b, "goto", stay_at_callback)
+    _code, said = home.run_all()
+
+    assert sorted(home.files().values()) == ["M1", "O1"], said
+    assert "Documents left in this account's list: 1." in said
+    assert isinstance(home.stopped, ListNotRead), said
+    assert len(b.tab_gotos) == len(set(b.tab_gotos))
+    assert not home.listed_whole()
+
+
+@pytest.mark.parametrize("end", [site.SessionExpired, KeyboardInterrupt])
+def test_a_later_end_after_a_child_list_stopped_never_leaves_the_listing_whole(home, monkeypatch, end):
+    """After one account's list stopped, a sign-out or Ctrl+C in a later
+    account's list still leaves the listing noted as one that stopped
+    (review)."""
+    home.configure(read_archive=False)
+    b = home.bank
+    b.by_account[MIA]["postbox"] = [statement("M1", 3), statement("M2", 2)]
+    b.by_account[OWN]["postbox"] = [statement("O1", 1)]
+    goto = b.goto
+
+    def stay_at_callback(address, **kwargs):
+        response = goto(address, **kwargs)
+        if b.tab_gotos and address == b.tab_gotos[-1]:
+            b.url = address
+        return response
+
+    monkeypatch.setattr(b, "goto", stay_at_callback)
+    activate = site.activate_guarded_download_area
+    opened = []
+
+    def ends_at_the_second_list(*args, **kwargs):
+        opened.append(args[1:3])
+        if len(opened) == 2:
+            raise end("the session ended")
+        return activate(*args, **kwargs)
+
+    monkeypatch.setattr(site, "activate_guarded_download_area", ends_at_the_second_list)
+    try:
+        _code, said = home.run_all()
+    except KeyboardInterrupt:
+        pass
+    assert len(opened) == 2
+    assert sorted(home.files().values()) == ["M1"]
+    assert not home.listed_whole()
