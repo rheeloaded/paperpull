@@ -22,6 +22,7 @@ and download loop, in a real browser, since a blob and its tab are the
 browser's doing."""
 import base64
 import json
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -374,19 +375,52 @@ class Site:
     settle: object
 
 
-@pytest.fixture()
-def billing_site():
+@pytest.fixture(scope="module")
+def browser():
+    """One Chromium for the whole file. Each test has contexts of its own,
+    which hold its pages, cookies, storage and routes, and are closed as
+    it ends, so no test sees another's."""
     pw = pytest.importorskip("playwright.sync_api")
+    driver = pw.sync_playwright().start()
     try:
-        driver = pw.sync_playwright().start()
-        browser = driver.chromium.launch(headless=True)
+        b = driver.chromium.launch(headless=True)
     except Exception as e:
+        driver.stop()
         pytest.skip("no browser to drive, %s" % e)
+    yield b
+    b.close()
+    driver.stop()
+
+
+# How a press draws its statements when some of them come on a timer of the
+# page's own, seconds or 300 ms after the press. Every other way draws all it
+# ever draws before the press returns.
+DRAWS_LATER = {"place-late", "place-twice", "route-more", "late", "never-still"}
+# How long a finished page's list has to hold still, and how long a page that
+# shows nothing is given, both far past what such a page needs.
+STEADY_AT_ONCE, NOTHING_AFTER = 0.15, 3
+
+
+def _draws_later(html: str) -> bool:
+    """Whether the page draws anything after its press has returned. Such a
+    page keeps the app's own times, which are what its test is about."""
+    ways = json.loads(re.search(r"^const WAYS = (.*);$", html, re.M).group(1))
+    return bool(DRAWS_LATER & set(ways.values()))
+
+
+@pytest.fixture()
+def billing_site(browser, monkeypatch):
+    contexts = []
+    steady, listed = site._STEADY_SECONDS, site._LIST_SECONDS
 
     def start(html: str) -> Site:
+        later = _draws_later(html)
+        monkeypatch.setattr(site, "_STEADY_SECONDS", steady if later else STEADY_AT_ONCE)
+        monkeypatch.setattr(site, "_LIST_SECONDS", listed if later else NOTHING_AFTER)
         # His Chrome shows a statement in the tab it opens and downloads
         # nothing, so downloads are refused here, as in test_billing_blob.py.
         ctx = browser.new_context(accept_downloads=False)
+        contexts.append(ctx)
         pressed: list = []
         ctx.route("**/*", lambda r: r.abort())
         ctx.route("%s/billing" % BASE, lambda r: r.fulfill(
@@ -404,8 +438,8 @@ def billing_site():
         return Site(page=pg, pressed=pressed, settle=wait)
 
     yield start
-    browser.close()
-    driver.stop()
+    for ctx in contexts:
+        ctx.close()
 
 
 def app_on(page, tmp_path):
@@ -695,7 +729,7 @@ def test_statements_drawn_beside_another_bill_are_refused(billing_site, tmp_path
 
 
 def test_a_press_that_shows_nothing_is_said(billing_site, tmp_path):
-    """B's Bill details shows nothing in twenty seconds."""
+    """B's Bill details shows nothing in its time, three seconds here."""
     s = billing_site(billing_page({"A": "route", "B": "nothing"}))
     run(app_on(s.page, tmp_path))
     assert saved(tmp_path) == expected("A")
