@@ -1,4 +1,4 @@
-"""Which of the core suite's four runs a test file of core/tests belongs to.
+"""Which of the core suite's five runs a test file of core/tests belongs to.
 
 The core's tests run as five suites, core, core-more, core-censuses-1,
 core-censuses-2 and core-browsers. Whole, core was the longest suite on CI

@@ -64,6 +64,12 @@
 # runs' own times. Core, the longest suite at 1,309 s, is still well under
 # an average part of twelve.
 #
+# By 2026-12-26 the core suite alone took about 33 minutes, and its part
+# 42 of its 45 on main. Twelve parts planned at about 2,097 s each, past
+# the 33 minute line. So the core's main suite became two halves by name,
+# core and core-more, the file was refreshed from eight runs on main, and
+# fourteen parts plan at about 1,798 s each.
+#
 # The runner's own tests also run on Linux and macOS, and "tests" answers
 # for them too. The parts run on Windows, where the runner's POSIX branches
 # (process groups, fcntl locks, signals) never run. On 2026-10-03 one of

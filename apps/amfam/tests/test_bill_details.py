@@ -729,7 +729,7 @@ def test_statements_drawn_beside_another_bill_are_refused(billing_site, tmp_path
 
 
 def test_a_press_that_shows_nothing_is_said(billing_site, tmp_path):
-    """B's Bill details shows nothing in twenty seconds."""
+    """B's Bill details shows nothing in its time, three seconds here."""
     s = billing_site(billing_page({"A": "route", "B": "nothing"}))
     run(app_on(s.page, tmp_path))
     assert saved(tmp_path) == expected("A")
