@@ -65,6 +65,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
   attributes too) and downloaded file names. A run with any other word, such
   as "View Bill" or "Next Page", is kept as before, so a name beside such a
   word is kept too, as is a name in lowercase or written together.
+- **Resume with a small document limit no longer gets stuck on one document
+  (#388).** A document that could not be saved took the limit's place on
+  every run and kept others waiting. A limited Resume now puts documents an
+  earlier one already chose behind the rest and names the ones it passed
+  over. A run with no limit takes them all as before. Receipt apps' own
+  limit is unchanged.
 - comdirect's failure reports now show which filter signals stopped the PostBox
   list and whether the page held hidden document rows.
 - E*TRADE reports how many documents the limit leaves for another run even
@@ -72,6 +78,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   a Resume with Ctrl+C. PaperPull can use a Windows setup from WSL. Setup
   run from WSL leaves a Windows setup unchanged and says to run it from
   Windows.
+- Until the sign-in page's content has loaded, PaperPull stops redirects before
+  they leave the provider's allowed hosts.
 - PayPal reads date ranges without spaces and keeps German reports with
   different end times separate. After an upgrade, an expired report no
   longer causes PaperPull to skip a new report or resume the wrong one.

@@ -3041,6 +3041,7 @@ _TEMPLATE_SKIP = {".venv", "__pycache__", ".pytest_cache", "tests", "Backups",
 
 _PERSONAL_RUNTIME_FILES = ("config.json", "progress.json", "discovery.json",
                            "last-listing.json", "account-names.json",
+                           "resume-turns.json",
                            "panel-runs.json", "plans.json",
                            "new-this-run.txt", "run-summary.txt",
                            # ING's home account, remembered per install (#169).

@@ -1508,6 +1508,7 @@ class App:
                    if not self._already_done(d) and not self._no_longer_shared(d)]
         docs, waiting = listing.resume_batch(self, pending)
         print(f"The lists, read again, leave {len(docs)} document(s) to take.")
+        # Said first, so a stop partway through still says it (#388).
         listing.say_waiting(waiting)
         self._take(docs)
 

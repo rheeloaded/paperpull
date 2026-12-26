@@ -75,6 +75,7 @@ from time import monotonic
 from typing import List, Optional
 from urllib.parse import parse_qsl, unquote, urldefrag, urlsplit
 
+from paperpull_core import redirects
 from paperpull_core import delivery, intake
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here.
@@ -389,16 +390,7 @@ def open_sign_in(page) -> bool:
     """Meine AOK, opened in a tab this run opened itself.
     Never in a tab of the person's, which is left where they put it. True
     when the tab ended on the site."""
-    if not is_safe_url(URLS["login"]):
-        return False
-    try:
-        page.goto(URLS["login"], wait_until="domcontentloaded", timeout=30000)
-    except Exception as e:
-        log.info("sign-in page failed: %s", type(e).__name__)
-    try:
-        return is_safe_url(page.url or "")
-    except Exception:
-        return False
+    return redirects.open_sign_in(page, URLS["login"], is_safe_url)
 
 
 # ---------------------------------------------------------------------------

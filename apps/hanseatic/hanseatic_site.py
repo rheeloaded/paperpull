@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import urlsplit
 
+from paperpull_core import redirects
 from paperpull_core import intake, pressing, recorder, urls
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here.
@@ -343,16 +344,7 @@ def open_sign_in(page) -> bool:
     """Hanseatic Bank's sign-in form, opened in a tab this run opened itself.
     Never in a tab of the person's, which is left where they put it. True
     when the tab ended on the site."""
-    if not is_safe_url(URLS["login"]):
-        return False
-    try:
-        page.goto(URLS["login"], wait_until="domcontentloaded", timeout=30000)
-    except Exception as e:
-        log.info("sign-in page failed: %s", type(e).__name__)
-    try:
-        return is_safe_url(page.url or "")
-    except Exception:
-        return False
+    return redirects.open_sign_in(page, URLS["login"], is_safe_url)
 
 
 SUBTITLE = '[data-test-id="list-entry-subtitle"]'
