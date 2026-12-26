@@ -9,9 +9,30 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- **ottonova, a German private health insurer (#320, thanks @tylerverry).**
+  Downloads settlements (Leistungsabrechnungen), corrections and cancellations,
+  and writes an index linking them to the invoices they answer.
+
 ### Fixed
 
 - Run dates, providers and accounts stay out of the panel and bundled HTTPS proxy logs.
+- Ottonova keeps settlement details out of run logs, protects existing PDFs,
+  and uses its own sign-in port. Resumed runs and imported history keep
+  settlements with the right family member.
+- Ottonova refreshes its settlement index on Resume even if the list is
+  incomplete and all known PDFs are saved. Empty Ottonova previews keep Apply
+  disabled. Files can be refiled on drives that only support ordinary renames.
+- Ottonova pilot reports show which settlements need attention, including when
+  Download again saved nothing new.
+- Shared naming previews enable Apply only when a file would change. Case-only
+  refiles work on shares that only support ordinary renames.
+### Fixed
+
+- PayPal reads date ranges without spaces and keeps German reports with
+  different end times separate. After an upgrade, an expired report no
+  longer causes PaperPull to skip a new report or resume the wrong one.
 - Rename and Move keep files in their account folders and preserve the layout
   when a filename pattern reuses a former documents folder.
 
@@ -65,6 +86,17 @@ later updates from the panel.
 
 ### Fixed
 
+- Schwab keeps same-day tax forms and similarly named bank accounts apart
+  after a minimal history move. Resume warns when the first run listed
+  only one account or document type (#407).
+- Schwab tells bank accounts with the same last four digits apart and matches
+  tax forms by year. Unnamed bank accounts use Checking or Savings,
+  and gateway logs show only status and response size on errors.
+  Brokerage-only runs skip bank document requests, and stalled lists time out.
+- Schwab keeps previously saved tax forms matched by year, requests documents
+  only for selected accounts, and keeps partial runs from marking the full
+  listing complete. Stalled token refreshes time out.
+- Schwab stops and asks you to sign in again when its session prompt appears (#411).
 - AOK checks the Postfach list before each PDF, even in a single-page inbox,
   and stops if the list changed. A single-page inbox can return the same
   messages in a different order without stopping the download. Run All checks
