@@ -2452,6 +2452,52 @@ def test_a_refresh_that_finishes_as_the_list_turns_back_leaves_the_list_partial(
     assert len(listed) == 2 and listed.unread
 
 
+def test_a_lone_refresh_on_one_turn_that_changes_a_later_page_leaves_the_list_partial(
+        list_page, monkeypatch):
+    """The browser pages this list, so a turn asks nothing. A refresh that
+    comes alone as the list turns back leaves the first page as it was and
+    changes only the second, and the list is still not called whole
+    (review)."""
+    def view(first, dates):
+        rows = [{"title": "DD Combined Statement", "account": ACCOUNT, "date": date,
+                 "cells": 5, "place": i, "actions": [{"said": "Download PDF", "off": False}]}
+                for i, date in enumerate(dates)]
+        return dict(list_page.state, tables=[{"kind": site.BANK, "rows": rows, "columns": 5}],
+                    bar={"first": first}, filtered=False, further=False, pages=[], page=None)
+
+    first, second = view(1, ["11/01/2026"]), view(2, ["10/01/2026"])
+    list_page.state = first
+    request = ListRequest()
+
+    def arrows(state, way):
+        goes = (state["bar"]["first"] == 1) == (way == "next")
+        return [{"at": 0, "tag": "a", "off": not goes}]
+
+    def press(*args, **kwargs):
+        if list_page.state is first:
+            list_page.state = second
+        else:
+            # The page's own refresh, alone, as the list turns back. It
+            # adds an older statement to the second page only.
+            list_page.emit("request", request)
+            list_page.state = first
+            list_page.emit("response", SimpleNamespace(request=request, status=200))
+            list_page.emit("requestfinished", request)
+
+    held = SimpleNamespace(control=object(), css="a", what="the list's page arrow",
+                           plain=lambda: True, reached=lambda: True, let_go=lambda: None)
+    watched = SimpleNamespace(until_ended=lambda find: find, stop_if_refused=lambda name: None)
+    monkeypatch.setattr(site, "_hold", lambda page: (page.state, None))
+    monkeypatch.setattr(site, "_arrows", arrows)
+    monkeypatch.setattr(site, "_Held", lambda *args: held)
+    monkeypatch.setattr(site, "_Watched", lambda *args, **kwargs: nullcontext(watched))
+    monkeypatch.setattr(pressing, "click_when_clear", press)
+    with site._ListRequests(list_page) as heard:
+        listed = site.collect_documents(list_page, heard=heard)
+    assert heard.turns == [0, 1]
+    assert heard.overlapped_turn
+
+
 @pytest.mark.parametrize("answers", [True, False])
 def test_a_list_waits_for_a_request_that_started_as_it_opened(opened, run, monkeypatch, answers):
     extra = ("<script>fetch('%s').then(r => r.text()).then(row => "

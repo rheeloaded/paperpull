@@ -930,6 +930,8 @@ class _ListRequests:
         self.page, self.failed, self.timed_out = page, False, False
         self.new_only, self.pending, self.seen = new_only, set(), set()
         self.started, self.overlapped_turn = 0, False
+        # How many list requests each page turn made, in order.
+        self.turns = []
 
     def __enter__(self):
         self.page.on("request", self._started)
@@ -1237,10 +1239,15 @@ def _turn(page, way: str, sure: bool = True, again: bool = False, heard=None) ->
         held.let_go()
         # One request is the turn's own, where the bank pages its list, and
         # its failure is heard by itself. One open at the press or a second
-        # one is a refresh. A refresh that comes alone is told by the first
-        # page, read again at the end.
-        if heard is not None and (was_pending or heard.started - started > 1):
-            heard.overlapped_turn = True
+        # one is a refresh. So is a turn that asks when another turn did
+        # not: a list the bank pages asks on every turn and one the browser
+        # pages on none, so a lone request on one turn of several is a
+        # refresh, whichever page it changed (review). One the first page
+        # shows is also told by reading it again at the end.
+        if heard is not None:
+            heard.turns.append(heard.started - started)
+            if was_pending or heard.started - started > 1 or len(set(heard.turns)) > 1:
+                heard.overlapped_turn = True
     if goes_on or beyond or bar:
         if not sure:
             return False
