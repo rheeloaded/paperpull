@@ -421,31 +421,41 @@ def _rename_refusing(src, dst, *, write_through=False) -> None:
         raise OSError(code, os.strerror(code), str(src), None, str(dst))
 
 
-def move_new(src, dst, *, staged=True) -> None:
-    """Move to a free name on the same drive. A staged source is a temporary
-    name its caller cleans up, as delivery's is. Review moves pass staged=False
-    so they stop when the drive cannot move to a free name in one operation
-    or give the file a second name.
+def move_new(src, dst, *, staged=True, strict=False, review=False) -> None:
+    """Move a file to a name on the same drive that nothing has, and never
+    over a file that has it. FileExistsError when something does, and any
+    other OSError when it cannot be moved. The file stays at src then. A staged
+    source is a temporary name its caller cleans up, as delivery's is.
+    Review moves pass staged=False so a failure to remove src is reported,
+    and review=True so they stop when the drive cannot move to a free name
+    in one operation or give the file a second name.
 
     A drive gets the first of three ways it has. A rename that refuses a
     taken name (_rename_refusing), which a program watching the folder sees
     as a file moved in. A second name, a hard link, and the first one taken
-    away (_link_new), for NFS and others whose rename only replaces. On a
-    drive with neither, delivery still checks the name before renaming. A
-    file that comes in between can be replaced."""
+    away (_link_new), for NFS and others whose rename only replaces. A
+    review move on a drive with neither stops (ReviewMoveStopped). With
+    strict=True such a drive leaves the file where it was. Otherwise the
+    name is looked at and the file moved straight after. A saved file can
+    also move to another spelling of its own name that differs only in
+    case. A file that comes in the instant between the check and the move
+    is replaced, and such a drive offers nothing that would close it."""
     if _move_exclusive(src, dst, staged):
         return
-    if not staged:
+    if review:
         raise ReviewMoveStopped(_NO_SAFE_REVIEW_MOVE)
+    if strict:
+        raise OSError(errno.ENOTSUP, "no move that refuses a taken name")
     try:
         # Not lexists, which calls a name free when the drive did not answer.
-        os.lstat(dst)
+        there = os.lstat(dst)
     except FileNotFoundError:
-        # A file could arrive before replace. Keep moves working on drives
-        # that offer neither a refusing rename nor hard links.
-        os.replace(src, dst)
-        return
-    raise FileExistsError(errno.EEXIST, "a file has that name", str(dst))
+        pass
+    else:
+        if (staged or os.path.abspath(src).lower() != os.path.abspath(dst).lower()
+                or not there.st_ino or not os.path.samestat(os.lstat(src), there)):
+            raise FileExistsError(errno.EEXIST, "a file has that name", str(dst))
+    os.replace(src, dst)
 
 
 def _move_exclusive(src, dst, staged, *, write_through=False) -> bool:
@@ -594,7 +604,7 @@ def move_to_review(source: Path, target: Path, max_path_length=None, *, filename
             try:
                 if not copy_only:
                     try:
-                        move_new(source, target, staged=False)
+                        move_new(source, target, staged=False, review=True)
                         return target
                     except ReviewSourceChanged:
                         raise
