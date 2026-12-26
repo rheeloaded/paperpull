@@ -891,15 +891,16 @@ provider's document pages, lists what is there and downloads the PDFs.
 Banks have started warning customers not to give their login details to AI
 tools and agents, and not to let them make payments or change settings.
 That is good advice, and PaperPull is built so you never have to. You sign
-in yourself on the provider's own page, and PaperPull never sees or stores
-your password. It has no code that pays, transfers or changes a setting, so
+in yourself on the provider's own page, and PaperPull never asks for or
+stores your password. It has no code that pays, transfers or changes a setting, so
 there is nothing it could be talked into doing. Your documents are saved on
 your computer or your server and sent nowhere else.
 
 AI coding assistants help write and review PaperPull's code, and a
-volunteer may use one to build the app for a new provider. Every change is
-reviewed and tested before it ships, and none of that happens on your
-computer or with your accounts.
+volunteer may use one to build the app for a new provider. None of that is
+part of running PaperPull. Every change is reviewed and passes automated
+tests before it ships. Some provider apps have not yet been run on a real
+account, and the table of providers says which.
 
 ### Does PaperPull see or store my passwords?
 
