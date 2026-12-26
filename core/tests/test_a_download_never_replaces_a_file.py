@@ -512,3 +512,38 @@ def test_what_a_killed_run_left_goes_a_day_later_and_nothing_else_does(tmp_path,
     D._looked_through.clear()
     assert D.place(WHOLE, tmp_path / "s.pdf").ok
     assert not old.exists() and all(p.exists() for p in stays)
+
+
+def test_a_refile_on_a_link_only_drive_that_fails_is_an_error_its_app_handles(files, monkeypatch):
+    """Rename's refile moves unstaged but is no review move. On a drive with
+    links and no refusing rename, a drive that stops answering once the
+    link is made gives an OSError the app catches, never the Manual Review
+    stop (review)."""
+    no_such_rename(monkeypatch)
+    src, dst = files
+    real_link, real_lstat, linked = shared_folder.os.link, shared_folder.os.lstat, []
+
+    def link(*a, **kw):
+        real_link(*a, **kw)
+        linked.append(True)
+
+    def lstat(path, *a, **kw):
+        if linked:
+            raise OSError(errno.ESTALE, "Stale file handle")
+        return real_lstat(path, *a, **kw)
+
+    monkeypatch.setattr(shared_folder.os, "link", link)
+    monkeypatch.setattr(shared_folder.os, "lstat", lstat)
+    try:
+        shared_folder.move_new(src, dst, staged=False)
+    except SystemExit:
+        pytest.fail("a refile was stopped as a review move")
+    except OSError:
+        pass
+
+
+def test_a_review_move_on_a_drive_with_neither_way_stops(neither, files):
+    src, dst = files
+    with pytest.raises(shared_folder.ReviewMoveStopped):
+        shared_folder.move_new(src, dst, staged=False, review=True)
+    assert src.read_bytes() == WHOLE and not dst.exists()

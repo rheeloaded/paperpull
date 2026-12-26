@@ -440,7 +440,7 @@ def move_new(src, dst, *, staged=True, strict=False, review=False) -> None:
     also move to another spelling of its own name that differs only in
     case. A file that comes in the instant between the check and the move
     is replaced, and such a drive offers nothing that would close it."""
-    if _move_exclusive(src, dst, staged):
+    if _move_exclusive(src, dst, staged, review=review):
         return
     if review:
         raise ReviewMoveStopped(_NO_SAFE_REVIEW_MOVE)
@@ -458,7 +458,7 @@ def move_new(src, dst, *, staged=True, strict=False, review=False) -> None:
     os.replace(src, dst)
 
 
-def _move_exclusive(src, dst, staged, *, write_through=False) -> bool:
+def _move_exclusive(src, dst, staged, *, write_through=False, review=False) -> bool:
     """Move or raise, or False if neither exclusive operation is available."""
     try:
         if write_through:
@@ -469,7 +469,7 @@ def _move_exclusive(src, dst, staged, *, write_through=False) -> bool:
     except OSError as e:
         if isinstance(e, FileExistsError) or os.name == "nt" or e.errno not in _NO_SUCH_RENAME:
             raise
-    return _link_new(src, dst, staged)
+    return _link_new(src, dst, staged, review=review)
 
 
 class ReviewSourceChanged(OSError):
@@ -537,14 +537,16 @@ def _finish_review_move(src, dst, before, copied):
         raise error
 
 
-def _link_new(src, dst, staged) -> bool:
+def _link_new(src, dst, staged, review=False) -> bool:
     """Give the file at src the name dst as well and take src away, or False
     when the drive makes no links. Any other failure is raised, since a
     drive that only lost its answer does have them. The name is never empty and never
     replaced. A watcher sees a file created, whole from the start, and not
     one moved in or written, so one that waits for either of those finds it
-    only when it looks through the folder again."""
-    before = None if staged else os.lstat(src)
+    only when it looks through the folder again. A review move finishes
+    through _finish_review_move. Another unstaged move, Rename's refile,
+    raises an OSError its caller handles, as before (review)."""
+    before = os.lstat(src) if review else None
     try:
         # A desktop review move carries a symbolic link itself, as rename does.
         options = {"follow_symlinks": False} if not staged and os.path.islink(src) else {}
@@ -553,18 +555,25 @@ def _link_new(src, dst, staged) -> bool:
         # A network drive can make the link and lose the answer. It then
         # gives an error, or asks again and is told the name is taken, by
         # this very file.
-        if (before is not None and before.st_nlink > 1) or not _second_name(src, dst):
+        if review:
+            lost = before.st_nlink > 1 or not _second_name(src, dst)
+        else:
+            lost = not staged or not _second_name(src, dst)
+        if lost:
             if e.errno in _NO_SUCH_LINK:
                 return False
             raise
-    if before is not None:
+    if review:
         _finish_review_move(src, dst, before, before)
         return True
+    if not staged and not os.path.samestat(os.lstat(src), os.lstat(dst)):
+        raise ReviewSourceChanged()
     try:
         os.unlink(src)
     except OSError:
         # A caller that staged the file cleans up its private source.
-        pass
+        if not staged:
+            raise
     return True
 
 
