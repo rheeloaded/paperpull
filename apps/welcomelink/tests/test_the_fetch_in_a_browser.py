@@ -155,9 +155,8 @@ def test_a_redirect_is_never_asked_and_the_statement_says_why(step, where, page,
         where = "http://127.0.0.1:%d/collect" % ports[1]
     setattr(SITE, step, (302, where))
     out = tmp_path / "s.pdf"
-    with pytest.raises(site.NotSaved) as why:
+    with pytest.raises(site.Redirected):
         take(page, out)
-    assert "does not follow it" in str(why.value)
     assert asked(ports) == ([STEP] if step == "first" else [STEP, STEP])
     assert not out.exists()
 
@@ -207,3 +206,6 @@ def test_a_redirected_statement_is_marked_failed_and_the_next_one_is_tried(page,
     assert app.stats["failed"] == 2
     assert "does not follow it" in capsys.readouterr().out
     assert all("does not follow it" in rec["notes"] for rec in app.progress.data.values())
+    (failure,) = (tmp_path / "out" / "Diagnostics").glob("failure-*.json")
+    assert json.loads(failure.read_text(encoding="utf-8"))["reason"] == (
+        "the request was redirected and not followed")

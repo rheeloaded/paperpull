@@ -197,16 +197,37 @@ class ListNotRead(ListStopped):
 
 
 class NotSaved(Exception):
-    """One statement was refused for a reason a person can act on. Its words
-    are this module's own, never the page's, and the run goes on."""
+    """One statement was refused for a reason a person can act on, and the run
+    goes on. Which reason is its kind, said in WHY_NOT_SAVED's words."""
 
 
-REDIRECTED = ("WelcomeLink sent the request for this statement on to another address, "
-              "and PaperPull does not follow it there")
-OTHER_MONTH = ("WelcomeLink answered with a PDF named for another month than the one "
-               "the list shows")
-NOT_TOLD_APART = ("The list shows more than one statement with this month and title, "
-                  "and does not say which one this is")
+class Redirected(NotSaved):
+    """The portal answered with a redirect, which is never followed."""
+
+
+class OtherMonth(NotSaved):
+    """The PDF's own name is dated in another month than the row."""
+
+
+class NotToldApart(NotSaved):
+    """Several rows have the label and none has the id."""
+
+
+# What a person is told, and the short lowercase reason a failure file keeps
+# (paperpull_core.failure), by the kind of refusal.
+WHY_NOT_SAVED = {
+    "Redirected": "WelcomeLink sent the request for this statement on to another address, "
+                  "and PaperPull does not follow it there",
+    "OtherMonth": "WelcomeLink answered with a PDF named for another month than the one "
+                  "the list shows",
+    "NotToldApart": "The list shows more than one statement with this month and title, "
+                    "and does not say which one this is",
+}
+FAILURE_REASONS = {
+    "Redirected": "the request was redirected and not followed",
+    "OtherMonth": "the pdf was named for another month",
+    "NotToldApart": "the list does not say which statement this is",
+}
 
 
 def _page_stopped(stop: ListStopped) -> pressing.Stop:
@@ -374,7 +395,7 @@ def _find_row(rows, title, account, document_id, alone) -> Optional[dict]:
     statement under a new id. So with `alone`, when the app knows no other
     statement of this label, the one row that has the label is taken with
     the id it has now. With several of the label and none under the id
-    nothing says which is which, and NotSaved is raised."""
+    nothing says which is which, and NotToldApart is raised."""
     alike = [r for r in rows if r["title"] == title
              and (not account or r["account"] == account)]
     match = [r for r in alike if document_id and r["document_id"] == document_id]
@@ -383,7 +404,7 @@ def _find_row(rows, title, account, document_id, alone) -> Optional[dict]:
     if alone and len(alike) == 1:
         return alike[0]
     if len(alike) > 1:
-        raise NotSaved(NOT_TOLD_APART)
+        raise NotToldApart()
     return None
 
 
@@ -392,7 +413,7 @@ def download_document(page, title, date, out_path, occurrence=0, account="",
     """Save one statement to out_path, and answer the id it was saved under,
     or "" when nothing was saved. The row is found again on the open page
     (_find_row), so a list that changed since Discover never saves the wrong
-    statement. Raises NotSaved with a plain reason."""
+    statement. Raises NotSaved, whose kind is the reason."""
     from paperpull_core import intake, shared_folder
     if not is_safe_url(page.url or ""):
         return ""
@@ -418,14 +439,14 @@ def download_document(page, title, date, out_path, occurrence=0, account="",
         if err == "signed-out" or (err == "no-pdf" and looks_signed_out(page)):
             raise SessionExpired()
         if err == "redirect":
-            raise NotSaved(REDIRECTED)
+            raise Redirected()
         return ""
     # The PDF's own name carries its date. One of another month is not the
     # statement asked for, and is never saved under this month. A name with
     # no date to read says nothing either way.
     named = statement_date_from_name(got.get("name", ""))
     if named and named[:7] != row["period"]:
-        raise NotSaved(OTHER_MONTH)
+        raise OtherMonth()
     data = intake.decode(got["b64"])
     if b"%PDF-" not in data[:1024]:
         log.info("statement answer was not a PDF (%d bytes)", len(data))

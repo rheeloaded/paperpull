@@ -250,10 +250,10 @@ def test_the_statement_date_comes_from_the_pdf_name_only():
                          ids=["another month", "another year"])
 def test_a_pdf_named_for_another_month_is_not_saved_under_this_one(name, tmp_path):
     out = tmp_path / "s.pdf"
-    with pytest.raises(site.NotSaved) as why:
+    with pytest.raises(site.OtherMonth):
         site.download_document(Page(fetched=_ok_fetch(name=name)), "2026 October - Monthly Statement",
                                "2026-10-01", out, account="5432", document_id=G3)
-    assert "another month" in str(why.value) and not out.exists()
+    assert not out.exists()
 
 
 @pytest.mark.parametrize("name", ["123456789012345678901_10-28-26.pdf", "statement.pdf", ""],
@@ -485,6 +485,16 @@ def test_all_goes_on_after_yes_or_with_the_flag(tmp_path, monkeypatch):
     assert page.fetch_args == [G1] and len(asked) == 1
     _app(tmp_path / "flag", monkeypatch, page, "--all", "--yes").cmd_run("all")
     assert page.fetch_args == [G1, G1] and len(asked) == 1
+
+
+def test_every_reason_a_statement_is_refused_reaches_the_failure_file(tmp_path):
+    from paperpull_core import failure
+    kinds = {kind.__name__ for kind in site.NotSaved.__subclasses__()}
+    assert set(site.WHY_NOT_SAVED) == set(site.FAILURE_REASONS) == kinds
+    for why in site.FAILURE_REASONS.values():
+        path = failure.write_failure(tmp_path, "all", step="capture the document", reason=why,
+                                     provider="WelcomeLink", say=lambda *a, **k: None)
+        assert json.loads(Path(path).read_text(encoding="utf-8"))["reason"] == why
 
 
 def test_nothing_a_person_reads_says_the_app_is_not_built():

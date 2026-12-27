@@ -511,14 +511,15 @@ class App:
         # With one statement of this label known, a row that alone has the
         # label is that statement, whatever id it has now.
         alone = _twins(doc.to_dict(), self.discovery.data, fields=ALIKE) == 1
-        why = ""
+        why, reason = None, "the document would not render"
         try:
             saved = site.download_document(page, doc.title, doc.date, out_path,
                                            occurrence=doc.occurrence,
                                            account=doc.account,
                                            document_id=doc.document_id, alone=alone)
         except site.NotSaved as refused:
-            saved, why = "", str(refused)
+            kind = type(refused).__name__
+            saved, why, reason = "", site.WHY_NOT_SAVED[kind], site.FAILURE_REASONS[kind]
         except site.SessionExpired:
             print("\n  !! WelcomeLink answered with a sign-in page instead of a document.")
             print("     Your session has expired. Sign in again in the open")
@@ -529,7 +530,7 @@ class App:
             self._record(doc, State.FAILED,
                          notes=why or "Could not capture the document PDF")
             self._write_row(doc, "Capture failed", State.FAILED.value)
-            self.write_failure('capture the document', why or 'the document would not render')
+            self.write_failure('capture the document', reason)
             self.stats["failed"] += 1
             if why:
                 print(f"  !! {why}.")
