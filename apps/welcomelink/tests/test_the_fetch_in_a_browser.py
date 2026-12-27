@@ -2,9 +2,10 @@
 
 The other tests answer the page's fetch themselves, so none of them sees which
 addresses the browser asks. Here the portal is a made-up site on this machine
-that writes down every request. It answers a statement the way the portal does,
-a Generating Document page whose script moves on to a second step, and that
-step's page names the PDF. A redirect, to a page of the same site or to another
+that writes down every request. It answers a statement with a Generating
+Document page whose script moves on to a second step, and that step's page
+names the PDF. That second step is assumed here, since no one has yet seen
+whether the portal names the PDF there or sends a redirect to it. A redirect, to a page of the same site or to another
 one, must never be asked, and a sign-in page in place of an answer stops the run.
 
 Every host name but this machine fails to resolve, so nothing reaches
