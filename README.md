@@ -89,7 +89,7 @@ is held back from the free build. See [Support](#support).
 
 One hundred three providers are supported today.
 Eighteen more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
-Hanseatic Bank, Republic Services, comdirect, AOK, CHECK24, BW-Bank, norisbank and Municipal Online Payments, are built and
+Hanseatic Bank, Republic Services, comdirect, AOK, CHECK24, BW-Bank, norisbank, WelcomeLink and Municipal Online Payments, are built and
 waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/28),
 [#45](https://github.com/rheeloaded/paperpull/issues/45),
 [#53](https://github.com/rheeloaded/paperpull/issues/53),
@@ -105,6 +105,7 @@ waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/2
 [#290](https://github.com/rheeloaded/paperpull/issues/290),
 [#173](https://github.com/rheeloaded/paperpull/issues/173),
 [#294](https://github.com/rheeloaded/paperpull/issues/294),
+[#456](https://github.com/rheeloaded/paperpull/issues/456),
 [#462](https://github.com/rheeloaded/paperpull/issues/462), Trade Republic and Raisin have no issue yet), and CIBC,
 MBNA, Progressive, Office Depot, Sam's Club, Rocket Mortgage, Huntington Bank
 and 1&1 are first shells waiting for a tester to Record a trip to a document
@@ -250,6 +251,7 @@ and 1&1 are first shells waiting for a tester to Record a trip to a document
 | [`walmart`](apps/walmart) | Walmart | United States | Receipts | Hardened against bot detection |
 | [`wellsfargo`](apps/wellsfargo) | Wells Fargo | United States | Account statements, tax documents | **Confirmed by [@appchamp](https://github.com/appchamp)** on a real account's credit card statements ([#27](https://github.com/rheeloaded/paperpull/issues/27)). Checking, savings, mortgage and tax documents are untested. Have one? [Help test it](apps/wellsfargo/README.md#help-test-it-no-programming-needed) |
 | [`wealthfront`](apps/wealthfront) | Wealthfront | United States | Statements, tax docs | |
+| [`welcomelink`](apps/welcomelink) | WelcomeLink e-Statements (FirstService Residential, Brown Community Management and other HOA managers) | United States | Statements | **Untested.** HOA e-Statements, one property per sign-in. |
 | [`ziply`](apps/ziply) | Ziply Fiber | United States | Monthly internet bills, the whole history My Account lists | **Built and run on a contributor's own account, 17 bills listed and the newest saved by a Pilot.** The page's own bill-list query asked for every bill, each PDF fetched from inside the signed-in page, nothing clicked. One account at a time |
 
 </details>
@@ -1124,10 +1126,10 @@ and [SECURITY.md](SECURITY.md).
 
 ## Status & roadmap
 
-- ✅ All **one hundred twenty-nine** apps pass their tests, the one hundred three that are
-  supported, the eighteen still waiting for a tester and the CIBC, MBNA,
+- ✅ All **one hundred thirty** apps pass their tests, the one hundred three that are
+  supported, the nineteen still waiting for a tester and the CIBC, MBNA,
   Progressive, Office Depot, Sam's Club, Rocket Mortgage, Huntington Bank and
-  1&1 shells, 69,550 of them
+  1&1 shells, 69,921 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).
