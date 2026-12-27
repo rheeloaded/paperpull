@@ -1005,7 +1005,8 @@ class App:
         differently because of this."""
         if self._journal is None:
             self._journal = Journal(getattr(self, "_work_page", None),
-                                    getattr(site, "FALLBACK", None))
+                                    getattr(site, "FALLBACK", None),
+                                    is_safe_url=site.is_safe_url)
         return self._journal
 
     def write_failure(self, step: str, reason: str, text: str = "",
@@ -1034,6 +1035,7 @@ class App:
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal,
             requests=self._requests,
+            is_safe_url=site.is_safe_url,
             provider='Santander Bank', text=text, extra=extra)
         if not path:
             return
@@ -1068,9 +1070,11 @@ class App:
         self.stats["mode"] = "diagnose"
         words = words_for('Santander Bank', site)
         page = self.page()
+        tab = tabs.TabReads(page, site.is_safe_url)
         info = {"timestamp": now_iso()}
         stopped = None
         try:
+            tab.sure()
             info["on_site"] = site.is_safe_url(page.url or "")
             info["signed_out"] = site.looks_signed_out(page)
             info["challenge"] = site.detect_security_challenge(page)
@@ -1108,6 +1112,7 @@ class App:
             info["error"] = type(e).__name__
         self._diagnose_stopped = stopped
         out = self.paths.diagnostics / "diagnose-documents.json"
+        tab.keep(info)
         write_shaped(out, info, words)
         if stopped is not None:
             pressing.say(stopped)

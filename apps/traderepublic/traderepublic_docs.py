@@ -767,7 +767,8 @@ class App:
         """The run's journal, made the first time anything writes to it."""
         if self._journal is None:
             self._journal = Journal(getattr(self, "_work_page", None),
-                                    getattr(site, "FALLBACK", None))
+                                    getattr(site, "FALLBACK", None),
+                                    is_safe_url=site.is_safe_url)
         return self._journal
 
     def write_failure(self, step: str, reason: str, text: str = "",
@@ -790,6 +791,7 @@ class App:
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal,
             requests=self._requests,
+            is_safe_url=site.is_safe_url,
             provider='Trade Republic', text=text, extra=extra)
         if not path:
             return
@@ -824,12 +826,18 @@ class App:
         self.stats["mode"] = "diagnose"
         words = words_for("Trade Republic", site)
         page = self.page()
+        tab = tabs.TabReads(page, site.is_safe_url)
         url = page.url or ""
-        info = {"timestamp": now_iso(), "signed_out": site.looks_signed_out(page),
+        # What its address alone says, then the tab itself, read only at an
+        # address this app reads (tabs.TabReads).
+        info = {"timestamp": now_iso(),
                 "on_app_host": site.is_app_url(url),
                 "on_home_page": site.is_ready_url(url),
                 "statements_read": 0}
-        if info["on_home_page"]:
+        reads = tab.reads()
+        if reads:
+            info["signed_out"] = site.looks_signed_out(page)
+        if reads and info["on_home_page"]:
             months = self.months()[:site.PROBE_MONTHS]
             asked = []
             for m in months:
@@ -856,11 +864,12 @@ class App:
             info["signed_out"] = info["signed_out"] or any(
                 a.get("signed_out") is True for a in asked)
         out = self.paths.diagnostics / "diagnose-documents.json"
+        tab.keep(info)
         write_shaped(out, info, words)
         print(f"Wrote {out}")
         print("Text that is not on PaperPull's fixed list is shown as its shape.")
-        print(f"Statements read: {shape_tree(info['statements_read'], words)}")
-        if not info["on_home_page"]:
+        print(f"Statements read: {shape_tree(info.get('statements_read', 0), words)}")
+        if not info.get("on_home_page"):
             print("No Trade Republic tab is on its home page (Boards), so nothing was asked.")
             print("Sign in at app.traderepublic.com until the home page shows, then run this again.")
         print("Attach diagnose-documents.json and the survey file beside it in the")

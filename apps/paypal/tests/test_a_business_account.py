@@ -299,6 +299,12 @@ def test_login_on_a_business_account_says_where_it_landed(paypal, tmp_path,
 def test_diagnose_on_a_business_account_loads_the_statements_address_once(paypal, tmp_path,
                                                                          monkeypatch, capsys):
     fake, context, _ = paypal
+    # The business statements page Diagnose ends on, answered here as PayPal
+    # answers it, so the tab stays at an address the app reads and the file
+    # keeps what was read of it (#453).
+    context.route(site.REPORTS_PAGE, lambda route: route.fulfill(
+        status=200, content_type="text/html",
+        body="<!doctype html><html><body><h1>Statements</h1></body></html>"))
     app = _app(tmp_path, monkeypatch, context, "--diagnose")
     app.cmd_diagnose()
     info = json.loads((app.paths.diagnostics / "diagnose-documents.json")

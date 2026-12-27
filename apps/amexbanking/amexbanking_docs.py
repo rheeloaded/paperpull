@@ -891,7 +891,8 @@ class App:
         """The run's journal, made the first time anything writes to it."""
         if self._journal is None:
             self._journal = Journal(getattr(self, "_work_page", None),
-                                    getattr(site, "FALLBACK", None))
+                                    getattr(site, "FALLBACK", None),
+                                    is_safe_url=site.is_safe_url)
         return self._journal
 
     def write_failure(self, step: str, reason: str, text: str = "",
@@ -916,6 +917,7 @@ class App:
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal,
             requests=self._requests,
+            is_safe_url=site.is_safe_url,
             provider='American Express Banking', text=text, extra=extra)
         if not path:
             return
@@ -948,9 +950,11 @@ class App:
         self.stats["mode"] = "diagnose"
         words = words_for('American Express Banking', site)
         page = self.page()
+        tab = tabs.TabReads(page, site.is_safe_url)
         info = {"timestamp": now_iso()}
         try:
             info["documents_page_found"] = site.ensure_statements(page)
+            tab.sure()
             info["url"] = page.url
             info["title"] = page.title()
             info["signed_out"] = site.looks_signed_out(page)
@@ -985,6 +989,7 @@ class App:
             info["error"] = str(e)
 
         out = self.paths.diagnostics / "diagnose-documents.json"
+        tab.keep(info)
         write_shaped(out, info, words)
         print(f"Wrote {out}")
         print("  That is the detailed file, for repairing this provider. Any word")

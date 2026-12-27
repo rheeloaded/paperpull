@@ -827,7 +827,8 @@ class App:
         make before the first failure."""
         if self._journal is None:
             self._journal = Journal(getattr(self, "_work_page", None),
-                                    getattr(site, "FALLBACK", None))
+                                    getattr(site, "FALLBACK", None),
+                                    is_safe_url=site.is_safe_url)
         return self._journal
 
     def write_failure(self, step: str, reason: str, text: str = "",
@@ -860,6 +861,7 @@ class App:
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal,
             requests=self._requests,
+            is_safe_url=site.is_safe_url,
             provider='Capital One', text=text, extra=extra)
         if not path:
             return
@@ -901,10 +903,12 @@ class App:
         self.stats["mode"] = "diagnose"
         words = words_for('Capital One', site)
         page = self.page()
+        tab = tabs.TabReads(page, site.is_safe_url)
         info = {"timestamp": now_iso()}
         try:
             found = site.goto_documents(page)
             info["documents_page_found"] = found
+            tab.sure()
             info["url"] = page.url
             info["title"] = page.title()
             info["signed_out"] = site.looks_signed_out(page)
@@ -935,11 +939,12 @@ class App:
             info["controls"] = [
                 _fixed_fields(text=c[:60], safe=site.is_safe_control(c))
                 for c in (ui.get("buttons") or [])[:60]]
-            shared_folder.write_bytes(str(self.paths.diagnostics / "diagnose-documents.png"), page.screenshot(full_page=True))
+            tab.screenshot(self.paths.diagnostics / "diagnose-documents.png")
         except Exception as e:
             info["error"] = type(e).__name__
         out = self.paths.diagnostics / "diagnose-documents.json"
         info = _fixed_fields(**info)
+        tab.keep(info)
         write_shaped(out, info, words)
         print(f"Wrote {mask_owner(str(out))}")
         print("  That is the detailed file, for repairing this provider. Any word")

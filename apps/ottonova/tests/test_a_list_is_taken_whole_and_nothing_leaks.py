@@ -277,10 +277,26 @@ def test_the_failure_file_and_survey_are_never_made_from_a_tab_off_the_site(tmp_
     got = {}
     monkeypatch.setattr(app_mod.failure, "write_survey", lambda *a, **k: got.update(k))
     app.write_survey()
-    assert got["page"] is None and got["journal"] is None
+    # The tab goes to the shared check, which reads it only on ottonova's
+    # site and writes in the survey that it was not read and why (#453).
+    assert got["page"] is off and got["journal"] is None
+    assert got["is_safe_url"] is site.is_safe_url and not site.is_safe_url(off.url)
     app._work_page = Survey()
     app.write_survey()
     assert got["page"] is not None
+
+
+def test_the_survey_of_a_tab_off_the_site_says_it_was_not_read(tmp_path):
+    app = make_app(tmp_path, "--diagnose")
+    off = Page([])
+    off.url = "https://elsewhere.example/sign-in"
+    app._work_page = off
+    app.write_survey()
+    (written,) = app.paths.diagnostics.glob("survey-*.json")
+    report = json.loads(written.read_text(encoding="utf-8"))
+    assert off.read == [] and "page" not in report and "selectors" not in report
+    assert report["extra"] == {"tab_off_the_providers_site": True,
+                               "page_not_read": "the tab was not at an address this app reads"}
 
 
 def test_diagnose_after_a_stop_off_the_site_reads_nothing_of_that_tab(tmp_path, monkeypatch):
