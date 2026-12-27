@@ -879,16 +879,9 @@ class App:
         self.stats["mode"] = "diagnose"
         words = words_for("United", site)
         page = self.page()
-        tab = tabs.TabReads(page, site.is_safe_url)
         info = {"timestamp": now_iso()}
         stopped = None
         try:
-            # Attached, the run's tab is a new one of its own and still
-            # blank, so the receipts page is opened first, as the read of
-            # the list below always opened it. A tab of another site is
-            # left where it is (united_site._open_list), and is not read.
-            site.open_receipts_page(page)
-            tab.sure()
             info["signed_out"] = site.looks_signed_out(page)
             info["documents_page_found"] = bool(site.account_tag(page))
             if not info["signed_out"]:
@@ -897,10 +890,6 @@ class App:
                 info["documents_total"] = len(site.collect_download_docs(page))
         except (site.SessionExpired, site.ListStopped) as error:
             info["error"] = type(error).__name__
-        except tabs.TabNotRead:
-            # The tab is somewhere this app does not read, and the file
-            # says so.
-            pass
         except pressing.Stop as stop:
             # A press the look would not make ends it there, and the file
             # still says what was seen and why it stopped.
@@ -908,7 +897,6 @@ class App:
             info["stopped"] = {"step": stop.step, "reason": stop.reason, "facts": stop.facts}
         self._diagnose_stopped = stopped
         out = self.paths.diagnostics / "diagnose-documents.json"
-        tab.keep(info)
         write_shaped(out, info, words)
         if stopped is not None:
             pressing.say(stopped)

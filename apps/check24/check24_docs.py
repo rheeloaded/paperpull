@@ -910,21 +910,7 @@ class App:
         info = {"timestamp": now_iso()}
         stopped = None
         page = self.page()
-        tab = tabs.TabReads(page, site.is_safe_url)
         try:
-            try:
-                # With no CHECK24 tab open the run's tab is a new one of its
-                # own and still blank, so the activities page is opened
-                # first, as the read of the list below always opened it.
-                # Never a tab of the person's (check24_site.open_activities).
-                site.open_activities(page)
-            except site.ListStopped as e:
-                # Asked to slow down. Said in the words a read of the list
-                # stopped so is said in, below.
-                info["collected"] = 0
-                info["collect_error"] = type(e).__name__
-                info["collect_guard"] = {e.guard: True}
-            tab.sure()
             info["on_site"] = site.is_safe_url(page.url or "")
             info["signed_out"] = site.looks_signed_out(page)
             # The account holder's name is never written, even where its
@@ -979,7 +965,6 @@ class App:
             info["error"] = type(e).__name__
         self._diagnose_stopped = stopped
         out = self.paths.diagnostics / "diagnose-documents.json"
-        tab.keep(info)
         write_shaped(out, info, words)
         if stopped is not None:
             pressing.say(stopped)

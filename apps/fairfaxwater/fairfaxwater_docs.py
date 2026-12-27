@@ -891,15 +891,8 @@ class App:
         self.stats["mode"] = "diagnose"
         words = words_for('Fairfax Water', site)
         page = self.page()
-        tab = tabs.TabReads(page, site.is_safe_url)
         info = {"timestamp": now_iso()}
         try:
-            # With no Fairfax Water tab open the run's tab is a new one of
-            # its own and still blank, so the billing page is opened first,
-            # as the read of the list below always opened it
-            # (fairfaxwater_site.collect_documents).
-            site.goto_documents(page)
-            tab.sure()
             info["signed_out"] = site.looks_signed_out(page)
             info["challenge"] = site.detect_security_challenge(page)
             info["mapped"] = True
@@ -928,7 +921,6 @@ class App:
         except Exception as e:
             info["error"] = str(e)
         out = self.paths.diagnostics / "diagnose-documents.json"
-        tab.keep(info)
         write_shaped(out, info, words)
         print(f"Wrote {out}")
         print("  That is the detailed file, for repairing this provider. Any word")

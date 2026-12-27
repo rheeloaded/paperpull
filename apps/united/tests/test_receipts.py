@@ -659,38 +659,6 @@ def _app(tmp_path, monkeypatch):
     return app
 
 
-def _diagnosed(tmp_path, monkeypatch, page, own):
-    app = _app(tmp_path, monkeypatch)
-    monkeypatch.setattr(site.tabs, "is_own", lambda tab: own and tab is page)
-    monkeypatch.setattr(app, "page", lambda: page)
-    app.cmd_diagnose()
-    return json.loads((app.paths.diagnostics / "diagnose-documents.json").read_text(encoding="utf-8"))
-
-
-def test_diagnose_from_the_runs_own_blank_tab_opens_the_receipts_page_and_counts(
-        tmp_path, monkeypatch, capsys):
-    """Attached, the tab a run is handed is always a new one of its own,
-    still blank (App.page). Diagnose opens the receipts page in it before it
-    asks whether the tab may be read, so it counts the receipts as it did
-    before that was asked (review of #453)."""
-    page = Page(url="about:blank")
-    info = _diagnosed(tmp_path, monkeypatch, page, own=True)
-    assert "tab_not_read" not in info, info
-    assert info["signed_out"] is False and info["documents_page_found"] is True
-    assert info["documents_total"] == 4
-    # Opened once, and the list it asked for is the one that is counted.
-    assert page.loads == 1 and page.url == SEARCH_URL and page.pressed == []
-    assert "did not read the open tab" not in capsys.readouterr().out
-
-
-def test_diagnose_opens_nothing_in_a_tab_of_another_site(tmp_path, monkeypatch, capsys):
-    page = Page(url="https://example.test/en/us/receipts")
-    info = _diagnosed(tmp_path, monkeypatch, page, own=False)
-    assert info["tab_not_read"] is True and "documents_total" not in info
-    assert page.loads == 0 and page.url == "https://example.test/en/us/receipts"
-    assert "did not read the open tab" in capsys.readouterr().out
-
-
 def test_app_names_each_receipt_by_its_number_and_resumes_cleanly(tmp_path, monkeypatch):
     app = _app(tmp_path, monkeypatch)
     page = Page()

@@ -106,9 +106,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   address the app does not read, such as a separate sign-on page or another
   site the tab has landed on. Each says that the tab was not read and why,
   no screenshot is taken, and a Diagnose that read nothing ends as Nothing
-  was read. On the provider's own pages they read what they read before,
-  and a Diagnose that starts in a new blank tab still opens the provider's
-  page first where it did before (#453).
+  was read. On the provider's own pages they read what they read before
+  (#453). The Diagnose of CHECK24, Fairfax Water and United opens the
+  provider's page from a new blank tab in the middle of its look, so its
+  detailed file still reads the tab as before, for a change of its own.
 - CHECK24 reads travel documents when the deep contract page redirects to
   the same contract on the same host (#290).
 - CHECK24 refuses approval words in redirects and document routes, and does
