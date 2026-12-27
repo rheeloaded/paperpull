@@ -201,6 +201,8 @@ class NotSaved(Exception):
 
 REDIRECTED = ("WelcomeLink sent the request for this statement on to another address, "
               "and PaperPull does not follow it there")
+OTHER_MONTH = ("WelcomeLink answered with a PDF named for another month than the one "
+               "the list shows")
 NOT_TOLD_APART = ("The list shows more than one statement with this month and title, "
                   "and does not say which one this is")
 
@@ -415,6 +417,12 @@ def download_document(page, title, date, out_path, occurrence=0, account="",
         if err == "redirect":
             raise NotSaved(REDIRECTED)
         return ""
+    # The PDF's own name carries its date. One of another month is not the
+    # statement asked for, and is never saved under this month. A name with
+    # no date to read says nothing either way.
+    named = statement_date_from_name(got.get("name", ""))
+    if named and named[:7] != row["period"]:
+        raise NotSaved(OTHER_MONTH)
     data = intake.decode(got["b64"])
     if b"%PDF-" not in data[:1024]:
         log.info("statement answer was not a PDF (%d bytes)", len(data))
