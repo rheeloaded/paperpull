@@ -34,6 +34,7 @@ from paperpull_core import browser as browser_launcher
 import municipalonlinepayments_site as site
 from paperpull_core.models import State
 from paperpull_core.keys import account_component as _account_component
+from paperpull_core.keys import told_apart as _told_apart, twins as _twins
 from paperpull_core.words import shape_tree, words_for, write_shaped
 from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, JsonStore, Paths,
                      atomic_write_text, build_pdf_filename, load_config,
@@ -59,9 +60,12 @@ class Document:
 
     def __init__(self, title="", category="", summary="", date="", period="",
                  href="", row_index=-1, confidence="", account="",
-                 date_text="", document_id="", occurrence=0, **kw):
+                 date_text="", document_id="", occurrence=0, account_mark="", **kw):
         self.title = title
         self.account = account
+        # Tells apart two accounts ending in the same four digits
+        # (municipalonlinepayments_site.account_mark).
+        self.account_mark = account_mark
         self.category = category
         self.summary = summary
         self.date = date
@@ -86,9 +90,16 @@ class Document:
 
     @property
     def key(self) -> str:
-        """TODO Distinguish even two documents of one account on one day."""
+        """Kind, date, title and account, and a number for a second bill that
+        shares all four, as a corrected bill would, or a bill of another
+        account ending in the same four digits. Which one a number names is
+        told by the bill's own numbers and its account (keys.told_apart). The
+        bill's numbers are not in the key, since nobody has seen whether the
+        portal keeps them from one sign-in to the next, and a new one must
+        not download the whole history again."""
         acct = _account_component(sanitize_component(self.account or ""))
-        return f"{self.category}:{self.date}:{sanitize_component(self.title)[:60]}:{acct}"
+        base = f"{self.category}:{self.date}:{sanitize_component(self.title)[:60]}:{acct}"
+        return base if not self.occurrence else f"{base}#{self.occurrence}"
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
@@ -96,6 +107,22 @@ class Document:
     @classmethod
     def from_dict(cls, d: dict) -> "Document":
         return cls(**d)
+
+
+# Which of several bills sharing these is which is told by their ids
+# (keys.told_apart). Every field the key is made of but the number.
+ALIKE = ("title", "date", "account", "category")
+
+
+def tidy(text) -> str:
+    return re.sub(r"\s+", " ", str(text or "")).strip()
+
+
+def listed_key(d: dict) -> str:
+    """The key of the bill a listed row names, before it is numbered. The row
+    carries its category already (App._numbered)."""
+    return Document(title=tidy(d.get("title")) or "Bill", category=d.get("category", ""),
+                    date=tidy(d.get("date")), account=tidy(d.get("account"))).key
 
 
 class App:
@@ -331,9 +358,26 @@ class App:
             return False
         return True
 
-    def _record_document(self, d: dict) -> int:
-        """Record one listed bill {title, date, account}. Returns 1 if new."""
-        title = re.sub(r"\s+", " ", (d.get("title") or "")).strip() or "Bill"
+    def _numbered(self, rows: List[dict]) -> list:
+        """Each row's number among the bills sharing its title, date, account
+        ending and kind, and whether that surely names it, as (number, sure).
+        A number stays with the bill it was given to, by the id it was saved
+        under first, and a bill of another account never takes it
+        (paperpull_core.keys.told_apart)."""
+        alike = ("title", "date", "account", "category")
+        filed = [dict(r, category=doc_types.classify_document(
+            tidy(r.get("title")) or "Bill", self.rules)[0]) for r in rows]
+        return _told_apart(filed, self.discovery.data, fields=alike,
+                           saved=self.progress.data, key_of=listed_key,
+                           distinguish_by=("account_mark",))
+
+    def _record_document(self, d: dict, occurrence: int = 0, sure: bool = True) -> int:
+        """Record one listed bill {title, date, account, document_id}. Returns
+        1 if new. A known one takes the id the list shows now, so a later
+        download never asks by one the portal has replaced. A row that cannot
+        be told apart from one saved keeps no id (keys.told_apart), so it is
+        never downloaded in its place."""
+        title = tidy(d.get("title")) or "Bill"
         if doc_types.should_skip(title, self.rules):
             self.stats["skipped_out_of_scope"] += 1
             return 0
@@ -342,11 +386,16 @@ class App:
             self.stats["skipped_out_of_scope"] += 1
             return 0
         doc = Document(title=title, category=category, summary=summary,
-                       date=(d.get("date") or "").strip(), confidence=confidence,
-                       account=re.sub(r"\s+", " ", (d.get("account") or "")).strip(),
-                       period=d.get("period", ""), document_id=d.get("document_id", ""),
-                       href=d.get("href", ""))
-        if self.discovery.get(doc.key) is not None:
+                       date=tidy(d.get("date")), confidence=confidence,
+                       account=tidy(d.get("account")), period=d.get("period", ""),
+                       document_id=d.get("document_id", "") if sure else "",
+                       account_mark=d.get("account_mark", ""),
+                       occurrence=occurrence, href=d.get("href", ""))
+        existing = self.discovery.get(doc.key)
+        if existing is not None:
+            now = {"document_id": doc.document_id, "account_mark": doc.account_mark}
+            if sure and any(existing.get(name) != value for name, value in now.items()):
+                self.discovery.update(doc.key, now, save=False)
             return 0
         rec = doc.to_dict()
         rec["state"] = State.DISCOVERED.value
@@ -366,14 +415,20 @@ class App:
         try:
             raw = site.collect_documents(page, keep=scope.period_filter(self.args, self.config),
                                          config=self.config)
+        except site.UnknownRow:
+            print("\nThe bill list could not be read whole. Transactions shows a row that")
+            print("is neither a bill nor a payment, which this app does not know yet, so")
+            print("nothing was downloaded. Please say on the provider's issue what the")
+            print("row's Description reads. Everything saved is kept.")
+            raise SystemExit(0)
         except site.ListNotRead:
             print("\nThe bill list could not be read whole.")
             print("Open Transactions for your account in the signed-in window,")
             print("then run this again. Everything saved is kept.")
             raise SystemExit(0)
         n_new = 0
-        for d in raw:
-            n_new += self._record_document(d)
+        for d, (occurrence, sure) in zip(raw, self._numbered(raw)):
+            n_new += self._record_document(d, occurrence, sure)
         self.discovery.save()
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
@@ -468,7 +523,8 @@ class App:
             self._delay()
 
     def download_one(self, page, doc: Document, filename: str):
-        """Download one bill PDF straight to its final path
+        """Download one bill PDF straight to its final path. Its row is found
+        again on the open page, and nothing is pressed
         (site.download_document)."""
         self.check_session(page)
         folder = self.paths.folder_for(doc.category)
@@ -477,11 +533,20 @@ class App:
                                distinguisher=(doc.document_id or "")[-6:])
         if out_path.name != filename:
             self.stats["duplicate_filenames"] += 1
+        # With one bill of this account and date known, a row that alone has
+        # them is that bill, whatever numbers it has now.
+        alone = _twins(doc.to_dict(), self.discovery.data,
+                       fields=ALIKE + ("account_mark",)) == 1
+        why, reason = None, "the document would not render"
         try:
             saved = site.download_document(page, doc.title, doc.date, out_path,
                                            occurrence=doc.occurrence,
                                            account=doc.account,
-                                           document_id=doc.document_id)
+                                           account_mark=doc.account_mark,
+                                           document_id=doc.document_id, alone=alone)
+        except site.NotSaved as refused:
+            kind = type(refused).__name__
+            saved, why, reason = "", site.WHY_NOT_SAVED[kind], site.FAILURE_REASONS[kind]
         except site.SessionExpired:
             print("\n  !! Municipal Online Payments answered with a sign-in page instead of a document.")
             print("     Your session has expired. Sign in again in the open")
@@ -490,12 +555,16 @@ class App:
             raise
         if not saved:
             self._record(doc, State.FAILED,
-                         notes="Could not capture the document PDF")
+                         notes=why or "Could not capture the document PDF")
             self._write_row(doc, "Capture failed", State.FAILED.value)
-            self.write_failure('capture the document', 'the document would not render')
+            self.write_failure('capture the document', reason)
             self.stats["failed"] += 1
+            if why:
+                print(f"  !! {why}.")
             print("  Could not capture this document. Nothing was saved, and the next run tries it again.")
             return
+        # The id its PDF came by, which may be newer than the one recorded.
+        doc.document_id = saved
 
         doc.pdf_path, doc.pdf_filename = str(out_path), out_path.name
         self._record(doc, State.PDF_SAVED)

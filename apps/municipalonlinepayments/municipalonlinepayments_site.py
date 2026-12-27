@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import re
+from hashlib import sha256
 from typing import List, Optional
 from urllib.parse import urlparse
 
@@ -237,8 +238,8 @@ def open_sign_in(page) -> bool:
 # no paging, and older rows sit behind a date filter this app does not use.
 #
 # This app presses nothing. It reads the rows, fetches a bill's page inside
-# the page the person left open, takes the PDF's address from it, and fetches
-# that, checking each address is the agency's own.
+# the page the person left open, checks that it shows the PDF of that same
+# bill, and fetches that.
 
 _TABLE_ID = "tbl_transaction_history_list"
 _HISTORY_PATH_RE = re.compile(r"/utilities/accounts/transactionhistory/[^/?#]+\Z", re.I)
@@ -258,6 +259,43 @@ class ListStopped(Exception):
 class ListNotRead(ListStopped):
     """The Transactions table was not there, or showed rows this app does
     not recognise, so the list is not known to be whole."""
+
+
+class UnknownRow(ListNotRead):
+    """A row is neither a bill nor a payment."""
+
+
+class NotSaved(Exception):
+    """One bill was refused for a reason a person can act on, and the run
+    goes on. Which reason is its kind, said in WHY_NOT_SAVED's words."""
+
+
+class Redirected(NotSaved):
+    """The portal answered with a redirect, which is never followed."""
+
+
+class OtherBill(NotSaved):
+    """The bill's page or its answer named the PDF of another bill."""
+
+
+class NotToldApart(NotSaved):
+    """Several rows have the bill's date and none has its numbers."""
+
+
+# What a person is told, and the short lowercase reason a failure file keeps
+# (paperpull_core.failure), by the kind of refusal.
+WHY_NOT_SAVED = {
+    "Redirected": "The portal sent the request for this bill on to another address, "
+                  "and PaperPull does not follow it there",
+    "OtherBill": "The page of this bill does not show this bill's own PDF, only another one",
+    "NotToldApart": "Transactions shows more than one bill of this date, "
+                    "and does not say which one this is",
+}
+FAILURE_REASONS = {
+    "Redirected": "the request was redirected and not followed",
+    "OtherBill": "the pdf shown was not the one of this bill",
+    "NotToldApart": "the list does not say which bill this is",
+}
 
 
 def _page_stopped(stop: ListStopped) -> pressing.Stop:
@@ -307,6 +345,13 @@ def _account_tail(account: str) -> str:
     return digits[-4:] if digits else ""
 
 
+def account_mark(account: str) -> str:
+    """A short digest that tells apart two accounts ending in the same four
+    digits, so the number itself is never kept."""
+    digits = re.sub(r"\D", "", account or "")
+    return sha256(f"{DOMAIN}\0{AGENCY}\0{digits}".encode()).hexdigest()[:8] if digits else ""
+
+
 def on_transactions(page) -> bool:
     try:
         url = page.url or ""
@@ -317,10 +362,12 @@ def on_transactions(page) -> bool:
 
 def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[dict]:
     """Every bill in the Transactions table, as {title, date, period,
-    account, document_id, bill_page}, bill_page being the bill's own page,
-    which holds the whole account number and so is never logged or kept. Fails closed: no table, a row it cannot read,
-    a bill whose page is not the agency's own, or a table with no rows at
-    all stops the run, and an empty table is never taken for 'no bills'."""
+    account, account_mark, document_id, bill_page}, bill_page being the
+    bill's own page, which holds the whole account number and so is never
+    logged or kept. Fails closed: no table, a row that is neither a bill nor
+    a payment, a bill it cannot read or whose page is not the agency's own,
+    or a table with no rows at all stops the run, and an empty table is
+    never taken for 'no bills'."""
     if page is None or not on_agency(page.url or "") or looks_signed_out(page):
         raise ListNotRead("no signed-in page of the agency's portal is open")
     if not on_transactions(page):
@@ -339,9 +386,11 @@ def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[di
         raise ListNotRead("the Transactions table shows no rows")
     docs, seen = [], set()
     for r in rows:
-        kind = (r.get("kind") or "").strip()
-        if kind.lower() != "bill":
+        kind = (r.get("kind") or "").strip().lower()
+        if kind == "payment":
             continue
+        if kind != "bill":
+            raise UnknownRow("the Transactions table shows a kind of row this app does not know")
         when = parse_date(r.get("date", ""))
         m = _VIEWBILL_RE.match(r.get("url", ""))
         if not when or m is None or m.group("agency").lower() != AGENCY:
@@ -353,32 +402,72 @@ def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[di
         if keep is not None and not keep(when[:4]):
             continue
         docs.append({"title": "Bill", "date": when, "period": when[:7],
-                     "account": _account_tail(m.group("account")), "document_id": doc_id,
+                     "account": _account_tail(m.group("account")),
+                     "account_mark": account_mark(m.group("account")), "document_id": doc_id,
                      "bill_page": BASE + m.group(0)})
     return docs
 
 
-# Fetches the bill's own page inside the page the person left open, takes the
-# address its frame shows the PDF at, and fetches that. Both must be the
-# agency's own: this origin, the agency's path, a bill page and then a bill
-# PDF. Otherwise nothing is returned.
-_FETCH_JS = r"""async ([viewbill, agency]) => {
+# Fetches the bill's own page inside the page the person left open, looks for
+# the address its frame shows this bill's PDF at, and fetches that. Both
+# addresses are worked out from the bill's row, so a link on the page to the
+# PDF of another bill is never taken, and neither is an answer from any
+# address but the one asked.
+#
+# A redirect is never followed. The browser would ask wherever it leads
+# before this could see the address, a sign-out or a payment page included,
+# and a page cannot read where an unfollowed one points. So each address is
+# asked with redirect 'manual' and mode 'same-origin', and a redirect ends
+# that bill.
+#
+# An expired session is a redirect too, and reads the same from here. So
+# after a redirect, or a bill page with no PDF on it, the open Transactions
+# page's own address is asked once more, and when that is redirected as well
+# the session is over and the run stops. A 401, or a page with a password
+# field whatever its status, says so by itself.
+_FETCH_JS = r"""async ([viewbill, agency, billPdf]) => {
   const own = (u) => u.origin === location.origin && u.pathname.toLowerCase().startsWith('/' + agency + '/');
-  const page = new URL(viewbill, location.href);
-  if (!own(page) || !/\/utilities\/accounts\/viewbill\//i.test(page.pathname)) return {err: 'off-path'};
-  const r = await fetch(page.href, {credentials: 'same-origin', redirect: 'follow'});
-  if (!own(new URL(r.url))) return {err: 'off-site'};
-  if (!r.ok) return {err: 'status', status: r.status};
+  const same = (u, v) => u.origin === v.origin
+    && (u.pathname + u.search).toLowerCase() === (v.pathname + v.search).toLowerCase();
+  const ask = (u) => fetch(u.href, {credentials: 'same-origin', mode: 'same-origin', redirect: 'manual'});
+  const moved = (r) => r.type === 'opaqueredirect' || r.redirected;
+  const signIn = (html) => !!new DOMParser().parseFromString(html, 'text/html')
+    .querySelector("input[type='password' i]");
+  const ended = async () => {
+    const list = new URL(location.pathname + location.search, location.origin);
+    if (!own(list) || !/\/utilities\/accounts\/transactionhistory\/[^\/]+$/i.test(list.pathname)) return false;
+    const r = await ask(list);
+    return moved(r) || r.status === 401 || signIn(await ppText(r));
+  };
+  const page = new URL(viewbill, location.origin);
+  const pdf = new URL(billPdf, location.origin);
+  if (!own(page) || !/^\/[a-z0-9-]+\/utilities\/accounts\/viewbill\/[0-9-]+\/\d+$/i.test(page.pathname)
+      || !own(pdf) || !/^\/[a-z0-9-]+\/utilities\/accounts\/bill\/[0-9-]+\.pdf$/i.test(pdf.pathname)) {
+    return {err: 'off-path'};
+  }
+  const r = await ask(page);
+  if (moved(r)) return {err: await ended() ? 'signed-out' : 'redirect'};
+  if (r.status === 401) return {err: 'signed-out'};
+  if (!same(new URL(r.url), page)) return {err: 'off-path'};
   const html = await ppText(r);
-  const m = html.match(/["'](\/[a-z0-9-]+\/utilities\/accounts\/bill\/[0-9-]+\.pdf\?tranId=\d+)["']/i);
-  if (!m) return {err: 'no-pdf', status: r.status};
-  const pdf = new URL(m[1], location.href);
-  if (!own(pdf)) return {err: 'off-path'};
-  const p = await fetch(pdf.href, {credentials: 'same-origin', redirect: 'follow'});
+  if (signIn(html)) return {err: 'signed-out'};
+  if (!r.ok) return {err: 'status', status: r.status};
+  const shown = [...html.matchAll(
+    /["'](\/[a-z0-9-]+\/utilities\/accounts\/bill\/[0-9-]+\.pdf\?tranId=\d+)["']/gi)]
+    .map((m) => new URL(m[1], location.origin));
+  if (!shown.length) return {err: await ended() ? 'signed-out' : 'no-pdf', status: r.status};
+  const mine = shown.find((u) => same(u, pdf));
+  if (!mine) return {err: 'other-bill'};
+  const p = await ask(mine);
+  if (moved(p)) return {err: await ended() ? 'signed-out' : 'redirect'};
+  if (p.status === 401) return {err: 'signed-out'};
+  if (!same(new URL(p.url), pdf)) return {err: 'other-bill'};
   const ct = (p.headers.get('content-type') || '').toLowerCase();
-  if (!own(new URL(p.url))) return {err: 'off-site'};
+  if (!ct.includes('pdf')) {
+    if (signIn(await ppText(p))) return {err: 'signed-out'};
+    return p.ok ? {err: 'no-pdf', status: p.status} : {err: 'status', status: p.status};
+  }
   if (!p.ok) return {err: 'status', status: p.status};
-  if (!ct.includes('pdf')) return {err: 'no-pdf', status: p.status};
   const buf = await ppRead(p);
   let s = '';
   for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
@@ -387,45 +476,80 @@ _FETCH_JS = r"""async ([viewbill, agency]) => {
 
 
 # The fetch's own refusal codes, as the fixed words a log line may say.
-_REFUSALS = {"off-site": "off site", "off-path": "off path", "no-pdf": "no PDF",
-             "status": "status"}
+_REFUSALS = {"off-path": "off path", "no-pdf": "no PDF", "status": "status",
+             "redirect": "redirect", "signed-out": "signed out", "other-bill": "another bill"}
+
+
+def _bill_pdf(bill_page: str) -> str:
+    """The address of a bill's PDF, from the address of its own page. Both
+    name the same account, bill and transaction."""
+    m = _VIEWBILL_RE.match(bill_page[len(BASE):])
+    return (f"{BASE}/{m.group('agency')}/utilities/accounts/bill/"
+            f"{m.group('account')}-{m.group('bill')}.pdf?tranId={m.group('tran')}")
+
+
+def _find_row(rows, title, date, account, mark, document_id, alone) -> Optional[dict]:
+    """The row of the bill wanted, or None when the list has none.
+
+    By its bill and transaction numbers, and its date and account must still
+    match. The portal can list the same bill under new numbers. So with
+    `alone`, when the app knows no other bill of this account and date, the
+    one row that has them is taken with the numbers it has now. With several
+    and none under the numbers known nothing says which is which, and
+    NotToldApart is raised."""
+    alike = [r for r in rows if r["title"] == title and r["date"] == date
+             and (not account or r["account"] == account)
+             and (not mark or r["account_mark"] == mark)]
+    match = [r for r in alike if document_id and r["document_id"] == document_id]
+    if len(match) == 1:
+        return match[0]
+    if alone and len(alike) == 1:
+        return alike[0]
+    if len(alike) > 1:
+        raise NotToldApart()
+    return None
 
 
 def download_document(page, title, date, out_path, occurrence=0, account="",
-                      document_id="", **kwargs) -> bool:
-    """Save one bill to out_path. The row is found again on the open page by
-    its bill and transaction numbers (and its date must still match), so a
-    list that changed since Discover never saves the wrong bill."""
+                      document_id="", account_mark="", alone=False, **kwargs) -> str:
+    """Save one bill to out_path, and answer the id it was saved under, or ""
+    when nothing was saved. The row is found again on the open page
+    (_find_row), so a list that changed since Discover never saves the wrong
+    bill. Raises NotSaved, whose kind is the reason."""
     from paperpull_core import intake, shared_folder
     if not on_agency(page.url or ""):
-        return False
+        return ""
     if looks_signed_out(page):
         raise SessionExpired()
     try:
         rows = collect_documents(page)
     except ListStopped as stop:
         raise _page_stopped(stop) from stop
-    match = [r for r in rows if r["document_id"] == document_id and r["date"] == date]
-    if len(match) != 1 or (account and match[0]["account"] != account):
+    row = _find_row(rows, title, date, account, account_mark, document_id, alone)
+    if row is None:
         log.info("bill row not found again on the page")
-        return False
+        return ""
     try:
-        got = intake.evaluate(page, _FETCH_JS, [match[0]["bill_page"], AGENCY])
+        got = intake.evaluate(page, _FETCH_JS, [row["bill_page"], AGENCY, _bill_pdf(row["bill_page"])])
     except Exception as e:
         log.info("bill fetch failed (%s)", type(e).__name__)
-        return False
+        return ""
     if not got or got.get("err"):
-        refusal = _REFUSALS.get((got or {}).get("err"), "nothing")
-        log.info("bill fetch refused (%s)", refusal)
-        if (got or {}).get("err") == "no-pdf" and looks_signed_out(page):
+        err = (got or {}).get("err")
+        log.info("bill fetch refused (%s)", _REFUSALS.get(err, "nothing"))
+        if err == "signed-out" or (err == "no-pdf" and looks_signed_out(page)):
             raise SessionExpired()
-        return False
+        if err == "redirect":
+            raise Redirected()
+        if err == "other-bill":
+            raise OtherBill()
+        return ""
     data = intake.decode(got["b64"])
     if b"%PDF-" not in data[:1024]:
         log.info("bill answer was not a PDF (%d bytes)", len(data))
-        return False
+        return ""
     shared_folder.write_bytes(out_path, data)
-    return True
+    return row["document_id"]
 
 
 # ---------------------------------------------------------------------------
