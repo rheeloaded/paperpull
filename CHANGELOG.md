@@ -25,8 +25,22 @@ All notable changes to PaperPull are recorded here. Versioning follows
   Apply the maximum-period filter yourself when prompted, or leave it alone
   to download from ING's default range.
 
+- **Huntington Bank and 1&1, first shells for testers (#421, thanks
+  @sullivan190-dev, and #306, thanks @OberstK).** Add either from the panel,
+  sign in with Open sign-in window, then press Record steps (More, then Get
+  help) and make one trip to a document. The shells open the providers'
+  sites, press nothing and list or download nothing yet.
+
+- **ottonova, a German private health insurer (#320, thanks @tylerverry).**
+  Downloads settlements (Leistungsabrechnungen), corrections and cancellations,
+  and writes an index linking them to the invoices they answer.
+
 ### Fixed
 
+- American Express waits for the card switcher to draw its card numbers
+  before reading it. The switcher draws each card's name first and its number
+  a moment later, so a run read every card as one without a number and
+  skipped them all, or stopped on the overview page with no numbered card.
 - ING stops on shorter or overlapping filters and ambiguous downloads, keeps
   home-only listings incomplete, and leaves Postbox titles out of ZIP logs.
 - The panel reports a partial ING list when only the home account could be read.
@@ -39,17 +53,6 @@ All notable changes to PaperPull are recorded here. Versioning follows
   reloaded safely. In that case it says how many of that account's documents
   are left, goes on with the other lists and then ends the run as stopped. A
   child account may get only one document per run.
-- **Huntington Bank and 1&1, first shells for testers (#421, thanks
-  @sullivan190-dev, and #306, thanks @OberstK).** Add either from the panel,
-  sign in with Open sign-in window, then press Record steps (More, then Get
-  help) and make one trip to a document. The shells open the providers'
-  sites, press nothing and list or download nothing yet.
-
-- **ottonova, a German private health insurer (#320, thanks @tylerverry).**
-  Downloads settlements (Leistungsabrechnungen), corrections and cancellations,
-  and writes an index linking them to the invoices they answer.
-
-### Fixed
 
 - Santander Bank waits for open statement requests and reports an incomplete
   list if a request is still open after the wait.
@@ -74,7 +77,6 @@ All notable changes to PaperPull are recorded here. Versioning follows
   Download again saved nothing new.
 - Shared naming previews enable Apply only when a file would change. Case-only
   refiles work on shares that only support ordinary renames.
-### Fixed
 
 - Wells Fargo reports incomplete statement lists, skips controls that could
   submit a form or leave the bank, and waits for the selected period before
