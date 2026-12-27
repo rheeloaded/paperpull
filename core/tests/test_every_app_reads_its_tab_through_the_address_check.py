@@ -651,7 +651,7 @@ READS_THE_TAB_LEFT_OPEN = {
     "invest529", "marinwater", "mbna", "mercury", "mtb", "mypay", "norisbank", "nwnatural",
     "officedepot", "oneandone", "progressive", "raisin", "renaultbank", "republicservices",
     "rocketmortgage", "samsclub", "santander", "santanderus", "sonic", "strike", "traderepublic",
-    "treasurydirect", "tsp", "ubiquiti", "wellsfargo",
+    "treasurydirect", "tsp", "ubiquiti", "welcomelink", "wellsfargo",
 }
 # These can load a page, and never did in a tab that was not on the
 # provider's site already. Each was read through from Diagnose down.
