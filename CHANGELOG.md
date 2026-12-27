@@ -11,6 +11,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Added
 
+- **ING can read ten years of Postbox documents (#403, thanks @tobintax).**
+  Apply the maximum-period filter yourself when prompted, or leave it alone
+  to download from ING's default range.
+
 - **Huntington Bank and 1&1, first shells for testers (#421, thanks
   @sullivan190-dev, and #306, thanks @OberstK).** Add either from the panel,
   sign in with Open sign-in window, then press Record steps (More, then Get
@@ -35,6 +39,23 @@ All notable changes to PaperPull are recorded here. Versioning follows
 - **Spectrum's failure file and Diagnose say why a list stopped (#452).** The
   reason is in fixed words, and Diagnose reads the Mobile list too.
 
+- American Express waits for the card switcher to draw its card numbers
+  before reading it. The switcher draws each card's name first and its number
+  a moment later, so a run read every card as one without a number and
+  skipped them all, or stopped on the overview page with no numbered card.
+- ING stops on shorter or overlapping filters and ambiguous downloads, keeps
+  home-only listings incomplete, and leaves Postbox titles out of ZIP logs.
+- The panel reports a partial ING list when only the home account could be read.
+- When ING reads only the home account, the panel also reports failed downloads
+  and explains how to read the list again.
+- ING reuses the confirmed ten-year filter for consecutive downloads in the
+  same account's Postbox or archive.
+- ING asks you to sign in again if your session ends during a filtered list
+  refresh, or to reapply the filter if a child account's list cannot be
+  reloaded safely. In that case it says how many of that account's documents
+  are left, goes on with the other lists and then ends the run as stopped. A
+  child account may get only one document per run.
+
 - Santander Bank waits for open statement requests and reports an incomplete
   list if a request is still open after the wait.
 
@@ -58,7 +79,6 @@ All notable changes to PaperPull are recorded here. Versioning follows
   Download again saved nothing new.
 - Shared naming previews enable Apply only when a file would change. Case-only
   refiles work on shares that only support ordinary renames.
-### Fixed
 
 - Wells Fargo reports incomplete statement lists, skips controls that could
   submit a form or leave the bank, and waits for the selected period before
@@ -110,6 +130,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
   longer causes PaperPull to skip a new report or resume the wrong one.
 - Rename and Move keep files in their account folders and preserve the layout
   when a filename pattern reuses a former documents folder.
+- Rename and Move agree on which documents folder a document was filed in
+  after the documents folder, an account's folder or a filename pattern
+  changes more than once. The Move now notes that folder for each document
+  it files without kind folders, including for accounts whose index has no
+  Account column. Documents filed by an earlier version have no note and
+  are read from the folders they are in, as before. So is a document that
+  Rename or a Move into kind folders files somewhere else, or that the Move
+  leaves in its own account's folder, since its note is removed first.
+  ING keeps no notes (#429, #450).
+- A brief failure to read `documents-filed-flat.json` no longer lets the
+  next Move write the list without the documents it already held (#450).
 - Record steps no longer reads an answer from the provider's own host on
   another port, and Diagnose's survey reads nothing from a tab at an address
   the app does not read, and says so instead. The detailed file and the
