@@ -1867,6 +1867,14 @@ class Orchestrator(WithFakeClick):
             self.assertEqual(survey["extra"], {"list_stop": codes})
             self.assertEqual([c[1] for c in page.clicks], [site.OPEN_MOBILE_STEP])
 
+    def test_a_stop_with_no_code_of_its_own_is_never_a_list_read_whole(self):
+        def stopped(page, dl_dir=None, mobile=True):
+            raise site.ListStopped("a stop nobody gave a code")
+        with mock.patch.object(site, "collect_download_docs", stopped):
+            wrote, survey = self.diagnosed(Page(mobile=mobile_rows()))
+        self.assertEqual((wrote["list_read_whole"], wrote["list_stop"]), (False, ["other"]))
+        self.assertEqual(survey["extra"], {"list_stop": ["other"]})
+
     def test_diagnose_presses_nothing_on_a_sign_in_page_or_a_robot_check(self):
         for page in (Page(settle={site.STATEMENTS_PATH: f"https://{HOST}/login"}, mobile=mobile_rows()),
                      Page(body="Are you a robot?", mobile=mobile_rows())):

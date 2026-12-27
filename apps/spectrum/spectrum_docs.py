@@ -1125,9 +1125,8 @@ class App:
             # still read, for why.
             info["documents_recognized"] = []
             if stopped is None and not info["signed_out"] and not info["challenge"]:
-                dl_dir = self._dl_dir if self._staged else None
                 why: list = []
-                found_docs = site.survey_docs(page, dl_dir=dl_dir, why=why)
+                found_docs = site.survey_docs(page, dl_dir=self._dl_dir, staged=self._staged, why=why)
                 info["documents_recognized"] = [{"date": b.date_text, "kind": b.kind, "family": b.account}
                                                 for b in found_docs[:40]]
                 self._note_lists(page, info, found_docs, why)
