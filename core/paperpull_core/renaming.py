@@ -1922,9 +1922,11 @@ def run_for(app, apply_changes: bool = False, say=print,
     mode = os.environ.get(MOVE_DOCUMENTS_ENV, "").strip()
     documents = mode in ("1", "new")
     docs_roots = getattr(app.paths, "documents_roots", list)()
-    # In the order each was first filed in without kind folders, which is
-    # what "recorded after" means where the folders are read (#429).
-    flat_roots = getattr(app.paths, "flat_documents_roots", lambda **how: [])(as_filed=True)
+    # In the order each was first used in any layout, as before #429. A
+    # document with a note goes by the note. One without keeps this order,
+    # since the order each was first filed flat sent some to a folder no
+    # layout named (review of #429).
+    flat_roots = getattr(app.paths, "flat_documents_roots", lambda **how: [])()
     prefer_flat = (
         not documents
         and not is_receipt_app

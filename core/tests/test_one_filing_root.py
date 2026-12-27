@@ -225,8 +225,9 @@ def test_case_2_a_folder_used_with_kind_folders_before_it_was_filed_in_flat(
         tmp_path, monkeypatch, written_down):
     """docs was used with kind folders first, so it is the older folder in
     documents-folders.json, and the younger where documents were filed
-    without them. Documents an earlier version filed, with no folder written
-    down, are read by that order."""
+    without them. A document whose folder is written down goes by its note.
+    One an earlier version filed, with no note, is read by the order each
+    folder was first used in, as before this change."""
     app = Filing(tmp_path)
     docs = app.docs
     app.layout(docs, kind_folders=True)
@@ -246,8 +247,12 @@ def test_case_2_a_folder_used_with_kind_folders_before_it_was_filed_in_flat(
                kind_patterns={"Tax Document": ARCHIVE_TAX.replace("Archive", "Tax Forms")})
     app.ran(monkeypatch, "1")
 
+    # With no note, the tax document is read as main reads it, from docs,
+    # which was used first. Reading it by the flat order instead misplaced
+    # other documents with no note, so it is left as it was.
+    tax = "Elsewhere/Archive/2025" if written_down else "Elsewhere/2025"
     assert app.where() == {"statement": named("Elsewhere/2025"),
-                           "tax": named("Elsewhere/Archive/2025", "Tax Document")}
+                           "tax": named(tax, "Tax Document")}
 
 
 @pytest.mark.parametrize("account_column", ACCOUNT_COLUMNS)
