@@ -687,6 +687,13 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
+        if mode_name == "all" and not self.args.yes:
+            kinds = ", ".join(self.config.get("document_types", []))
+            print(f"This downloads ALL available Municipal Online Payments bills ({kinds}).")
+            print("Type YES to continue:")
+            if ask("> ").strip().upper() != "YES":
+                print("Aborted. (Run the pilot first if you haven't: --pilot)")
+                return
         self.stats["mode"] = mode_name
         self.cmd_discover()
         docs = self._select()
@@ -930,7 +937,7 @@ def build_parser() -> argparse.ArgumentParser:
             ("login", "check the connection to your browser"),
             ("discover", "list the bills on the open Transactions page"),
             ("pilot", "download a few bills to check before a full run"),
-            ("all", "download every bill in scope"),
+            ("all", "download every bill in scope (asks for confirmation)"),
             ("resume", "carry on from where the last run stopped"),
             ("verify", "re-validate every saved PDF"),
             ("rename", "rename downloaded files to this app's current naming"),

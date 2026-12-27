@@ -562,6 +562,26 @@ def test_an_archive_saved_before_accounts_were_told_apart_is_skipped(tmp_path, m
 
 # -- what it asks and says ---------------------------------------------------------
 
+@pytest.mark.parametrize("answer", ["", "no", "y"])
+def test_all_from_a_terminal_downloads_nothing_without_yes(answer, tmp_path, monkeypatch, capsys):
+    page = EachItsOwn(table=listing_of(B1))
+    app = _app(tmp_path, monkeypatch, page, "--all")
+    monkeypatch.setattr("builtins.input", lambda prompt="": answer)
+    app.cmd_run("all")
+    assert "Type YES" in capsys.readouterr().out
+    assert page.fetch_args == [] and not app.discovery.data
+
+
+def test_all_goes_on_after_yes_or_with_the_flag(tmp_path, monkeypatch):
+    page = EachItsOwn(table=listing_of(B1))
+    asked = []
+    monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or "yes")
+    _app(tmp_path / "typed", monkeypatch, page, "--all").cmd_run("all")
+    assert len(page.fetch_args) == 1 and len(asked) == 1
+    _app(tmp_path / "flag", monkeypatch, page, "--all", "--yes").cmd_run("all")
+    assert len(page.fetch_args) == 2 and len(asked) == 1
+
+
 def test_every_reason_a_bill_is_refused_reaches_the_failure_file(tmp_path):
     from paperpull_core import failure
     kinds = {kind.__name__ for kind in site.NotSaved.__subclasses__()}
