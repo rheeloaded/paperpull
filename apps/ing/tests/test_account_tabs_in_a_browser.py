@@ -129,46 +129,63 @@ class Site:
                 % (bar, rows, notice))
 
 
+@pytest.fixture(scope="module")
+def browser():
+    """One Chromium for the whole file. Each test has a context of its own,
+    which holds its pages, cookies, storage and routes, so no test sees
+    another's."""
+    with pw_api.sync_playwright() as driver:
+        started = driver.chromium.launch(headless=True, args=ARGS)
+        yield started
+        started.close()
+
+
 @pytest.fixture
-def bank(monkeypatch):
+def bank(browser, monkeypatch):
     monkeypatch.setattr(redact, "_PRIVATE_WORDS", [])
+    # Every page here is whole as it loads and none draws on a timer. So the
+    # pause between two looks at the rows is short, with as many looks as
+    # ever, three alike for a list and sixteen for an empty one, and so is
+    # the one long wait the app makes after each page it opens, 1.5 or 2.5
+    # seconds. A wait of 500 ms or less keeps its length.
+    monkeypatch.setitem(site._READING, "pause", 10)
+    pause = pw_api.Page.wait_for_timeout
+    monkeypatch.setattr(pw_api.Page, "wait_for_timeout",
+                        lambda page, ms: pause(page, ms if ms <= 500 else 50))
     made = Site()
     state = {"version": 0}
-    with pw_api.sync_playwright() as driver:
-        browser = driver.chromium.launch(headless=True, args=ARGS)
-        context = browser.new_context()
+    context = browser.new_context()
 
-        def answer(route):
-            url = urlsplit(route.request.url)
-            made.requests.append((route.request.method, route.request.url))
-            x = (parse_qs(url.query).get("x") or [""])[0]
-            if url.path == "/app/postbox/postbox" and x.startswith("d"):
-                _version, account, n = (int(v) for v in x[1:].split("-"))
-                route.fulfill(content_type="application/pdf",
-                              body=pdf_of("acct%ddoc%d" % (account, n)))
-            elif url.path == "/app/postbox/postbox":
-                # A section link followed opens a fourth, empty list.
-                account = (int(x.split("-")[1]) if x.startswith("t")
-                           else 3 if x.startswith("s") else 0)
-                state["version"] += 1
-                route.fulfill(content_type="text/html; charset=utf-8",
-                              body=made.page(account, state["version"]))
-            else:
-                route.fulfill(status=404, content_type="text/plain", body="not found")
+    def answer(route):
+        url = urlsplit(route.request.url)
+        made.requests.append((route.request.method, route.request.url))
+        x = (parse_qs(url.query).get("x") or [""])[0]
+        if url.path == "/app/postbox/postbox" and x.startswith("d"):
+            _version, account, n = (int(v) for v in x[1:].split("-"))
+            route.fulfill(content_type="application/pdf",
+                          body=pdf_of("acct%ddoc%d" % (account, n)))
+        elif url.path == "/app/postbox/postbox":
+            # A section link followed opens a fourth, empty list.
+            account = (int(x.split("-")[1]) if x.startswith("t")
+                       else 3 if x.startswith("s") else 0)
+            state["version"] += 1
+            route.fulfill(content_type="text/html; charset=utf-8",
+                          body=made.page(account, state["version"]))
+        else:
+            route.fulfill(status=404, content_type="text/plain", body="not found")
 
-        context.route("**/*", answer)
-        page = context.new_page()
-        page.goto(site.URLS["documents"])
-        made.tab_page = page
+    context.route("**/*", answer)
+    page = context.new_page()
+    page.goto(site.URLS["documents"])
+    made.tab_page = page
+    site.remember_home("")
+    site._listing.clear()
+    try:
+        yield made
+    finally:
         site.remember_home("")
         site._listing.clear()
-        try:
-            yield made
-        finally:
-            site.remember_home("")
-            site._listing.clear()
-            context.close()
-            browser.close()
+        context.close()
 
 
 def listing(bank):

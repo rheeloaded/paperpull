@@ -8,11 +8,11 @@
 # It runs on a push to main, on a pull request, and on a version tag, so the
 # packaging workflows and this one both answer for the same commit.
 #
-# The suites are split into twelve parts that run on twelve runners at once.
+# The suites are split into fourteen parts that run on fourteen runners at once.
 # On one runner the suite grew from 37 minutes on 2026-09-27 to 82 by
 # 2026-10-03, and twice a run that passed every test was cut off by the job
 # limit and ended CANCELLED. Each part is balanced by tools/suite_times.json,
-# and the job named "tests" answers for all twelve, as the single job did.
+# and the job named "tests" answers for all fourteen, as the single job did.
 #
 # There were four parts until 2026-10-11. By then the suites took about
 # 8,500 s on CI, so even an even split of four was 35 minutes of tests a
@@ -64,6 +64,12 @@
 # runs' own times. Core, the longest suite at 1,309 s, is still well under
 # an average part of twelve.
 #
+# By 2026-12-26 the core suite alone took about 33 minutes, and its part
+# 42 of its 45 on main. Twelve parts planned at about 2,097 s each, past
+# the 33 minute line. So the core's main suite became two halves by name,
+# core and core-more, the file was refreshed from eight runs on main, and
+# fourteen parts plan at about 1,798 s each.
+#
 # The runner's own tests also run on Linux and macOS, and "tests" answers
 # for them too. The parts run on Windows, where the runner's POSIX branches
 # (process groups, fcntl locks, signals) never run. On 2026-10-03 one of
@@ -85,15 +91,15 @@ permissions:
 
 jobs:
   part:
-    name: tests part ${{ matrix.part }} of 12
+    name: tests part ${{ matrix.part }} of 14
     runs-on: windows-latest
     # A guard against a run that hangs, not a budget. A part takes about a
-    # twelfth of the whole.
+    # fourteenth of the whole.
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -133,7 +139,7 @@ jobs:
         # opens with a click. The log is all there is of a CI run, and a
         # failure that does not come back on a rerun has to be explained
         # from it.
-        run: python tools/run_all_tests.py --shard ${{ matrix.part }}/12 --jobs 1
+        run: python tools/run_all_tests.py --shard ${{ matrix.part }}/14 --jobs 1
 
   posix:
     name: the runner on ${{ matrix.system }}
