@@ -1712,7 +1712,8 @@ def test_the_rest_divides_between_core_and_core_more_by_name_alone(tmp_path, mon
     its own name, in any case, puts it in exactly one of core and core-more."""
     cp = _core_part()
     for name, part in [("test_a.py", "core"), ("test_Alpha.py", "core"), ("test_9.py", "core"),
-                       ("test_dispatcher.py", "core"), ("test_download.py", "core-more"),
+                       ("test_dispatcher.py", "core"), ("test_download.py", "core"),
+                       ("test_download_again_keeps_a_saved_receipts_record.py", "core-more"),
                        ("test_DOWNLOAD_x.py", "core-more"), ("test_zeta.py", "core-more"),
                        ("test_\u00e4.py", "core-more"), ("z_test.py", "core-more"),
                        ("a_test.py", "core")]:

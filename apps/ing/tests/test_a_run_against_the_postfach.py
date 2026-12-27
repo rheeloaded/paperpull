@@ -16,13 +16,15 @@ bytes and never by its name.
 Whether ING's Postbox looks or answers like this is checked only on an
 account (README). Every subject and date here is invented.
 """
+from contextlib import contextmanager
 import base64
 import io
 import json
 import re
 import sys
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
+from zipfile import ZipFile
 
 import pytest
 from pypdf import PdfWriter
@@ -32,6 +34,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import storage  # noqa: F401  binds this provider's AppSpec
 import ing_docs as docs
 import ing_site as site
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from supervised_page import SupervisedPage, Element, FORM, Request, Response
 from paperpull_core import intake
 from paperpull_core import storage as core_storage
 from paperpull_core.models import State
@@ -83,14 +87,24 @@ class _Locator:
     def __init__(self, bank, selector):
         self.bank, self.selector = bank, selector
 
+    @property
+    def first(self):
+        return self
+
+    def element_handle(self, timeout):
+        assert timeout == 5000
+        return Element(self.bank)
+
     def count(self):
+        if self.selector == site._PARTS["wrapper"]:
+            return 1
         return 1 if self.bank.password and "password" in self.selector else 0
 
     def inner_text(self, timeout=None):
         return self.bank.body
 
 
-class Bank:
+class Bank(SupervisedPage):
     """ING's banking site in the one tab a run works in.
 
     `lists` holds what the Postbox and its archive show. Each switch below
@@ -117,8 +131,11 @@ class Bank:
         self.gotos, self.looked, self.fetched, self.stale, self.acted = [], [], [], [], []
         self.routed = None           # the handler the app put on navigations
         self.main_frame = "main"     # the page's own frame, as a request names it
+        self.init_supervised()
 
     def goto(self, url, **_):
+        if self.list_session is not None:
+            return self.list_session.navigate(url)
         self.gotos.append(url)
         self.version += 1
         self.url = url
@@ -143,6 +160,8 @@ class Bank:
         return _Locator(self, selector)
 
     def evaluate(self, js, arg=None):
+        if js in ("() => performance.timeOrigin", site._FILTER_STATE_JS):
+            return self.supervised_evaluate(js, arg)
         if isinstance(arg, dict) and "rowSelectors" in arg:
             return self._rows()
         if isinstance(arg, dict) and "mark" in arg and js == site._TABS_JS:
@@ -217,7 +236,8 @@ class Bank:
             raise RuntimeError(intake.READ_MARK + " of 10 bytes, 20")
         if isinstance(answer, int):
             return {"state": "status", "status": answer}
-        return {"state": "file", "b64": base64.b64encode(pdf_of(name)).decode()}
+        body = answer if isinstance(answer, bytes) else pdf_of(name)
+        return {"state": "file", "b64": base64.b64encode(body).decode()}
 
 
 class Home:
@@ -332,6 +352,71 @@ def test_discover_lists_both_and_fetches_nothing(home):
     assert "Discovery complete. Documents known: 2" in said
 
 
+def test_discover_stops_when_a_statements_only_filter_replaces_the_rows(home, monkeypatch):
+    bank = home.bank
+    bank.lists["postbox"] = [statement("P1"), tax("P2")]
+    bank.apply_filter = False
+    observe = bank.expect_response
+
+    @contextmanager
+    def observe_filtered_rows(predicate, timeout):
+        with observe(predicate, timeout) as pending:
+            yield pending
+            request = Request(bank.url, bank.main_frame)
+            request.post_data = urlencode(dict(FORM, **{"erweiterterFilter:dokumentArten": "1"}))
+            bank.listeners["request"](request)
+            assert not predicate(Response(request))
+            bank.listeners["requestfinished"](request)
+            bank.table_epoch += 1
+            bank.version += 1
+            bank.lists["postbox"] = [statement("P1"), statement("P3", year=2020)]
+
+    monkeypatch.setattr(bank, "expect_response", observe_filtered_rows)
+    assert "the filter changed during the manual read" in discover_stops(home)
+
+
+@pytest.mark.parametrize("when", ["shorter-only", "overlap", "during-row-read"])
+def test_discover_stops_when_a_shorter_filter_updates_the_rows_in_place(home, monkeypatch, when):
+    bank = home.bank
+    bank.lists["postbox"] = [statement("P1"), statement("P2", year=2020)]
+    bank.apply_filter = when != "shorter-only"
+    observe = bank.expect_response
+    rows = bank._rows
+
+    def submit_shorter():
+        request = Request(bank.url, bank.main_frame)
+        request.post_data = urlencode(dict(FORM, **{"erweiterterFilter:zeitraum:zeitraum": "MONATE3"}))
+        bank.listeners["request"](request)
+        return request
+
+    def show_shorter(request):
+        bank.lists["postbox"] = [statement("P1")]
+        bank.listeners["requestfinished"](request)
+
+    @contextmanager
+    def observe_filtered_rows(predicate, timeout):
+        with observe(predicate, timeout) as pending:
+            yield pending
+            if when != "during-row-read":
+                request = submit_shorter()
+                assert not predicate(Response(request))
+                if when == "shorter-only":
+                    show_shorter(request)
+        if when == "overlap":
+            # The maximum response has arrived and the form still shows
+            # ten years when the shorter response overwrites its rows.
+            show_shorter(request)
+
+    def rows_after_shorter_response():
+        if when == "during-row-read" and bank.maximum_address == bank.url and bank.listeners:
+            show_shorter(submit_shorter())
+        return rows()
+
+    monkeypatch.setattr(bank, "expect_response", observe_filtered_rows)
+    monkeypatch.setattr(bank, "_rows", rows_after_shorter_response)
+    discover_stops(home)
+
+
 def test_a_second_run_takes_nothing_again_though_its_list_comes_in_another_order(home):
     home.bank.lists["postbox"] = [statement("P1", 1), statement("P2", 2), tax("P3")]
     home.bank.lists["archive"] = [statement("A1", 1, 2019)]
@@ -420,10 +505,18 @@ class BankOfPlaces(Bank):
         self.after_first_fetch = None
 
     def goto(self, url, **kw):
-        super().goto(url, **kw)
+        response = super().goto(url, **kw)
         area = site._list_area(url)
         if area:
             self.shown[area] = list(self.lists[area])
+        return response
+
+    @contextmanager
+    def expect_response(self, predicate, timeout):
+        with super().expect_response(predicate, timeout) as pending:
+            yield pending
+        area = site._list_area(self.url)
+        self.shown[area] = list(self.lists[area])
 
     def _rows(self):
         area = site._list_area(self.url)
@@ -459,11 +552,20 @@ def test_a_document_arriving_mid_run_moves_no_link_onto_its_neighbor(home):
     bank = home.bank = BankOfPlaces()
     bank.lists["postbox"] = [statement("P3", 3), statement("P2", 2), statement("P1", 1)]
     bank.after_first_fetch = lambda: bank.lists["postbox"].insert(0, tax("NEW", 2026))
-    code, _said = home.run_all()
-    assert code == 0 and home.stopped is None
+    code, said = home.run_all()
+    assert code == 0 and home.stopped is not None
+    assert not home.listed_whole() and "filtered list changed" in said, said
+    assert bank.fetched == ["P3"] and home.on_disk() == ["P3"]
+    # A new discovery may safely continue. No completed document is fetched twice.
+    code, said = home.run_all()
+    assert code == 0 and home.stopped is None, said
+    assert sorted(bank.fetched) == ["NEW", "P1", "P2"]
+    assert home.on_disk() == ["NEW", "P1", "P2", "P3"]
     held = home.held()
-    assert len(held) == 3
+    assert len(held) == 4
     for key, whose_bytes in held.items():
+        if whose_bytes == "NEW":
+            continue
         month = re.search(r"2026-(\d\d)-28", key).group(1)
         assert whose_bytes == "P%d" % int(month), key
 
@@ -639,6 +741,21 @@ def test_a_document_over_the_size_limit_saves_nothing(home):
             "tries it again.") in said
 
 
+def test_opening_a_single_pdf_zip_keeps_its_title_out_of_the_log(home, caplog):
+    subject = "Kontoauszug synthetic private subject"
+    home.bank.lists["postbox"] = [listed("Z1", "Kontoauszug", subject, "28.01.2026")]
+    archive = io.BytesIO()
+    with ZipFile(archive, "w") as zipped:
+        zipped.writestr("synthetic-member.pdf", pdf_of("Z1"))
+    home.bank.answer_with["Z1"] = archive.getvalue()
+
+    with caplog.at_level("INFO", logger=docs.log.name):
+        assert home.run_all()[0] == 0
+
+    assert home.on_disk() == ["Z1"]
+    assert subject not in caplog.text
+
+
 def test_a_document_answered_with_an_error_fails_and_the_run_carries_on(home):
     home.bank.lists["postbox"] = [statement("P1", 1), statement("P2", 2)]
     home.bank.answer_with["P2"] = 500
@@ -664,9 +781,10 @@ def test_a_document_answered_as_signed_out_while_the_list_still_reads_fails_alon
     assert ("Could not capture this document. Nothing was saved, and the next run "
             "tries it again.") in said
     assert "signed out" not in said
-    # Discover opens both lists, each document opens the Postbox for its
-    # link, and the refused one opens it once more after the refusal.
-    assert home.bank.gotos == [POSTBOX, ARCHIVE, POSTBOX, POSTBOX, POSTBOX, POSTBOX]
+    assert home.bank.gotos == [POSTBOX, ARCHIVE, POSTBOX]
+    assert [area for area, _ in home.bank.manual_filters] == [
+        "postbox", "archive", "postbox"]
+    assert home.bank.list_requests == [{"method": "GET", "url": POSTBOX}] * 3
     assert home.bank.stale == []
     del home.bank.answer_with["P2"]
     code, _said = home.run_all()
@@ -677,6 +795,7 @@ def test_a_document_answered_as_signed_out_while_the_list_still_reads_fails_alon
 
 @pytest.mark.parametrize("answer", ["sign-in", 401, 403])
 def test_a_document_answered_as_signed_out_and_a_list_signed_out_after_it_stops_the_run(home, answer):
+    home.bank.apply_filter = False
     home.bank.lists["postbox"] = [statement("P1", 1), statement("P2", 2), statement("P3", 3)]
     home.bank.answer_with["P2"] = answer
     home.bank.at_fetch["P2"] = lambda bank: setattr(bank, "signs_out_at", POSTBOX)
@@ -743,6 +862,7 @@ def test_a_document_refused_and_a_list_that_does_not_answer_after_it_leaves_the_
     empty list. Neither an empty list nor one that does not come says the
     session ended, so the run stops with the list unread and the refused
     document left as it was for the next run that lists."""
+    home.bank.apply_filter = False
     home.bank.lists["postbox"] = [statement("P1", 1), statement("P2", 2), statement("P3", 3)]
     home.bank.answer_with["P2"] = 403
     home.bank.at_fetch["P2"] = NOT_ANSWERED[after]
@@ -768,7 +888,31 @@ def test_a_document_gone_from_the_list_fails_and_nothing_is_fetched_for_it(home)
 
 # -- documents alike -------------------------------------------------------------
 
+@pytest.mark.parametrize("unread", [False, True], ids=["already-read", "stays-unread"])
+def test_a_filtered_refresh_cannot_save_a_document_again_under_its_twin(home, monkeypatch, unread):
+    bank = home.bank
+    bank.lists["postbox"] = [statement("T1", unread=unread), statement("T2", unread=unread)]
+    observe = bank.expect_response
+
+    @contextmanager
+    def reverse_after_first_fetch(predicate, timeout):
+        with observe(predicate, timeout) as pending:
+            yield pending
+        if bank.fetched == ["T1"]:
+            bank.lists["postbox"].reverse()
+
+    monkeypatch.setattr(bank, "expect_response", reverse_after_first_fetch)
+    home.run_all()
+
+    assert isinstance(home.stopped, ListNotRead)
+    assert bank.fetched == ["T1"]
+    assert home.on_disk() == ["T1"]
+    assert list(home.held().values()) == ["T1"]
+    assert not home.listed_whole()
+
+
 def test_two_documents_alike_are_each_saved_with_their_own_bytes_once(home):
+    home.bank.apply_filter = False
     home.bank.lists["postbox"] = [statement("T1", 1), statement("T2", 1)]
     assert home.run_all()[0] == 0
     assert home.on_disk() == ["T1", "T2"]
@@ -782,6 +926,7 @@ def test_two_documents_alike_are_each_saved_with_their_own_bytes_once(home):
 def test_a_document_alike_to_one_saved_is_left_rather_than_guessed_at(home):
     """ING's links last one listing, so a later run cannot tell which of two
     documents alike was saved. It saves neither again rather than guess."""
+    home.bank.apply_filter = False
     home.bank.lists["postbox"] = [statement("T1", 1), statement("T2", 1)]
     home.bank.answer_with["T2"] = 500
     assert home.run_all()[0] == 1
