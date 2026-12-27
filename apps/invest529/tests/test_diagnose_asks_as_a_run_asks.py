@@ -7,6 +7,7 @@ Only the two list calls are stood in, and every name and number is made up.
 """
 import json
 import sys
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -52,7 +53,9 @@ def _diagnose(tmp_path, monkeypatch, flags=(), statements_raise=None, signed_out
     monkeypatch.setattr(site, "looks_signed_out", lambda page: signed_out)
     monkeypatch.setattr(site, "detect_security_challenge", lambda page: None)
     monkeypatch.setattr(site, "survey", lambda page, **k: {"pages": [], "responses": []})
-    monkeypatch.setattr(docs.App, "page", lambda self, *a, **k: object())
+    # A tab at the provider's own address, the only one Diagnose reads (#453).
+    tab = SimpleNamespace(url=site.BASE + "/")
+    monkeypatch.setattr(docs.App, "page", lambda self, *a, **k: tab)
     monkeypatch.setattr(docs.App, "write_survey", lambda self: None)
     code = docs.main(["--config", str(cfg), "--diagnose", *flags])
     info = json.loads(next((tmp_path / "out").rglob("diagnose-documents.json"))

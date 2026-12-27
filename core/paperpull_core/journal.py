@@ -32,6 +32,12 @@ The same rules as the failure file, because it ends up in the same file.
 Counts, booleans, enums, durations, and words the app wrote in its own
 source. No text, no attribute, no URL.
 
+A checkpoint reads the page only while its tab shows an address the app
+reads (#453), by the check the journal was made with, asked before the
+read and again after it. Of any other tab it says only that it was not
+read and why, and how the address changed, which is how a reader sees the
+tab left. A journal made with no check reads no page.
+
 A route change is the exception worth explaining. Whether an address
 changed, and in which part, is the difference between a page that
 reloaded and one that did not, and that was a bug on its own. So the
@@ -49,7 +55,8 @@ from __future__ import annotations
 import time
 from typing import Optional
 
-from .failure import _count, _enum, _only_safe, _step, error_kind
+from .failure import (TAB_NOT_READ, _count, _enum, _on_provider, _only_safe,
+                      _step, error_kind)
 from .words import Fixed, _fixed_fields
 
 # A run that saves two hundred documents does not need two hundred
@@ -140,11 +147,12 @@ class Journal:
     cost of counting eight selectors is one round trip either way."""
 
     def __init__(self, page=None, selectors: Optional[dict] = None,
-                 watch=(), limit: int = MAX_ENTRIES):
+                 watch=(), limit: int = MAX_ENTRIES, is_safe_url=None):
         self.entries: list = []
         self.dropped = 0
         self.limit = max(10, int(limit))
         self._page = page
+        self._allowed = is_safe_url
         self._started = time.time()
         self._last_url = ""
         self._pairs = []
@@ -255,16 +263,23 @@ class Journal:
         """The page's state at a transition.
 
         One round trip. Counts for each watched selector, whether the
-        page is locked, and how the address changed since the last one."""
+        page is locked, and how the address changed since the last one.
+
+        A tab that is not at an address the app reads is not asked, and
+        the entry says so in place of the counts."""
         entry = {"kind": "checkpoint", "name": _step(name)}
         page = page or self._page
+        read = not page or _on_provider(page, self._allowed)
         try:
-            raw = page.evaluate(_WATCH_JS, self._pairs) if page else {}
+            raw = page.evaluate(_WATCH_JS, self._pairs) if page and read else {}
         except Exception as e:
             entry["evaluation"] = error_kind(e)
             self._add(entry)
             return entry
-        if isinstance(raw, dict):
+        # Asked again afterwards, since a tab can leave while it is read.
+        if not (read and (not page or _on_provider(page, self._allowed))):
+            entry["not_read"] = TAB_NOT_READ
+        elif isinstance(raw, dict):
             counts = {}
             # Keyed by the names this side asked about, never by whatever
             # keys came back, since any script on the page can add some.
@@ -333,6 +348,11 @@ def summarize(journal: dict) -> list:
                         % (e.get("selector_id"), e["ordinal"], e["candidates"]))
 
     checks = [e for e in entries if e.get("kind") == "checkpoint"]
+    for e in checks:
+        if e.get("not_read"):
+            said.append("At \"%s\" the tab was not at an address this app "
+                        "reads, so the page was not read." % e.get("name"))
+            break
     for e in checks:
         if e.get("route_change") == "hash":
             said.append("At \"%s\" only the part after the # changed, so the "

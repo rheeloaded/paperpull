@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from paperpull_core import shared_folder
 from paperpull_core import failure
+from paperpull_core import tabs
 from paperpull_core import listing
 from paperpull_core import not_shown
 from paperpull_core import renaming
@@ -1286,7 +1287,8 @@ class App:
         make before the first failure."""
         if self._journal is None:
             self._journal = Journal(getattr(self, "_work_page", None),
-                                    getattr(site, "FALLBACK", None))
+                                    getattr(site, "FALLBACK", None),
+                                    is_safe_url=site.is_safe_url)
         return self._journal
 
     def write_failure(self, step: str, reason: str, text: str = "",
@@ -1320,6 +1322,7 @@ class App:
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal,
             requests=self._requests,
+            is_safe_url=site.is_safe_url,
             provider='Kroger', text=text, extra=extra)
         if not path:
             return
@@ -1365,10 +1368,12 @@ class App:
         self.stats["mode"] = "diagnose"
         words = words_for('Kroger', site)
         page = self.page()
+        tab = tabs.TabReads(page, site.is_safe_url)
         site.set_private_words([self.config.get("owner", "")])
         info = {"timestamp": now_iso(), "app": "kroger", "history": {}, "receipt": {}}
         try:
             site.goto_orders(page)
+            tab.sure()
             info["signed_out"] = site.looks_signed_out(page)
             info["challenge"] = site.detect_security_challenge(page)
             info["history"] = site.survey_history_page(page)
@@ -1381,6 +1386,7 @@ class App:
                 pp = finished[0]
                 print("\nOpening the newest receipt page ...")
                 site.goto_receipt(page, pp)
+                tab.sure()
                 sv = site.survey_receipt_page(page)
                 info["receipt"] = {"url": sv.url, "title": sv.title, "rendered": sv.rendered,
                                    "failed": sv.failed, "lines": sv.lines, "outline": sv.outline,
@@ -1391,6 +1397,7 @@ class App:
         except Exception as e:
             info["error"] = site.mask_text(str(e))
         out = self.paths.diagnostics / "diagnose-kroger.json"
+        tab.keep(info)
         write_shaped(out, info, words)
         print(f"  Wrote {out}")
         print("  That is the detailed file, for repairing this provider. Any word")

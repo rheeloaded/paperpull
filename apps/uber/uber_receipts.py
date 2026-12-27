@@ -1264,7 +1264,8 @@ class App:
         make before the first failure."""
         if self._journal is None:
             self._journal = Journal(self._diag_page(),
-                                    getattr(site, "FALLBACK", None))
+                                    getattr(site, "FALLBACK", None),
+                                    is_safe_url=site.is_safe_url)
         return self._journal
 
     def write_failure(self, step: str, reason: str, text: str = "",
@@ -1296,6 +1297,7 @@ class App:
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal,
             requests=self._requests,
+            is_safe_url=site.is_safe_url,
             provider='Uber', text=text, extra=extra)
         if not path:
             return
@@ -1358,6 +1360,8 @@ class App:
         # Neither side reached a signed-in list, so nothing useful was read.
         info["signed_out"] = all(info[side].get("signed_in") is False for side in ("rides", "eats"))
         out = self.paths.diagnostics / "diagnose-uber.json"
+        # Each side asked of its own tab as it was read (_survey_rides,
+        # _survey_eats), through tabs.TabReads.
         write_shaped(out, info, words)
         print(f"  Wrote {out}")
         print("  That is the detailed file, for repairing this provider. Any word")
@@ -1378,6 +1382,7 @@ class App:
     def _survey_rides(self) -> dict:
         """The trips in counts, the list and a few receipts. Reads only."""
         page = self.page()
+        reads = tabs.TabReads(page, site.is_safe_url)
         state = site.open_trips_page(page)
         out = {"signed_in": False, "state": state, "pages": 0, "stop": "",
                "reached_end": False, "trips": 0, "paid": 0, "canceled": 0,
@@ -1385,6 +1390,9 @@ class App:
         if state != site.READY:
             self._left_open.add(id(page))
             return out
+        if not reads.reads():
+            # Somewhere this app does not read, and the file says so.
+            return reads.keep(out)
         walk = site.walk_rides(page, max_pages=DIAGNOSE_PAGES)
         out["signed_in"] = walk["stop"] != site.SIGNED_OUT and walk["pages"] > 0
         out["pages"], out["stop"] = walk["pages"], walk["stop"]
@@ -1404,11 +1412,12 @@ class App:
         # Only in the detailed file.
         out["trip_fields"] = sorted(k for k in (rows[0] if rows else {})
                                     if isinstance(k, str) and not k.startswith("_"))[:40]
-        return out
+        return reads.keep(out)
 
     def _survey_eats(self) -> dict:
         """The Uber Eats orders in counts, the list and a few receipts."""
         tab = self.eats_page()
+        reads = tabs.TabReads(tab, site.is_safe_url)
         state = site.open_eats_page(tab)
         out = {"signed_in": False, "state": state, "pages": 0, "stop": "",
                "reached_end": False, "orders": 0, "paid": 0, "canceled": 0,
@@ -1416,6 +1425,9 @@ class App:
         if state != site.READY:
             self._left_open.add(id(tab))
             return out
+        if not reads.reads():
+            # Somewhere this app does not read, and the file says so.
+            return reads.keep(out)
         walk = site.walk_eats(tab, max_pages=DIAGNOSE_PAGES)
         out["signed_in"] = walk["stop"] != site.SIGNED_OUT and walk["pages"] > 0
         out["pages"], out["stop"] = walk["pages"], walk["stop"]
@@ -1433,7 +1445,7 @@ class App:
             out["with_receipt_id"] += 1 if got["receipt_id"] else 0
         first = orders[0] if orders else {}
         out["order_fields"] = sorted(k for k in first if isinstance(k, str))[:40]
-        return out
+        return reads.keep(out)
 
     # -- run summary --------------------------------------------------------
 

@@ -24,6 +24,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from paperpull_core import failure
 
+
+def reads_it(url):
+    """The address check a journal or a failure file is made with (#453).
+    Every page here is made up and at its provider's own address."""
+    return True
+
+
 sync_playwright = pytest.importorskip(
     "playwright.sync_api",
     reason="needs a browser, and WITHOUT IT NOTHING CHECKS THAT A FAILURE "
@@ -157,7 +164,7 @@ def export(tmp_path_factory):
                            rejected={"missing currency symbol": 12}),
                        "a string from the page": body_text,
                        "nested": {"deeper": {"still": body_text}}},
-                say=lambda *a: None)
+                say=lambda *a: None, is_safe_url=reads_it)
             browser.close()
     except Exception as e:  # pragma: no cover
         pytest.skip("no browser available: %s" % e)
@@ -240,7 +247,7 @@ def test_the_journal_sees_a_page_hidden_between_two_checkpoints(tmp_path):
             page = browser.new_page()
             page.goto(html.as_uri())
             j = Journal(page, {"row": "a, p", "dialog": "[role=dialog]"},
-                        watch=("row", "dialog"))
+                        watch=("row", "dialog"), is_safe_url=reads_it)
             j.checkpoint("the list is open")
             # Exactly what saving a document does, and does not undo.
             page.evaluate("() => { for (const el of document.querySelectorAll("
@@ -269,7 +276,7 @@ def test_the_journal_never_writes_the_address_down(tmp_path):
             browser = pw.chromium.launch(headless=True)
             page = browser.new_page()
             page.goto(html.as_uri())
-            j = Journal(page, {"row": "a"}, watch=("row",))
+            j = Journal(page, {"row": "a"}, watch=("row",), is_safe_url=reads_it)
             j.checkpoint("the list is open")
             page.evaluate("() => { location.hash = 'CANARYHASH'; }")
             page.wait_for_timeout(100)
@@ -306,7 +313,7 @@ def test_a_wait_writes_which_guess_worked_and_nothing_off_the_page(
             browser = pw.chromium.launch(headless=True)
             page = browser.new_page()
             page.goto(html.as_uri())
-            j = Journal(page, {"row": "a"}, watch=("row",))
+            j = Journal(page, {"row": "a"}, watch=("row",), is_safe_url=reads_it)
             page.evaluate("""() => setTimeout(() => {
                 location.hash = 'CANARYHASH';
                 const p = document.createElement('p');
@@ -323,7 +330,7 @@ def test_a_wait_writes_which_guess_worked_and_nothing_off_the_page(
                 tmp_path, command="pilot", step="read the rows",
                 reason="testing the wait entry", page=page,
                 selectors=SELECTORS, provider="Canary", version="0.0.0",
-                journal=j, say=lambda *a: None)
+                journal=j, say=lambda *a: None, is_safe_url=reads_it)
             browser.close()
     except Exception as e:  # pragma: no cover
         pytest.skip("no browser available: %s" % e)

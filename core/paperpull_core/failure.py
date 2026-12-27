@@ -632,7 +632,8 @@ def write_failure(diagnostics_dir, command: str, step: str, reason: str = "",
                   requests=None, identity=None,
                   say=print, kind: str = "paperpull-failure",
                   stem: str = "failure", note: str = "", told=None,
-                  page_facts=None, run_file=None, **ignored) -> Optional[str]:
+                  page_facts=None, run_file=None, is_safe_url=None,
+                  **ignored) -> Optional[str]:
     """One file, written where the run already writes everything else.
 
     `step` and `reason` are written by the app, in its own source, and
@@ -646,6 +647,13 @@ def write_failure(diagnostics_dir, command: str, step: str, reason: str = "",
     facts went through the same reads and leave through the same word list
     as a read made now. Anything but what page_facts() made is refused, and
     the page is not read in its place.
+
+    `page` is read only while it shows an address the app reads (#453),
+    asked before the read and again after it, as a tab can leave while it
+    is read. The check is `is_safe_url`, or the one `requests` was made
+    with, and with neither the page is not read. A page that was not read
+    leaves no page state and no selector counts, and the file says so
+    under "extra" and in its summary.
 
     With a RunFailure, a later stop updates the first file in place. The
     first report was already through the word list and is kept as it was.
@@ -688,8 +696,15 @@ def write_failure(diagnostics_dir, command: str, step: str, reason: str = "",
                 if isinstance(page_facts.get("selectors"), list):
                     report["selectors"] = page_facts["selectors"]
         elif page is not None:
-            report["page"] = page_state(page)
-            report["selectors"] = census(page, selectors)
+            facts = read_tab(page, selectors,
+                             is_safe_url or getattr(requests, "_is_safe", None))
+            if facts is None:
+                extra = _tab_not_read(extra)
+            else:
+                if isinstance(facts.get("page"), dict):
+                    report["page"] = facts["page"]
+                if isinstance(facts.get("selectors"), list):
+                    report["selectors"] = facts["selectors"]
         if isinstance(extra, dict):
             # The keys the summary reads by name are the code's own.
             report["extra"] = _only_safe({Fixed(k) if k in _READ_EXTRA_KEYS else k: v
@@ -817,6 +832,7 @@ def summarize(report: dict) -> list:
     from .identity import summarize as _identity_said
     from .journal import summarize as _journal_said
     parts = (
+        _tab_said,
         _selectors_said,
         _page_said,
         _kept_said,
@@ -893,6 +909,13 @@ def _selectors_said(report: dict) -> list:
     return said
 
 
+def _tab_said(report: dict) -> list:
+    if (report.get("extra") or {}).get("tab_off_the_providers_site") is True:
+        return ["The open tab was not at an address this app reads, so the "
+                "page was not read and nothing here is from it."]
+    return []
+
+
 def _page_said(report: dict) -> list:
     said = []
     page = report.get("page") or {}
@@ -941,13 +964,43 @@ SURVEY_NOTE = (
     "is and stays on this machine.")
 
 
+# What a file says in place of a read of a tab that was not made. Ours, so
+# it is written as it is. The key is the one words.write_shaped knows a
+# Diagnose that read nothing by.
+TAB_NOT_READ = Fixed("the tab was not at an address this app reads")
+NOT_READ_KEY = "tab_not_read"
+
+
 def _on_provider(page, allowed) -> bool:
-    """Whether a tab is on the provider's site. One that cannot be told is
-    not."""
+    """Whether a tab shows an address the app reads. One that cannot be
+    told is not, a tab with no check to ask among them."""
     try:
         return bool(allowed(page.url or ""))
     except Exception:
         return False
+
+
+def read_tab(page, selectors, allowed) -> Optional[PageFacts]:
+    """The page and its selectors as page_facts() reads them, or None for a
+    tab that is not at an address `allowed` passes, which is not read. Asked
+    before the read and again after it, since a tab can leave while it is
+    read, and what was read of a tab that left is not kept."""
+    if not _on_provider(page, allowed):
+        return None
+    try:
+        facts = page_facts(page, selectors)
+    except Exception:
+        facts = PageFacts()
+    return facts if _on_provider(page, allowed) else None
+
+
+def _tab_not_read(extra) -> dict:
+    """A file's extra, saying its tab was not read and why. The first key
+    is the survey's own (#431), kept under its older name."""
+    extra = dict(extra) if isinstance(extra, dict) else {}
+    extra[Fixed("tab_off_the_providers_site")] = True
+    extra[Fixed("page_not_read")] = TAB_NOT_READ
+    return extra
 
 
 def write_survey(diagnostics_dir, page=None, selectors=None, provider="",
@@ -979,22 +1032,16 @@ def write_survey(diagnostics_dir, page=None, selectors=None, provider="",
     whose `requests` check covers only some of its pages, as a list of the
     addresses it may ask for does, passes `is_safe_url`.
 
-    This covers the survey only. An app's detailed file and screenshot are
-    taken by its own Diagnose, with no address check here.
+    An app's detailed file and its picture of the page are made by its own
+    Diagnose, which asks the same check through tabs.TabReads (#453).
     """
     facts = None
     if page is not None:
-        allowed = is_safe_url or getattr(requests, "_is_safe", None)
-        if _on_provider(page, allowed):
-            try:
-                facts = page_facts(page, selectors)
-            except Exception:
-                pass
-        # Asked again afterwards, since a tab can leave while it is read.
-        if not _on_provider(page, allowed):
-            facts = None
-            extra = dict(extra or {})
-            extra[Fixed("tab_off_the_providers_site")] = True
+        # Asked before the read and again after it (read_tab).
+        facts = read_tab(page, selectors,
+                         is_safe_url or getattr(requests, "_is_safe", None))
+        if facts is None:
+            extra = _tab_not_read(extra)
             say("")
             say("  Diagnose's survey did not read the open tab, because it is not")
             say("  at an address this app reads. If it shows a sign-in page, sign")

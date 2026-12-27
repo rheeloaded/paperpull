@@ -1415,7 +1415,8 @@ class App:
         make before the first failure."""
         if self._journal is None:
             self._journal = Journal(getattr(self, "_work_page", None),
-                                    getattr(site, "FALLBACK", None))
+                                    getattr(site, "FALLBACK", None),
+                                    is_safe_url=site.is_safe_url)
         return self._journal
 
     def write_failure(self, step: str, reason: str, text: str = "",
@@ -1459,6 +1460,7 @@ class App:
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal,
             requests=self._requests,
+            is_safe_url=site.is_safe_url,
             provider='ING', text=text, extra=extra)
         if not path:
             return
@@ -1491,7 +1493,12 @@ class App:
         page = getattr(self, "_work_page", None)
         # The account tab facts a failure file keeps, numbers only, since
         # this is the file a person whose tabs were not found sends (#169).
-        tabs = site.survey_tab_facts(page) if page is not None else {}
+        # Read only of a tab at an address this app reads, asked before and
+        # after as the survey itself asks (#453).
+        reads = tabs.TabReads(page, site.is_safe_url)
+        facts = site.survey_tab_facts(page) if page is not None and reads.reads() else {}
+        if facts and not reads.reads():
+            facts = {}
         failure.write_survey(
             self.paths.diagnostics,
             page=page,
@@ -1499,14 +1506,16 @@ class App:
             journal=self._journal,
             requests=self._requests,
             provider='ING',
-            extra={"tabs": tabs} if tabs else None)
+            extra={"tabs": facts} if facts else None)
 
     def cmd_diagnose(self):
         self.stats["mode"] = "diagnose"
         words = words_for('ING', site)
         page = self.page()
+        tab = tabs.TabReads(page, site.is_safe_url)
         info = {"timestamp": now_iso()}
         try:
+            tab.sure()
             info["signed_out"] = site.looks_signed_out(page)
             info["challenge"] = site.detect_security_challenge(page)
             if info["signed_out"]:
@@ -1551,12 +1560,18 @@ class App:
         except Exception as e:
             info["error"] = str(e)
         out = self.paths.diagnostics / "diagnose-documents.json"
+        tab.keep(info)
         write_shaped(out, info, words)
         print(f"Wrote {out}")
         print("  That is the detailed file, for repairing this provider. Any word")
         print("  in it that is not on PaperPull's fixed list is written as its")
         print("  shape, a for a letter and 9 for a digit, so it can be attached")
         print("  too. Read it through first.")
+        if tab.skipped:
+            # The counts below are of a tab that was read. One that was not,
+            # or that left while it was, has been said already
+            # (tabs.TabReads.keep).
+            return
         sv = info.get("survey") or {}
         print(f"Pages surveyed: {len(sv.get('pages', []))}   "
               f"JSON/PDF responses seen: {len(sv.get('responses', []))}")
@@ -1583,7 +1598,7 @@ class App:
         if "collect_error" in info:
             print("Rows collected: unavailable (the list could not be read, see the detailed file).")
         else:
-            print(f"Rows collected: {shape_tree(info['collected'], words)}")
+            print(f"Rows collected: {shape_tree(info.get('collected', '?'), words)}")
             if info.get(Fixed("only_the_notice")):
                 print("  The list on screen shows only ING's notice that nothing matches. A run")
                 print("  opens the list by its own address first, which clears any search or")

@@ -521,9 +521,14 @@ def test_diagnose_counts_what_the_download_would_refuse(page, run, monkeypatch):
     tests'."""
     monkeypatch.setattr(site, "survey", lambda pg, **k: {})
     monkeypatch.setattr(site, "survey_bills", lambda pg: [])
-    page.set_content(_page(STATEMENT_ROW, TWIN_ROW, TAX_ROW,
-                           "<div><span>Issued 01/31/2026</span> <span>Form 1099-DIV</span> "
-                           "<button data-guid='g-div'>View statement</button></div>"))
+    html = _page(STATEMENT_ROW, TWIN_ROW, TAX_ROW,
+                 "<div><span>Issued 01/31/2026</span> <span>Form 1099-DIV</span> "
+                 "<button data-guid='g-div'>View statement</button></div>")
+    # At an address of the provider's own, answered here, since Diagnose
+    # reads its detailed file of no other tab (#453).
+    page.context.route("%s/documents" % BASE, lambda r: r.fulfill(
+        status=200, content_type="text/html", body=html))
+    page.goto("%s/documents" % BASE)
     with pytest.MonkeyPatch.context() as mp:
         stall_reads(mp, {"g-tax"}, **STALLED)
         run.cmd_diagnose()
