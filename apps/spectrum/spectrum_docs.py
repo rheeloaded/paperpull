@@ -103,6 +103,18 @@ def persistable(url: str) -> str:
     return u.split("?", 1)[0].split("#", 1)[0]
 
 
+# The failure file's reason when Spectrum could not load its Internet
+# statements.
+INTERNET_UNAVAILABLE = "spectrum could not load its internet statements"
+
+
+def list_stop(codes) -> dict:
+    """Why the list stopped, for a failure file or Diagnose's survey. The
+    codes are fixed words the site layer wrote where it stopped, never the
+    page's (site.ListStopped, #452)."""
+    return {Fixed("list_stop"): site.fixed_codes(codes)}
+
+
 DONE_STATES = {State.COMPLETED.value, State.NO_RECEIPT_AVAILABLE.value}
 
 
@@ -532,9 +544,19 @@ class App:
                 self._record_rawdoc(r, site.BILLING_URL)
             self.discovery.save()
             print(f"\n!! The Spectrum statement list stopped partway, since {stop}.")
-            print(f"   The {len(stop.docs)} statement(s) listed before it stopped are kept,")
-            print("   and this run stops rather than call the list read. Run it again.")
-            self.write_failure("read the documents list", "the list stopped partway")
+            reason = "the list stopped partway"
+            if isinstance(stop, site.InternetUnavailable):
+                # Spectrum's own trouble with that one list. Mobile was
+                # still read, and Resume takes what is listed.
+                reason = INTERNET_UNAVAILABLE
+                print("   You are still signed in. This is a problem on Spectrum's side.")
+                print(f"   The {len(stop.docs)} Mobile statement(s) it did list are kept, and Resume")
+                print("   saves them. This run stops rather than call the list read. Run it")
+                print("   again later for the Internet statements.")
+            else:
+                print(f"   The {len(stop.docs)} statement(s) listed before it stopped are kept,")
+                print("   and this run stops rather than call the list read. Run it again.")
+            self.write_failure("read the documents list", reason, extra=list_stop(stop.codes))
             raise SystemExit(1)
         for r in docs:
             n_new += self._record_rawdoc(r, site.BILLING_URL)
@@ -688,7 +710,8 @@ class App:
         the run leaves as one whose list did not end whole, which only a run
         that lists carries on from (listing.read_again_stopped)."""
         log.info("the list could not be read again: %s", stop)
-        self.write_failure("read the documents list again", "the list changed or stopped")
+        self.write_failure("read the documents list again", "the list changed or stopped",
+                           extra=list_stop(getattr(stop, "codes", ())))
         listing.read_again_stopped(self, (
             "The Spectrum statement list could not be read again, so "
             "this run stops here."))
@@ -732,6 +755,18 @@ class App:
                 "landed_on": site.redact(persistable(page.url or "")),
                 "responses": trace[:80]}, words_for('Spectrum', site))
             print(f"  What the site answered is in {attempt}, attach it to the issue.")
+            if site.unavailable(trace):
+                # Spectrum's own trouble with its Internet statements, and
+                # this statement's failure alone. The Mobile statements
+                # after it read another list.
+                self._record(doc, State.FAILED, notes="Spectrum could not load its Internet statements")
+                self._write_row(doc, "Capture failed", State.FAILED.value)
+                self.write_failure("read the documents list again", INTERNET_UNAVAILABLE,
+                                   extra=list_stop(site.InternetUnavailable().codes))
+                self.stats["failed"] += 1
+                print("  Spectrum could not load its Internet statements just now, so this one was")
+                print("  not saved. The next run tries it again.")
+                return
             self._record(doc, State.FAILED,
                          notes="Could not capture the document PDF")
             self._write_row(doc, "Capture failed", State.FAILED.value)
@@ -1019,13 +1054,28 @@ class App:
             journal=self._journal,
             requests=self._requests,
             provider='Spectrum',
+            extra=getattr(self, "_diagnose_list", None),
             stopped=stopped or getattr(self, "_diagnose_stopped", None))
+
+    def _note_lists(self, page, info: dict, found: list, why: list) -> None:
+        """What Diagnose says of the two lists site.survey_docs read. A list
+        that stopped says why in fixed codes, here and in the survey (#452).
+        After two lists read whole the tab goes back to Statements, the page
+        the survey is of. After a stop it is left where the list stopped."""
+        info["list_read_whole"] = not why
+        info["mobile_statements"] = sum(1 for d in found if d.document_id.startswith("%s:" % site.MOBILE))
+        if why:
+            self._diagnose_list = list_stop(why)
+            info["list_stop"] = site.fixed_codes(why)
+        else:
+            site.goto_documents(page)
 
     def cmd_diagnose(self):
         """Survey the statements area and write a file a tester can attach to
         the GitHub issue. No screenshot, digit runs masked, JSON bodies as
-        shape only. Nothing is downloaded and nothing but a documents link is
-        followed."""
+        shape only. Nothing is downloaded, and nothing is pressed but the
+        "Mobile Account Number" link Discover presses to list the Mobile
+        statements (site.survey_docs)."""
         self.stats["mode"] = "diagnose"
         words = words_for('Spectrum', site)
         page = self.page()
@@ -1063,9 +1113,7 @@ class App:
                     info["row_counts"][name] = page.locator(sel).count()
                 except Exception as e:
                     info["row_counts"][name] = f"ERR {e}"
-            found_docs = site.collect_download_docs(page, mobile=False) if found else []
-            info["documents_recognized"] = [{"date": b.date_text, "kind": b.kind, "family": b.account}
-                                            for b in found_docs[:40]]
+            # The drawn rows first, while the tab is still on Statements.
             docs = site.collect_documents(page)
             info["rows_collected"] = len(docs)
             info["samples"] = []
@@ -1076,6 +1124,16 @@ class App:
                     "title": d.title[:90], "href": (d.href or "")[:100],
                     "text": (d.text or "").replace("\n", " | ")[:160],
                     "category": cat, "summary": summ, "date": date, "period": period})
+            # Not after a stop, a sign-in page or a robot check. When
+            # Statements would not open for another reason the lists are
+            # still read, for why.
+            info["documents_recognized"] = []
+            if stopped is None and not info["signed_out"] and not info["challenge"]:
+                why: list = []
+                found_docs = site.survey_docs(page, dl_dir=self._dl_dir, staged=self._staged, why=why)
+                info["documents_recognized"] = [{"date": b.date_text, "kind": b.kind, "family": b.account}
+                                                for b in found_docs[:40]]
+                self._note_lists(page, info, found_docs, why)
         except pressing.Stop as stop:
             # A press past the documents page it would not make ends the
             # look there, and the file still says what was seen and why it
