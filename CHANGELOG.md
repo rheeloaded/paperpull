@@ -11,6 +11,24 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Added
 
+- **ING can read ten years of Postbox documents (#403, thanks @tobintax).**
+  Apply the maximum-period filter yourself when prompted, or leave it alone
+  to download from ING's default range.
+
+### Fixed
+
+- ING stops on shorter or overlapping filters and ambiguous downloads, keeps
+  home-only listings incomplete, and leaves Postbox titles out of ZIP logs.
+- The panel reports a partial ING list when only the home account could be read.
+- When ING reads only the home account, the panel also reports failed downloads
+  and explains how to read the list again.
+- ING reuses the confirmed ten-year filter for consecutive downloads in the
+  same account's Postbox or archive.
+- ING asks you to sign in again if your session ends during a filtered list
+  refresh, or to reapply the filter if a child account's list cannot be
+  reloaded safely. In that case it says how many of that account's documents
+  are left, goes on with the other lists and then ends the run as stopped. A
+  child account may get only one document per run.
 - **Huntington Bank and 1&1, first shells for testers (#421, thanks
   @sullivan190-dev, and #306, thanks @OberstK).** Add either from the panel,
   sign in with Open sign-in window, then press Record steps (More, then Get
