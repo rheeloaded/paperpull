@@ -329,11 +329,15 @@ def attached(browser_exe, tmp_path_factory):
 def fake_meijer(server):
     """Every address the app opens points at the made-up site, every wait is
     short, and today is TODAY. Held for the whole file, since a history of
-    runs is read by several tests. A tab is given half a second to start
-    drawing once pressed and fifteen seconds for its rows, a purchase's row
-    is looked for twice, and the rows count as settled after a second
-    without a change, or a second and a half once the list is scrolled to
-    its end. A wait for rows ends as soon as they show, and on a busy
+    runs is read by several tests. No page here draws anything by a clock.
+    A press on a tab draws its rows before the press returns, so a tab is
+    given a tenth of a second to start drawing once pressed, and fifteen
+    seconds for its rows. A purchase's row is looked for twice, a tenth of
+    a second apart rather than the app's whole one, and the rows count as
+    settled once two reads in a row, half a second apart, agree, or after a
+    second and a half once the list is scrolled to its end. The one kind of
+    list that does grow, a row each time the app counts, keeps a whole
+    second (growing). A wait for rows ends as soon as they show, and on a busy
     machine three seconds ran out before a look had pressed its tab, which
     left one look where a test meant two. A test of a list that never stops
     changing gives it three seconds itself, since such a wait always runs
@@ -353,11 +357,18 @@ def fake_meijer(server):
         mp.setattr(site, "SETTLE_MS", 0, raising=False)
         mp.setattr(site, "CHALLENGE_WAIT_MS", 1500, raising=False)
         mp.setattr(site, "LIST_WAIT_MS", 15000, raising=False)
-        mp.setattr(site, "ROWS_STEADY_MS", 1000, raising=False)
+        mp.setattr(site, "ROWS_STEADY_MS", 400, raising=False)
         mp.setattr(site, "ROW_LOOKS", 2, raising=False)
-        mp.setattr(site, "TAB_PAUSE_MS", 500, raising=False)
+        mp.setattr(site, "TAB_PAUSE_MS", 100, raising=False)
         mp.setattr(site, "SCROLL_STEADY_MS", 1500, raising=False)
         mp.setattr(app_mod, "_today", lambda: TODAY, raising=False)
+        from playwright.sync_api import Page
+        pause = Page.wait_for_timeout
+
+        def wait(page, ms):
+            between_looks = ms == 1000 and sys._getframe(1).f_code.co_name == "press_row_receipt"
+            return pause(page, 100 if between_looks else ms)
+        mp.setattr(Page, "wait_for_timeout", wait)
         real_failure = app_mod.App.write_failure
         real_save = app_mod.App._save_receipt
 
@@ -378,7 +389,8 @@ def growing(monkeypatch):
     """Each time the app asks the page how many rows it draws, the page
     draws its next row first. The list grows as fast as the app looks at it
     and no faster, however busy the machine is, and stops once it has drawn
-    them all."""
+    them all. Its rows have to hold still for a whole second."""
+    monkeypatch.setattr(site, "ROWS_STEADY_MS", 1000, raising=False)
     real = site.rows_showing
 
     def look(page, purchase_type):

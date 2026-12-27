@@ -304,12 +304,14 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 
 # The plugins a suite runs with, the one that writes down where each failure
-# happened and the one that says which of the core's five suites a file is in.
+# happened and, for the core's, the one that says which of the five suites a
+# file is in and the one that parses each source text once for all of them.
 # Their folder holds nothing else, and no module of any suite shares their
 # names, so putting it on a suite's path cannot shadow a module.
 PLUGINS = REPO / "tools" / "pytest_plugins"
 WHERE = "where_it_failed"
 CORE_PART = "core_part"
+ONE_TREE = "one_tree_per_text"
 CORE_PART_ENV = "PAPERPULL_CORE_PART"
 # The core's five suites, all run from core/, each told which it is. The
 # first holds the canary (CANARY_SUITE).
@@ -781,7 +783,7 @@ def run_suite(d: Path, py: Path, timeout: int = SUITE_LIMIT_S, stacks_after: int
     chosen = []
     if part:
         env[CORE_PART_ENV] = part
-        chosen = ["-p", CORE_PART]
+        chosen = ["-p", CORE_PART, "-p", ONE_TREE]
     try:
         # Left in the runner's process group, so Ctrl+C, a closed terminal or
         # a kill of the run's group reaches the suite as it reaches the

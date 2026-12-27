@@ -140,13 +140,15 @@ class FakeTarget:
         self.plan = []
         self.decided = threading.Event()
         self.seen = []
+        self.shown = ""      # the orders page it answered last
 
     def orders_page(self):
         """The next page of the plan, and its last page again once it has
         run out, or else the one page the test set."""
+        self.shown = self.orders
         if self.plan:
-            return self.plan.pop(0) if len(self.plan) > 1 else self.plan[0]
-        return self.orders
+            self.shown = self.plan.pop(0) if len(self.plan) > 1 else self.plan[0]
+        return self.shown
 
 
 SITE = FakeTarget()
@@ -232,6 +234,15 @@ def fake_target(server, monkeypatch):
     monkeypatch.setattr(site, "ORDERS_WAIT_MS", 800, raising=False)
     monkeypatch.setattr(site, "SETTLE_MS", 0, raising=False)
     monkeypatch.setattr(site, "CHALLENGE_WAIT_MS", 1500, raising=False)
+    # Every page but DECIDING is whole once it has loaded or been pressed,
+    # none draws on a timer. So there the app's one long wait after each
+    # step, 2 or 3 seconds, is short. DECIDING asks every 150 ms whether to
+    # draw the check, so on it every wait is the app's own, and so is every
+    # poll, 500 ms or less, on any page.
+    from playwright.sync_api import Page
+    pause = Page.wait_for_timeout
+    monkeypatch.setattr(Page, "wait_for_timeout", lambda page, ms: pause(
+        page, ms if ms <= 500 or SITE.shown == DECIDING else 100))
     return SITE
 
 
