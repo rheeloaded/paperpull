@@ -887,8 +887,9 @@ class App:
         print("  in it that is not on PaperPull's fixed list is written as its")
         print("  shape, a for a letter and 9 for a digit, so it can be attached")
         print("  too. Read it through first.")
-        print("  The screenshot beside it shows the page as it is, so it stays")
-        print("  on this machine.")
+        if tab.shot:
+            print("  The screenshot beside it shows the page as it is, so it stays")
+            print("  on this machine.")
         print(f"Counts: {shape_tree(info.get('row_counts', '?'), words)}")
         print(f"Statements collected: {shape_tree(info.get('collected', '?'), words)}")
         if controls and not tab.skipped:

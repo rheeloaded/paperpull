@@ -18,9 +18,19 @@ opens the provider's page before the look is replaced, since the tab is
 where it would have landed. Nothing but its address may then be asked of
 the tab. The detailed file has to say the tab was not read and why, no
 picture may be left, and the run has to end as one that read nothing.
+
+And the other way about (review of #453). The same Diagnose is run from a
+new tab of the run's own, still blank, which is what a run is handed when
+none of the person's tabs is on the provider's site. Whatever the look
+calls before its check that can load a page by its address is taken to
+have landed on the provider's page, and the look's first check then has to
+let it read. An app whose Diagnose used to take such a tab to the provider
+by a call made after the check now reads nothing, and fails here. The apps
+whose Diagnose never took a blank tab anywhere are named, each with why.
 Every word here is made up.
 """
 import ast
+import functools
 import importlib
 import json
 import sys
@@ -289,12 +299,38 @@ def load(app: Path):
         sys.path.pop(0)
 
 
-def opened_before_the_look(app: Path) -> dict:
-    """The site functions each look calls before it first asks its TabReads,
-    which open the provider's page. Each with whether its answer is kept as
-    the state of the page, which a look that goes on needs to be READY."""
+def own_modules(app: Path) -> list:
+    """The trees of the app's own modules, its tests left out."""
+    return [ast.parse(path.read_text(encoding="utf-8")) for path in sorted(app.glob("*.py"))]
+
+
+def answers_of(app: Path) -> dict:
+    """What each function of the app's own modules says it answers with,
+    by its name. A name two functions share is given both."""
     found = {}
-    for fn in looks(tree_of(app)):
+    for tree in own_modules(app):
+        for fn in ast.walk(tree):
+            if isinstance(fn, ast.FunctionDef):
+                found.setdefault(fn.name, set()).add(ast.unparse(fn.returns) if fn.returns else "")
+    return found
+
+
+def stood_in_before_the_check(tree, answers: dict) -> dict:
+    """The site functions each look calls before it first asks its
+    TabReads, which open the provider's page, and which this file answers
+    for. Each with whether its answer is kept as the state of the page,
+    which a look that goes on needs to be READY.
+
+    Only a call whose answer cannot be the page's is answered for: one
+    whose answer is thrown away, one kept as `state`, the app's own word
+    for how the opening went, one of a function that says it answers yes
+    or no (-> bool), and one kept under a name of its own that nothing
+    reads before the look's check. Any other call before the check keeps
+    something a page may have said, a title put in the file say, so it is
+    left to run as it is on the tab, where whatever it asks of a tab the
+    app does not read is caught as a read (review of #453)."""
+    found = {}
+    for fn in looks(tree):
         asked = [c.lineno for name in readers(fn)
                  for c in calls(fn, name + ".sure") + calls(fn, name + ".reads")]
         for n in ast.walk(fn):
@@ -306,10 +342,31 @@ def opened_before_the_look(app: Path) -> dict:
                 continue    # a listener made for the tab, which reads no page
             if any(line < value.lineno and _same_look(fn, line, value.lineno) for line in asked):
                 continue    # past a check of its own look, so never reached here
-            if any(value.lineno < line and _same_look(fn, value.lineno, line) for line in asked):
-                state = isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "state"
-                found[value.func.attr] = found.get(value.func.attr, False) or state
+            after = [line for line in asked
+                     if value.lineno < line and _same_look(fn, value.lineno, line)]
+            if not after or not _keeps_nothing_of_the_page(fn, n, min(after), answers):
+                continue
+            state = isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "state"
+            found[value.func.attr] = found.get(value.func.attr, False) or state
     return found
+
+
+def _keeps_nothing_of_the_page(fn, stmt, check: int, answers: dict) -> bool:
+    if isinstance(stmt, ast.Expr):
+        return True
+    if answers.get(stmt.value.func.attr) == {"bool"}:
+        return True
+    target = stmt.targets[0]
+    if len(stmt.targets) != 1 or not isinstance(target, ast.Name):
+        return False
+    if target.id == "state":
+        return True
+    return not any(isinstance(x, ast.Name) and x.id == target.id and isinstance(x.ctx, ast.Load)
+                   and stmt.end_lineno < x.lineno < check for x in ast.walk(fn))
+
+
+def opened_before_the_look(app: Path) -> dict:
+    return stood_in_before_the_check(tree_of(app), answers_of(app))
 
 
 def _same_look(fn, opened: int, asked: int) -> bool:
@@ -328,9 +385,11 @@ def not_read(found) -> bool:
     return isinstance(found, dict) and found.get("tab_not_read") is True and found.get("why") == WHY
 
 
-@pytest.mark.parametrize("app", APPS, ids=lambda d: d.name)
-def test_a_diagnose_of_a_tab_at_another_address_reads_nothing_of_it(
-        app, tmp_path, monkeypatch, capsys):
+def diagnosed(app: Path, tab, tmp_path, monkeypatch, capsys, landed=None):
+    """The app's own Diagnose, through main(), with a made-up config, no
+    browser and `tab` for every tab it asks for. Hands back the app's
+    module, the exit code, what was said and which stand-ins were reached.
+    `landed` is told the site module and the name of each as it is reached."""
     mod = load(app)
     site = mod.site
     example = app / "config.example.json"
@@ -347,8 +406,6 @@ def test_a_diagnose_of_a_tab_at_another_address_reads_nothing_of_it(
     monkeypatch.setattr(sync_api, "sync_playwright", no_browser)
     monkeypatch.setattr("builtins.input", lambda *_a, **_k: (_ for _ in ()).throw(EOFError()))
 
-    tab = Elsewhere()
-
     def page(self, *_a, **_k):
         # As the app's own page() does, so its survey and its failure file
         # have the check its requests hold.
@@ -364,6 +421,8 @@ def test_a_diagnose_of_a_tab_at_another_address_reads_nothing_of_it(
     for name, state in opened_before_the_look(app).items():
         def stand_in(*_a, _name=name, _state=state, **_k):
             opened.append(_name)
+            if landed is not None:
+                landed(site, _name)
             return site.READY if _state else True
         monkeypatch.setattr(site, name, stand_in)
     # A receipt app reads its list before the look, and takes a purchase
@@ -380,6 +439,21 @@ def test_a_diagnose_of_a_tab_at_another_address_reads_nothing_of_it(
     except SystemExit as ended:
         code = ended.code
     said = " ".join(capsys.readouterr().out.split())
+    return mod, code, said, opened
+
+
+# Said only of a tab that was read: that there is a picture beside the
+# file, and what was counted on the page (review of #453).
+ONLY_OF_A_TAB_THAT_WAS_READ = ("The screenshot beside it", "Purchase history:",
+                               "Print-receipt controls found", "is on its home page",
+                               "Left out:")
+
+
+@pytest.mark.parametrize("app", APPS, ids=lambda d: d.name)
+def test_a_diagnose_of_a_tab_at_another_address_reads_nothing_of_it(
+        app, tmp_path, monkeypatch, capsys):
+    tab = Elsewhere()
+    _mod, code, said, opened = diagnosed(app, tab, tmp_path, monkeypatch, capsys)
 
     assert tab.asked == [], "%s asked %s of the tab. %s" % (app.name, tab.asked, said[-600:])
     out = tmp_path / "out"
@@ -394,6 +468,8 @@ def test_a_diagnose_of_a_tab_at_another_address_reads_nothing_of_it(
         else:
             assert not_read(info), (path.name, info)
     assert "did not read the open tab" in said, said[-1500:]
+    for words in ONLY_OF_A_TAB_THAT_WAS_READ:
+        assert words not in said, "%s says %r of a tab it did not read" % (app.name, words)
     # A report that read nothing, never Support report saved.
     assert code == run_reporting.NOTHING_READ, (code, said[-1500:])
     for path in sorted(out.rglob("survey-diagnose-*.json")):
@@ -408,3 +484,234 @@ def test_a_diagnose_of_a_tab_at_another_address_reads_nothing_of_it(
         return
     # What opens the page was reached, so the look got as far as its check.
     assert opened or not opened_before_the_look(app), said[-600:]
+
+
+# -- what answers for a call made before the check -----------------------------------
+
+LOOK = """
+class App:
+    def cmd_diagnose(self):
+        page = self.page()
+        tab = tabs.TabReads(page, site.is_safe_url)
+        info = {}
+        try:
+%s
+            tab.sure()
+            info["rows"] = site.rows(page)
+        except tabs.TabNotRead:
+            pass
+        tab.keep(info)
+        write_shaped(out, info, words)
+"""
+ANSWERS = {"goto_documents": {"bool"}, "goto_orders": {"Optional[dict]"}, "page_title": {"str"},
+           "open_list": {"str"}, "set_private_words": {"None"}}
+
+
+def stood_in(*before) -> dict:
+    lines = "\n".join("            " + line for line in before)
+    return stood_in_before_the_check(ast.parse(LOOK % lines), ANSWERS)
+
+
+def test_a_call_that_opens_the_page_is_answered_for():
+    assert stood_in("site.goto_documents(page)") == {"goto_documents": False}
+    assert stood_in("found = site.goto_documents(page)",
+                    "info['documents_page_found'] = found") == {"goto_documents": False}
+    assert stood_in("info['documents_page_found'] = site.goto_documents(page)") == {
+        "goto_documents": False}
+    assert stood_in("state = site.open_list(page)", "if state != site.READY:",
+                    "    return") == {"open_list": True}
+    # The page's own request for its list, kept for the read after the check.
+    assert stood_in("request = site.goto_orders(page)") == {"goto_orders": False}
+
+
+def test_a_call_that_keeps_what_a_page_said_before_the_check_is_run_as_a_read():
+    """The reviewer's example: a title put in the file above the check. It
+    is not answered for, so it runs on the tab and is caught there."""
+    assert stood_in("info['title'] = site.page_title(page)") == {}
+    assert stood_in("title = site.page_title(page)", "info['title'] = title") == {}
+    assert stood_in("request = site.goto_orders(page)", "info['asked'] = request") == {}
+    assert stood_in("site.goto_documents(page)",
+                    "info['title'] = site.page_title(page)") == {"goto_documents": False}
+
+
+def test_a_call_after_the_check_is_never_answered_for():
+    assert "rows" not in stood_in("site.goto_documents(page)")
+
+
+def test_every_call_answered_for_today_is_still_found():
+    """Seventy-seven apps open their page before the check, so a rule that
+    answered for none is not mistaken for one that passed."""
+    opening = [d.name for d in APPS if opened_before_the_look(d)]
+    assert len(opening) >= 77, opening
+
+
+# -- from a blank tab of the run's own ------------------------------------------------
+
+class Blank(Elsewhere):
+    """A new tab of the run's own, still blank, in a browser that is signed
+    in to the provider. Nothing is asked of it either: what would load the
+    provider's page in it is stood in for, and puts it there."""
+    url = "about:blank"
+
+
+@functools.lru_cache(maxsize=None)
+def _calls_of(app: Path) -> dict:
+    """For each function of the app's own modules, by name: whether it
+    loads a page by its address (goto), and the names it calls."""
+    found = {}
+    for tree in own_modules(app):
+        for fn in ast.walk(tree):
+            if not isinstance(fn, ast.FunctionDef):
+                continue
+            loads, called = found.setdefault(fn.name, [False, set()])
+            for n in ast.walk(fn):
+                if isinstance(n, ast.Call) and isinstance(n.func, (ast.Name, ast.Attribute)):
+                    name = n.func.id if isinstance(n.func, ast.Name) else n.func.attr
+                    called.add(name)
+                    if name == "goto" and isinstance(n.func, ast.Attribute):
+                        found[fn.name][0] = True
+    return found
+
+
+def can_load_a_page(app: Path, name: str) -> bool:
+    """Whether the app's function of this name loads a page by its address,
+    itself or through a function of the app's that it calls. By name, so a
+    method counts for any object: more is found than is so, never less,
+    but for a page loaded some way other than goto."""
+    known, seen, todo = _calls_of(app), set(), [name]
+    while todo:
+        here = todo.pop()
+        if here in seen or here not in known:
+            continue
+        seen.add(here)
+        if known[here][0]:
+            return True
+        todo.extend(known[here][1])
+    return False
+
+
+def site_calls_of_the_looks(app: Path) -> set:
+    return {n.func.attr for fn in looks(tree_of(app)) for n in ast.walk(fn)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+            and ast.unparse(n.func.value) == "site"}
+
+
+def an_address_it_reads(site, check) -> str:
+    """An address of the provider's that the app reads, from its own site
+    module, for the tab to have landed on."""
+    def texts(value):
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, dict):
+            for v in value.values():
+                yield from texts(v)
+        elif isinstance(value, (list, tuple)):
+            for v in value:
+                yield from texts(v)
+    for name in sorted(vars(site)):
+        if name.startswith("__"):
+            continue
+        for text in texts(getattr(site, name)):
+            if text.startswith("https://") and " " not in text and check(text):
+                return text
+    raise AssertionError("no address of its own is among the site module's")
+
+
+# The apps whose Diagnose never took a blank tab of the run's own to the
+# provider, before the check was asked (#453) or since. From such a tab
+# they read nothing then, a blank page, and are told so now. Each is here
+# on purpose and for the reason beside it, and the case below holds both
+# lists to what they say.
+#
+# These read the tab the person left open and load no page themselves.
+# Nothing a look of theirs calls in the site module loads a page by its
+# address, which the case below checks from the source. Some have a way
+# to the documents that presses the portal's own links from a signed-in
+# page (American Express, Marin Water, NW Natural, Wells Fargo), which a
+# blank tab has none of.
+READS_THE_TAB_LEFT_OPEN = {
+    "affirm", "amazonvisa", "amex", "aok", "bbva", "bofa", "cibc", "cloudflare", "comdirect",
+    "consorsbank", "direkt1822", "dkb", "fidelity", "fidelitydirect", "hanseatic", "huntington",
+    "invest529", "marinwater", "mbna", "mercury", "mtb", "mypay", "norisbank", "nwnatural",
+    "officedepot", "oneandone", "progressive", "raisin", "renaultbank", "republicservices",
+    "rocketmortgage", "samsclub", "santander", "santanderus", "sonic", "strike", "traderepublic",
+    "treasurydirect", "tsp", "ubiquiti", "wellsfargo",
+}
+# These can load a page, and never did in a tab that was not on the
+# provider's site already. Each was read through from Diagnose down.
+LOADS_ONLY_A_TAB_ON_ITS_SITE = {
+    "aliexpress": "the list is asked for only once account_tag has named a member, which it "
+                  "does only for a tab on AliExpress's own pages",
+    "anthem": "collect_documents hands back nothing for a tab that is not on Anthem",
+    "bwbank": "_folder stops as signed out at a tab that is not on the bank's site",
+    "ing": "Diagnose reads only the list on screen (navigate=False) and moves no tab",
+    "kaiser": "the bills are read only in a tab already on My Documents (_require_history_frame)",
+    "netbenefits": "make_statement and read_plan_choices ask only a tab already on a signed-in "
+                   "workplaceservices page",
+    "ottonova": "its page() opens the sign-in page in a blank tab of the run's own before "
+                "Diagnose is handed it, which no stand-in for page() does here",
+    "scalable": "Diagnose lists with none_off_the_mailbox, which finds nothing off the mailbox",
+    "simplisafe": "the list is asked for only when the tab is on SimpliSafe's site already",
+    "sparkassepc": "_folder stops as signed out at a tab that is not on the bank's site",
+    "starlink": "the list is asked for only when the tab is on Starlink's site already",
+}
+NEVER_OPENED_FROM_A_BLANK_TAB = READS_THE_TAB_LEFT_OPEN | set(LOADS_ONLY_A_TAB_ON_ITS_SITE)
+
+
+def test_the_apps_left_out_of_the_blank_tab_case_are_apps():
+    assert NEVER_OPENED_FROM_A_BLANK_TAB <= {d.name for d in APPS}
+    assert not READS_THE_TAB_LEFT_OPEN & set(LOADS_ONLY_A_TAB_ON_ITS_SITE)
+    # More than half of the apps are held to it.
+    assert len(APPS) - len(NEVER_OPENED_FROM_A_BLANK_TAB) >= 76
+
+
+@pytest.mark.parametrize("app", APPS, ids=lambda d: d.name)
+def test_a_diagnose_from_a_blank_tab_of_the_runs_own_reads_the_providers_page(
+        app, tmp_path, monkeypatch, capsys):
+    """What United and CHECK24 lost when the check was first asked (review
+    of #453): the look asked before anything had opened the provider's
+    page, and the call that used to open it came after."""
+    from paperpull_core import tabs
+    tab = Blank()
+    monkeypatch.setattr(tabs, "is_own", lambda asked: asked is tab)
+    left_out = app.name in NEVER_OPENED_FROM_A_BLANK_TAB
+
+    def landed(site, name):
+        # Only a call that can load a page takes the tab anywhere, and it
+        # lands on a page of the provider's, the browser being signed in.
+        if can_load_a_page(app, name):
+            check = site.is_on_site if app.name in ON_SITE else site.is_safe_url
+            assert not check(Blank.url)
+            tab.url = an_address_it_reads(site, check)
+
+    first = []     # each look, and what its first check answered
+    real = tabs.TabReads.sure
+
+    def sure(self, page=None):
+        if not any(self is look for look, _answer in first):
+            first.append((self, self.on_site(page)))
+            # Taken away once the check has answered, so the rest of the
+            # run is the one the case above holds, where nothing is asked.
+            tab.url = AWAY
+        return real(self, page)
+    monkeypatch.setattr(tabs.TabReads, "sure", sure)
+
+    _mod, _code, said, _opened = diagnosed(app, tab, tmp_path, monkeypatch, capsys,
+                                           landed=None if left_out else landed)
+
+    assert tab.asked == [], "%s asked %s of the tab. %s" % (app.name, tab.asked, said[-600:])
+    assert first, "%s's Diagnose never asked whether its tab may be read" % app.name
+    answers = [answer for _look, answer in first]
+    if app.name in READS_THE_TAB_LEFT_OPEN:
+        loading = sorted(name for name in site_calls_of_the_looks(app)
+                         if can_load_a_page(app, name))
+        assert not loading, ("%s's Diagnose can load a page (%s), so it is no longer one that "
+                             "only reads the tab left open" % (app.name, ", ".join(loading)))
+    if left_out:
+        assert not any(answers), ("%s's Diagnose reads from a blank tab now, so it comes off "
+                                  "the list of those that never did" % app.name)
+        return
+    assert all(answers), (
+        "%s's Diagnose asks whether its tab may be read while the tab is still blank, so a "
+        "signed-in Diagnose from a tab of the run's own reads nothing. Open the provider's "
+        "page before the check. %s" % (app.name, said[-600:]))

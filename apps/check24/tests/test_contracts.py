@@ -1980,6 +1980,52 @@ def test_a_failure_file_says_where_a_link_that_names_an_action_does_and_keeps_ev
         assert private.lower() not in text.lower(), private
 
 
+def test_diagnose_from_a_blank_tab_of_the_runs_own_lists_the_documents(
+        served, chromium, tmp_path, monkeypatch, capsys):
+    """With no CHECK24 tab open, the tab a run is handed is a new one of its
+    own, still blank (App.page, tabs.pick). Diagnose opens the activities
+    page in it before it asks whether the tab may be read, so it lists the
+    documents as it did before that was asked (review of #453)."""
+    give(served, 1, document(11), document(12, name="Vertragsunterlagen", day="01.04.2026"))
+    context = chromium.new_context()
+    try:
+        own = tabs.new_tab(context)
+        assert own.url == "about:blank" and tabs.is_own(own)
+        app = run(tmp_path, monkeypatch, own, "--diagnose")
+        monkeypatch.setattr(app_mod.App, "page", lambda self: own)
+        app.cmd_diagnose()
+        info = json.loads((tmp_path / "out" / "Diagnostics" / "diagnose-documents.json")
+                          .read_text(encoding="utf-8"))
+        assert "tab_not_read" not in info, info
+        assert info["on_site"] is True and info["signed_out"] is False
+        assert info["collected"] == 2 and "collect_error" not in info
+        assert "did not read the open tab" not in capsys.readouterr().out
+        assert served.posts == [] and served.elsewhere == []
+    finally:
+        context.close()
+
+
+def test_diagnose_opens_nothing_in_a_tab_of_another_site(served, chromium, tmp_path, monkeypatch):
+    """A tab that is not the run's own is never loaded, and one on another
+    site is not read."""
+    give(served, 1, document(11))
+    context = chromium.new_context()
+    try:
+        theirs = context.new_page()
+        theirs.goto(served.other + "/elsewhere")
+        del served.elsewhere[:]
+        app = run(tmp_path, monkeypatch, theirs, "--diagnose")
+        monkeypatch.setattr(app_mod.App, "page", lambda self: theirs)
+        app.cmd_diagnose()
+        info = json.loads((tmp_path / "out" / "Diagnostics" / "diagnose-documents.json")
+                          .read_text(encoding="utf-8"))
+        assert info["tab_not_read"] is True and "collected" not in info
+        assert theirs.url == served.other + "/elsewhere"
+        assert served.asked == [] and served.elsewhere == []
+    finally:
+        context.close()
+
+
 def test_links_of_one_shape_with_different_action_words_are_one_entry_and_a_later_kind_still_shows(
         tmp_path):
     """Twenty-one links of one shape that name 21 different words of the

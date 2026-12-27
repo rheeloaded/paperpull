@@ -239,6 +239,36 @@ def test_a_picture_of_the_providers_own_page_is_kept_as_before(tmp_path):
     assert asked == [{"full_page": True}]
 
 
+def test_a_look_that_kept_a_picture_does_not_say_it_took_none(tmp_path):
+    """The picture is taken on the provider's page and the tab leaves
+    during what is read after it. The picture is still beside the file, so
+    the look says that, and not that none was taken (review of #453)."""
+    tab, said = Tab(HOME), []
+    reads = tabs.TabReads(tab, safe, say=said.append)
+    assert not reads.shot
+    reads.screenshot(tmp_path / "diagnose-documents.png")
+    assert reads.shot
+    tab.url = AWAY
+    info = reads.keep({"timestamp": "now", "title": "Statements"})
+    said = " ".join(" ".join(said).split())
+    assert info == {"timestamp": "now", "tab_not_read": True, "why": WHY}
+    assert (tmp_path / "diagnose-documents.png").exists()
+    assert "did not read the open tab" in said and "not at an address this app reads" in said
+    assert "took no screenshot" not in said
+    assert "screenshot beside it was taken while the tab still was" in said
+
+
+def test_a_look_that_kept_no_picture_says_it_took_none(tmp_path):
+    for tab in (Tab(AWAY), Tab(HOME, leaves_for=AWAY)):
+        said = []
+        reads = tabs.TabReads(tab, safe, say=said.append)
+        with pytest.raises(tabs.TabNotRead):
+            reads.screenshot(tmp_path / "diagnose-documents.png")
+        reads.keep({"timestamp": "now"})
+        assert not reads.shot and not list(tmp_path.iterdir())
+        assert "took no screenshot of it" in " ".join(" ".join(said).split())
+
+
 def test_what_a_look_read_of_the_providers_own_page_is_kept_as_it_is():
     reads = tabs.TabReads(Tab(HOME), safe)
     reads.sure()

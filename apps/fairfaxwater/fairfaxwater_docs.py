@@ -894,6 +894,11 @@ class App:
         tab = tabs.TabReads(page, site.is_safe_url)
         info = {"timestamp": now_iso()}
         try:
+            # With no Fairfax Water tab open the run's tab is a new one of
+            # its own and still blank, so the billing page is opened first,
+            # as the read of the list below always opened it
+            # (fairfaxwater_site.collect_documents).
+            site.goto_documents(page)
             tab.sure()
             info["signed_out"] = site.looks_signed_out(page)
             info["challenge"] = site.detect_security_challenge(page)

@@ -347,7 +347,7 @@ class TabReads:
     sure() raises TabNotRead for a tab at an address the check refuses, so
     nothing after it in the look is asked of that tab. screenshot() asks
     before and after the picture and keeps none of a tab that was not there
-    both times. keep() asks again, since a tab can leave while it is read,
+    both times. `shot` says whether it kept one. keep() asks again, since a tab can leave while it is read,
     and for a tab that was not at such an address, then or now, it leaves
     `info` saying that the tab was not read and why. What Diagnose gathered
     before its first check, which is nothing of the tab, stays. Once a
@@ -370,6 +370,9 @@ class TabReads:
         # look has found the tab somewhere the app does not read.
         self._passed = False
         self.skipped = False
+        # Whether this look kept a picture, so nothing says there is one,
+        # or none, when that is not so.
+        self.shot = False
 
     def on_site(self, page=None) -> bool:
         """Whether the tab shows an address the app reads, now."""
@@ -402,6 +405,7 @@ class TabReads:
         self.sure(page)
         from .shared_folder import write_bytes
         write_bytes(str(path), shot)
+        self.shot = True
 
     def keep(self, found, page=None):
         """Asked of what a look gathered, before it is written. For a tab
@@ -431,9 +435,16 @@ class TabReads:
             kept = found
         try:
             self._say("")
-            self._say("  Diagnose did not read the open tab for its detailed file, and")
-            self._say("  took no screenshot of it, because the tab is not at an address")
-            self._say("  this app reads.")
+            if self.shot:
+                # The picture was taken between two checks that passed, so
+                # it is of the provider's page, and it is still there.
+                self._say("  Diagnose did not read the open tab for its detailed file,")
+                self._say("  because the tab is not at an address this app reads. The")
+                self._say("  screenshot beside it was taken while the tab still was.")
+            else:
+                self._say("  Diagnose did not read the open tab for its detailed file, and")
+                self._say("  took no screenshot of it, because the tab is not at an address")
+                self._say("  this app reads.")
         except Exception:
             pass
         return kept

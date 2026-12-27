@@ -1443,6 +1443,11 @@ class App:
         print("  in it that is not on PaperPull's fixed list is written as its")
         print("  shape, a for a letter and 9 for a digit, so it can be attached")
         print("  too. Read it through first.")
+        if tab.skipped:
+            # The counts below are of a tab that was read. One that was not,
+            # or that left while it was, has been said already
+            # (tabs.TabReads.keep).
+            return
         sv = info.get("survey") or {}
         print(f"Pages surveyed: {len(sv.get('pages', []))}   "
               f"JSON/PDF responses seen: {len(sv.get('responses', []))}")

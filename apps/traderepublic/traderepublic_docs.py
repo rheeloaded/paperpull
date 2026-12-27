@@ -868,10 +868,13 @@ class App:
         write_shaped(out, info, words)
         print(f"Wrote {out}")
         print("Text that is not on PaperPull's fixed list is shown as its shape.")
-        print(f"Statements read: {shape_tree(info.get('statements_read', 0), words)}")
-        if not info.get("on_home_page"):
-            print("No Trade Republic tab is on its home page (Boards), so nothing was asked.")
-            print("Sign in at app.traderepublic.com until the home page shows, then run this again.")
+        if not tab.skipped:
+            # Said only of a tab that was read. One that was not, or that
+            # left while it was, has been said already (tabs.TabReads.keep).
+            print(f"Statements read: {shape_tree(info.get('statements_read', 0), words)}")
+            if not info.get("on_home_page"):
+                print("No Trade Republic tab is on its home page (Boards), so nothing was asked.")
+                print("Sign in at app.traderepublic.com until the home page shows, then run this again.")
         print("Attach diagnose-documents.json and the survey file beside it in the")
         print("Diagnostics folder to the Trade Republic issue on GitHub. Both hold")
         print("counts and yes or no only, never a date, an amount or your details.")

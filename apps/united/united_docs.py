@@ -883,6 +883,11 @@ class App:
         info = {"timestamp": now_iso()}
         stopped = None
         try:
+            # Attached, the run's tab is a new one of its own and still
+            # blank, so the receipts page is opened first, as the read of
+            # the list below always opened it. A tab of another site is
+            # left where it is (united_site._open_list), and is not read.
+            site.open_receipts_page(page)
             tab.sure()
             info["signed_out"] = site.looks_signed_out(page)
             info["documents_page_found"] = bool(site.account_tag(page))

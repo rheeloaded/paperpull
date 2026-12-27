@@ -1341,11 +1341,13 @@ class App:
             print("  in it that is not on PaperPull's fixed list is written as its")
             print("  shape, a for a letter and 9 for a digit, so it can be attached")
             print("  too. Read it through first.")
-            print("  The screenshot beside it shows the page as it is, so it stays")
-            print("  on this machine.")
-            print(f"  Purchase history: {shape_tree(after.get('cards_collected'), words)} "
-                  f"card(s) collected, {shape_tree(after.get('became_purchases'), words)} "
-                  f"became purchases.")
+            if tab.shot:
+                print("  The screenshot beside it shows the page as it is, so it stays")
+                print("  on this machine.")
+            if not tab.skipped:
+                print(f"  Purchase history: {shape_tree(after.get('cards_collected'), words)} "
+                      f"card(s) collected, {shape_tree(after.get('became_purchases'), words)} "
+                      f"became purchases.")
         if stopped is not None:
             # Nothing past the stop is pressed, so no purchase is opened, and
             # the survey main() writes next carries the stop.
@@ -1402,9 +1404,10 @@ class App:
             tab.keep(info)
             write_shaped(out, info, words)
             print(f"  Wrote {out}")
-            print(f"  Print-receipt controls found: "
-                  f"{shape_tree(info.get('print_receipt_controls', '?'), words)}; "
-                  f"receipt section: {shape_tree(info.get('receipt_section_found', '?'), words)}")
+            if not tab.skipped:
+                print(f"  Print-receipt controls found: "
+                      f"{shape_tree(info.get('print_receipt_controls', '?'), words)}; "
+                      f"receipt section: {shape_tree(info.get('receipt_section_found', '?'), words)}")
 
     # -- run summary --------------------------------------------------------
 
