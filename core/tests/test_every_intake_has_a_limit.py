@@ -685,7 +685,7 @@ ANSWERS = {
     ("apps/sba/sba_site.py", "on_response"): PAGE_ANSWER,
     ("apps/smud/smud_site.py", "on_response"): PAGE_ANSWER,
     ("apps/spectrum/spectrum_site.py", "check_session"): PAGE_ANSWER,
-    ("apps/spectrum/spectrum_site.py", "answer_of"): PAGE_ANSWER_PDF,
+    ("apps/spectrum/spectrum_site.py", "_json_of"): PAGE_ANSWER_PDF,
     ("apps/spectrum/spectrum_site.py", "_fault"): PAGE_ANSWER,
     ("apps/statefarm/statefarm_site.py", "on_response"): PAGE_ANSWER,
     ("apps/stripe/stripe_site.py", "on_response"): PAGE_ANSWER,

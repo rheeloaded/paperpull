@@ -48,6 +48,18 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- **Spectrum finds its Mobile statements again after the site moved them
+  (#446, thanks @chasedeluca).** The Mobile pages have new addresses and a
+  heading spelled a little differently. The addresses before them still work,
+  for an account Spectrum has not moved yet.
+- **Spectrum goes on to Mobile when Spectrum cannot load its Internet
+  statements (#446).** That used to read as a sign-out and stopped the run
+  before Mobile. The run now lists the Mobile statements, says what Spectrum
+  could not load and never calls the list whole. A real sign-out still stops
+  it.
+- **Spectrum's failure file and Diagnose say why a list stopped (#452).** The
+  reason is in fixed words, and Diagnose reads the Mobile list too.
+
 - American Express waits for the card switcher to draw its card numbers
   before reading it. The switcher draws each card's name first and its number
   a moment later, so a run read every card as one without a number and
