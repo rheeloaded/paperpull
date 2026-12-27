@@ -354,7 +354,8 @@ _FETCH_JS = r"""async (guid) => {
 
 # The fetch's own refusal codes, as the fixed words a log line may say.
 _REFUSALS = {"no-route": "no route", "off-site": "off site", "off-path": "off path",
-             "redirect": "redirect", "signed-out": "signed out", "no-pdf": "no PDF", "status": "status", "too-many-steps": "too many steps"}
+             "redirect": "redirect", "signed-out": "signed out", "no-pdf": "no PDF",
+             "status": "status", "too-many-steps": "too many steps"}
 
 
 def statement_date_from_name(name: str) -> str:
