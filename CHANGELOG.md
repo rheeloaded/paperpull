@@ -38,6 +38,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- Poppins Payroll saves the setup forms (SS-4, 2848, IL-2848 and the Illinois
+  unemployment insurance power of attorney). Poppins stores them under names
+  with no .pdf at the end, which the app refused, so each one failed on every
+  run.
 - American Express waits for the card switcher to draw its card numbers
   before reading it. The switcher draws each card's name first and its number
   a moment later, so a run read every card as one without a number and
