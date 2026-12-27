@@ -612,7 +612,7 @@ independent of the technical columns.
 | `smud` | 18 | SMUD (Sacramento Municipal Utility District) | bills | supported | reported | html | load-more | download-event, folder, new-tab, page-fetch, request, response | local |
 | `sonic` | 51 | Sonic | bills | supported | reported | html | stop-if-more | direct-url, request | local |
 | `sparkassepc` | 94 | Sparkasse Pforzheim Calw | banks | supported | reported | html | folders, pages | direct-url, page-fetch | local |
-| `spectrum` | 161 | Spectrum (Charter) | bills | supported | limited | graphql | multiple-accounts | blob, print, response | local |
+| `spectrum` | 162 | Spectrum (Charter) | bills | supported | limited | graphql | multiple-accounts | blob, print, response | local |
 | `starlink` | 41 | Starlink | bills | supported | reported | html | pages | direct-url, request | local |
 | `statefarm` | 353 | State Farm | insurance | supported | reported | html, json | load-more, periods | blob, download-event, folder, new-tab, page-fetch, request, response | local |
 | `strike` | 230 | Strike (strike.me) | investing | supported | limited | json | stop-if-more | csv, page-fetch | place |
