@@ -11,6 +11,16 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Added
 
+- **Municipal Online Payments, city utility bills, untested (#462, thanks
+  @chmsant).** Tyler Technologies' Municipal Online Services hosts Utility
+  Billing portals for many cities and utility districts, each at its own
+  address on municipalonlinepayments.com, which is set as the account's
+  base_url. The app reads the bill rows of the Transactions page the person
+  left open and saves each bill's PDF, fetched inside the page from the
+  bill's own page on the agency's site. It presses nothing, leaves payments
+  out, stops on a list it cannot read whole, and reads the last 365 days that
+  Transactions shows. Run on one account at one city's portal.
+
 - **WelcomeLink, HOA account e-Statements, untested (#456, thanks
   @chmsant).** WelcomeLink's e-Statements portal
   (estatements.welcomelink.com) is where several community association
