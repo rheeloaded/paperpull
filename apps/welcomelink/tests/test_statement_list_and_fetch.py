@@ -106,7 +106,7 @@ class Page:
         raise AssertionError("an unexpected page script")
 
 
-def _ok_fetch(data=PDF, name="123456789012345678901_10-01-26.pdf"):
+def _ok_fetch(data=PDF, name="123456789012345678901_09-20-26.pdf"):
     return {"b64": base64.b64encode(data).decode(), "ct": "application/pdf", "name": name}
 
 
@@ -245,9 +245,17 @@ def test_the_statement_date_comes_from_the_pdf_name_only():
     assert site.statement_date_from_name("statement.pdf") == ""
 
 
-@pytest.mark.parametrize("name", ["123456789012345678901_09-01-26.pdf",
-                                  "123456789012345678901_10-01-25.pdf"],
-                         ids=["another month", "another year"])
+# The list labels a statement by the month it is due, and its PDF is named
+# for its "As of" date, in the month before (#457, as a live run showed).
+def test_a_statement_is_dated_in_the_month_before_the_one_it_is_listed_under():
+    assert site.month_before("2026-10") == "2026-09"
+    assert site.month_before("2027-01") == "2026-12"
+
+
+@pytest.mark.parametrize("name", ["123456789012345678901_10-01-26.pdf",
+                                  "123456789012345678901_08-20-26.pdf",
+                                  "123456789012345678901_09-20-25.pdf"],
+                         ids=["the listed month", "two months before", "another year"])
 def test_a_pdf_named_for_another_month_is_not_saved_under_this_one(name, tmp_path):
     out = tmp_path / "s.pdf"
     with pytest.raises(site.OtherMonth):
@@ -256,8 +264,10 @@ def test_a_pdf_named_for_another_month_is_not_saved_under_this_one(name, tmp_pat
     assert not out.exists()
 
 
-@pytest.mark.parametrize("name", ["123456789012345678901_10-28-26.pdf", "statement.pdf", ""],
-                         ids=["another day of the month", "no date in the name", "no name"])
+@pytest.mark.parametrize("name", ["123456789012345678901_09-20-26.pdf",
+                                  "123456789012345678901_09-01-26.pdf", "statement.pdf", ""],
+                         ids=["its own date", "another day of that month", "no date in the name",
+                              "no name"])
 def test_a_pdf_of_the_listed_month_or_with_no_date_in_its_name_is_saved(name, tmp_path):
     out = tmp_path / "s.pdf"
     assert site.download_document(Page(fetched=_ok_fetch(name=name)),
@@ -330,7 +340,7 @@ def test_discover_on_a_list_it_cannot_read_stops_and_is_not_noted_whole(tmp_path
 
 
 def test_a_listed_statement_is_saved_once_and_skipped_after(tmp_path, monkeypatch):
-    page = Page(fetched=_ok_fetch(name="123456789012345678901_12-01-26.pdf"))
+    page = Page(fetched=_ok_fetch(name="123456789012345678901_11-19-26.pdf"))
     app = _app(tmp_path, monkeypatch, page, "--pilot")
     app.cmd_discover()
     docs = app._select()

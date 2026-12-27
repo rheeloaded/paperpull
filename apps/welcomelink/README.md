@@ -46,8 +46,9 @@ instead, and sign in as you always do.
   when the answer is a PDF from the portal's statement folder on the same
   site. The session part of the address never leaves the page. A redirect
   is never followed. That statement is marked failed with the reason, and
-  the next one is tried. So is one whose PDF is named for another month
-  than the list shows.
+  the next one is tried. So is one whose PDF is dated in another month than
+  the one before the list's. The list names a statement for the month it is
+  due, and its PDF for its "As of" date, the month before.
 - It presses nothing. Paying (ClickPay), switching to paper, adding an
   account, and the profile, password and security pages are all refused.
 

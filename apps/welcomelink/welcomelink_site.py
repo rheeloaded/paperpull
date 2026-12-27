@@ -206,7 +206,8 @@ class Redirected(NotSaved):
 
 
 class OtherMonth(NotSaved):
-    """The PDF's own name is dated in another month than the row."""
+    """The PDF's own name is dated in another month than the month before
+    the row's, the month its statement is dated in."""
 
 
 class NotToldApart(NotSaved):
@@ -379,6 +380,13 @@ _REFUSALS = {"no-route": "no route", "off-site": "off site", "off-path": "off pa
              "status": "status", "too-many-steps": "too many steps"}
 
 
+def month_before(period: str) -> str:
+    """'2027-01' -> '2026-12'. The month a statement listed under `period`
+    is dated in, since the list labels a statement by the month it is due."""
+    year, month = int(period[:4]), int(period[5:7])
+    return f"{year - 1}-12" if month == 1 else f"{year}-{month - 1:02d}"
+
+
 def statement_date_from_name(name: str) -> str:
     """'<digits>_10-01-26.pdf' -> '2026-10-01', or '' when the name is not
     in that form. Only the date is ever read from the name."""
@@ -441,11 +449,12 @@ def download_document(page, title, date, out_path, occurrence=0, account="",
         if err == "redirect":
             raise Redirected()
         return ""
-    # The PDF's own name carries its date. One of another month is not the
-    # statement asked for, and is never saved under this month. A name with
-    # no date to read says nothing either way.
+    # The PDF's own name carries the statement's "As of" date, in the month
+    # before the one the list labels it by, the month it is due. One of any
+    # other month is not the statement asked for, and is never saved under
+    # this month. A name with no date to read says nothing either way.
     named = statement_date_from_name(got.get("name", ""))
-    if named and named[:7] != row["period"]:
+    if named and named[:7] != month_before(row["period"]):
         raise OtherMonth()
     data = intake.decode(got["b64"])
     if b"%PDF-" not in data[:1024]:

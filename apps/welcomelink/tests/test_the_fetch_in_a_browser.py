@@ -32,7 +32,7 @@ G2 = "0a1b2c3d-2222-4a2b-8c3d-000000000002"
 OCTOBER = "2026 October - Monthly Statement"
 SEPTEMBER = "2026 September - Monthly Statement"
 PDF = text_pdf(["Invented HOA statement"])
-PDF_PATH = "/minLib/couponPrototype/123456789012345678901_10-01-26.pdf"
+PDF_PATH = "/minLib/couponPrototype/123456789012345678901_09-20-26.pdf"
 STEP = "/view/statement.cfm"
 
 ACCOUNT = """<!doctype html><title>Account</title><script>var ftk = 'token=invented';</script>
