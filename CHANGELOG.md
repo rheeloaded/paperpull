@@ -27,6 +27,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- American Express waits for the card switcher to draw its card numbers
+  before reading it. The switcher draws each card's name first and its number
+  a moment later, so a run read every card as one without a number and
+  skipped them all, or stopped on the overview page with no numbered card.
 - ING stops on shorter or overlapping filters and ambiguous downloads, keeps
   home-only listings incomplete, and leaves Postbox titles out of ZIP logs.
 - The panel reports a partial ING list when only the home account could be read.

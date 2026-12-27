@@ -391,6 +391,14 @@ PDF_LINK_WAIT_MS = 6000
 ROUTE_MS = 20000
 # How long the statements page is given to show its first Download.
 LIST_WAIT_MS = 12000
+# How long the card options are given to draw their card numbers once they
+# show. American Express draws each option with its name first and its number
+# part a moment later, a tenth of a second or so on a live account, so options
+# read as soon as the first shows read as cards without a number, every one.
+# Once some option shows a number, the rest are given NUMBERS_SETTLE_MS more,
+# since an account without one, a line of credit, never draws one.
+NUMBERS_WAIT_MS = 3000
+NUMBERS_SETTLE_MS = 500
 
 
 def _english_link(page):
@@ -505,7 +513,7 @@ def goto_documents(page) -> bool:
                     pressing.click(page, cb, css=_SWITCHER_COMBOBOX_SEL,
                                    what="the card switcher",
                                    words=_words(), step="open the card switcher")
-                    if _wait_to_show(page, _SWITCHER_OPTION_SEL) is None:
+                    if _wait_for_options(page) is None:
                         raise pressing.no_answer(
                             "open the card switcher", "the card options did not show",
                             "The card switcher on the overview page was opened and its options did not show.")
@@ -819,7 +827,7 @@ def list_cards(page) -> List[dict]:
                 raise
             log.info("the card switcher was not pressed, so no card was listed (%s)", type(stop).__name__)
             return None
-    if _wait_to_show(page, _SWITCHER_OPTION_SEL) is None:
+    if _wait_for_options(page) is None:
         log.info("the card switcher offered no card")
         _close_switcher(page, cb)
         return None
@@ -876,6 +884,42 @@ def _wait_to_show(page, css: str):
         if i < looks:
             page.wait_for_timeout(250)
     return None
+
+
+def _option_has_number(opt) -> bool:
+    """Whether a card option shows a digit in its number part yet."""
+    try:
+        num_el = opt.locator(_SWITCHER_NUM_SEL)
+        return bool(num_el.count()) and bool(re.search(r"\d", num_el.inner_text() or ""))
+    except Exception:
+        return False
+
+
+def _wait_for_options(page):
+    """The first card option to show, or None, as _wait_to_show, returned once
+    the options that show have drawn their card numbers. Every option with a
+    number is waited for up to NUMBERS_WAIT_MS, and once one has drawn its
+    number the others are given NUMBERS_SETTLE_MS, so an account that has no
+    number costs the wait for one alone and never the whole wait. Whatever
+    shows then is read as it is, and an option still without a number is one
+    without a number, as before."""
+    first = _wait_to_show(page, _SWITCHER_OPTION_SEL)
+    if first is None:
+        return None
+    step = 100
+    numbered_at = None
+    for waited in range(0, NUMBERS_WAIT_MS + 1, step):
+        have = [_option_has_number(opt) for opt in _shown_options(page)]
+        if have and all(have):
+            break
+        if any(have):
+            if numbered_at is None:
+                numbered_at = waited
+            elif waited - numbered_at >= NUMBERS_SETTLE_MS:
+                break
+        if waited < NUMBERS_WAIT_MS:
+            page.wait_for_timeout(step)
+    return first
 
 
 def _shown_options(page) -> list:
@@ -1191,7 +1235,7 @@ def select_card(page, card: dict) -> bool:
     pressing.click(page, cb, css=_SWITCHER_COMBOBOX_SEL,
                    what="the card switcher",
                    words=_words(), step="open the card switcher")
-    if _wait_to_show(page, _SWITCHER_OPTION_SEL) is None:
+    if _wait_for_options(page) is None:
         raise pressing.no_answer(
             "open the card switcher", "the card options did not show",
             "The card switcher was opened and its options did not show.")
