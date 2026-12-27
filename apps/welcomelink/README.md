@@ -44,7 +44,9 @@ instead, and sign in as you always do.
 - Each statement is fetched inside the page the way the page's own link asks
   for it, through the portal's "Generating Document" step, and saved only
   when the answer is a PDF from the portal's statement folder on the same
-  site. The session part of the address never leaves the page.
+  site. The session part of the address never leaves the page. A redirect
+  is never followed. That statement is marked failed with the reason, and
+  the next one is tried.
 - It presses nothing. Paying (ClickPay), switching to paper, adding an
   account, and the profile, password and security pages are all refused.
 
@@ -56,3 +58,4 @@ instead, and sign in as you always do.
   does not recognize. The list is never taken as empty or whole.
 - A list that changes while a statement is fetched. The run stops and the
   next run reads the list again first.
+- A sign-in page in place of a statement. Sign in again, then run Resume.

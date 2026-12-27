@@ -29,7 +29,7 @@ URLS = {
 
 class SessionExpired(RuntimeError):
     """WelcomeLink answered with a sign-in page instead of a document.
-    Nothing in this shell raises it yet. The engine stops a run on it."""
+    The engine stops a run on it."""
 
 
 def is_safe_url(url: str) -> bool:
@@ -199,6 +199,8 @@ class NotSaved(Exception):
     are this module's own, never the page's, and the run goes on."""
 
 
+REDIRECTED = ("WelcomeLink sent the request for this statement on to another address, "
+              "and PaperPull does not follow it there")
 NOT_TOLD_APART = ("The list shows more than one statement with this month and title, "
                   "and does not say which one this is")
 
@@ -298,15 +300,24 @@ def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[di
 # this page's own origin. The final address must be this origin and the
 # statement path, and the answer a PDF; otherwise nothing is returned. The
 # session part of each address stays in the page.
+#
+# An HTTP redirect is never followed. The browser would ask wherever it leads
+# before this could see the address, a sign-out or a settings page included,
+# and a page cannot read where an unfollowed one points. So each address is
+# asked with redirect 'manual' and mode 'same-origin', and a redirect ends
+# that statement. A page with a password field is the sign-in page, whatever
+# its status, and ends the run.
 MAX_HOPS = 4
 _FETCH_JS = r"""async (guid) => {
   if (typeof ftk !== 'string' || !/^[0-9A-Fa-f-]{36}$/.test(guid)) return {err: 'no-route'};
   const ok = (u) => u.origin === location.origin && u.pathname.startsWith('/minLib/couponPrototype/')
                     && u.pathname.toLowerCase().endsWith('.pdf');
   const step = (u) => u.origin === location.origin && u.pathname === '/view/statement.cfm';
-  let next = new URL('view/statement.cfm?' + ftk + '&sg=' + encodeURIComponent(guid), location.href);
+  let next = new URL('/view/statement.cfm?' + ftk + '&sg=' + encodeURIComponent(guid), location.origin);
+  if (!step(next)) return {err: 'off-path'};
   for (let hop = 0; hop < 4; hop++) {
-    const r = await fetch(next.href, {credentials: 'same-origin', redirect: 'follow'});
+    const r = await fetch(next.href, {credentials: 'same-origin', mode: 'same-origin', redirect: 'manual'});
+    if (r.type === 'opaqueredirect' || r.redirected) return {err: 'redirect'};
     const u = new URL(r.url);
     const ct = (r.headers.get('content-type') || '').toLowerCase();
     if (u.origin !== location.origin) return {err: 'off-site'};
@@ -318,8 +329,11 @@ _FETCH_JS = r"""async (guid) => {
       for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
       return {b64: btoa(s), ct: ct, name: u.pathname.split('/').pop()};
     }
-    if (!r.ok) return {err: 'status', status: r.status};
     const html = await ppText(r);
+    if (new DOMParser().parseFromString(html, 'text/html').querySelector("input[type='password' i]")) {
+      return {err: 'signed-out'};
+    }
+    if (!r.ok) return {err: 'status', status: r.status};
     // A direct link to the PDF, or the generating page's own next step.
     const pdf = html.match(/(?:https?:\/\/[^'"\s<>]+)?\/minLib\/couponPrototype\/[^'"\s<>?#]+\.pdf/i);
     const go = html.match(/location(?:\.href)?\s*=\s*['"]([^'"]+)['"]|location\.(?:replace|assign)\(\s*['"]([^'"]+)['"]/);
@@ -336,7 +350,7 @@ _FETCH_JS = r"""async (guid) => {
 
 # The fetch's own refusal codes, as the fixed words a log line may say.
 _REFUSALS = {"no-route": "no route", "off-site": "off site", "off-path": "off path",
-             "no-pdf": "no PDF", "status": "status", "too-many-steps": "too many steps"}
+             "redirect": "redirect", "signed-out": "signed out", "no-pdf": "no PDF", "status": "status", "too-many-steps": "too many steps"}
 
 
 def statement_date_from_name(name: str) -> str:
@@ -395,8 +409,11 @@ def download_document(page, title, date, out_path, occurrence=0, account="",
     if not got or got.get("err"):
         refusal = _REFUSALS.get((got or {}).get("err"), "nothing")
         log.info("statement fetch refused (%s)", refusal)
-        if (got or {}).get("err") == "no-pdf" and looks_signed_out(page):
+        err = (got or {}).get("err")
+        if err == "signed-out" or (err == "no-pdf" and looks_signed_out(page)):
             raise SessionExpired()
+        if err == "redirect":
+            raise NotSaved(REDIRECTED)
         return ""
     data = intake.decode(got["b64"])
     if b"%PDF-" not in data[:1024]:
