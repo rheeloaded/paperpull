@@ -1,0 +1,391 @@
+"""Municipal Online Payments' bill list and one bill's PDF.
+
+The list is read off the open, signed-in Transactions page of the configured
+agency, and fails closed: no table, an empty table, a bill row whose date or
+page is not in the observed form, a bill page of another agency, or a page of
+another site stops it. A bill is fetched inside the page, found again by its
+bill and transaction numbers, and saved only when the answer is a PDF on the
+agency's own site. Nothing is pressed.
+
+No browser is started. Every value here is invented.
+"""
+import base64
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import storage  # noqa: F401  binds this provider's AppSpec
+import municipalonlinepayments_docs as app_mod
+import municipalonlinepayments_site as site
+
+AGENCY = "exampleville"
+HOST = f"https://{AGENCY}.municipalonlinepayments.com"
+ACCT = "1234567-7654321"
+SITE = f"{HOST}/{AGENCY}/utilities/accounts/transactionhistory/{ACCT}"
+
+
+@pytest.fixture(autouse=True)
+def configured():
+    assert site.configure(HOST)
+    yield
+    site.configure("https://www.municipalonlinepayments.com")
+
+
+def _real_pdf() -> bytes:
+    import io
+    from pypdf import PdfWriter
+    w = PdfWriter()
+    w.add_blank_page(width=612, height=792)
+    w.add_metadata({"/Subject": "invented " * 400})   # past min_pdf_bytes
+    buf = io.BytesIO()
+    w.write(buf)
+    return buf.getvalue()
+
+
+PDF = _real_pdf()
+
+PRESSES = {"click", "dblclick", "tap", "check", "uncheck", "fill", "type", "press",
+           "select_option", "dispatch_event", "goto"}
+
+
+def bill(date, billno, tran, agency=AGENCY, acct=ACCT):
+    return {"date": date, "kind": "Bill",
+            "url": f"/{agency}/utilities/accounts/viewbill/{acct}/{billno}?tranId={tran}"}
+
+
+def payment(date):
+    return {"date": date, "kind": "Payment",
+            "url": f"/{AGENCY}/utilities/accounts/viewtpreceipt?accountNumber={ACCT}"
+                   "&externalPaymentId=00000000-0000-4000-8000-000000000000"}
+
+
+GOOD = [bill("12/15/2026", "300003", "90000003"), payment("12/2/2026"),
+        bill("11/14/2026", "300002", "90000002"), payment("11/3/2026"),
+        bill("10/15/2026", "300001", "90000001")]
+
+
+def listing(rows=None, tables=1, data=True, urls=True):
+    return {"tables": tables, "data": data, "urls": urls,
+            "rows": GOOD if rows is None else rows}
+
+
+class Page:
+    """A tab whose Transactions table and fetch answers are set by the test.
+    Everything pressing or navigating is written down."""
+
+    def __init__(self, url=SITE, table=None, fetched=None, password=0):
+        self.url, self.password = url, password
+        self.table = table if table is not None else listing()
+        self.fetched = fetched
+        self.asked = []
+        self.fetch_args = []
+
+    def __getattr__(self, name):
+        if name in PRESSES:
+            def press(*a, **k):
+                self.asked.append((name, a))
+            return press
+        raise AttributeError(name)
+
+    def is_closed(self):
+        return False
+
+    def title(self):
+        return "Transactions"
+
+    def wait_for_selector(self, *a, **k):
+        return None
+
+    def wait_for_timeout(self, ms):
+        pass
+
+    def locator(self, selector):
+        page = self
+
+        class L:
+            def count(self):
+                return page.password if "password" in selector else 1
+
+            def inner_text(self, timeout=None):
+                return "Transactions"
+        return L()
+
+    def evaluate(self, js, arg=None):
+        if "_urls" in js and "rows" in js:
+            return self.table
+        if "viewbill" in js and "ppRead" in js:
+            self.fetch_args.append(arg)
+            return self.fetched
+        raise AssertionError("an unexpected page script")
+
+
+def _ok_fetch(data=PDF):
+    return {"b64": base64.b64encode(data).decode(), "ct": "application/pdf"}
+
+
+# -- the agency's address ------------------------------------------------------
+
+def test_the_agency_comes_from_the_host_and_its_pages_are_under_its_name():
+    assert site.AGENCY == AGENCY
+    assert site.URLS["login"] == f"{HOST}/{AGENCY}/utilities"
+    assert site.is_configured()
+
+
+@pytest.mark.parametrize("url", [
+    "", "http://exampleville.municipalonlinepayments.com",
+    "https://www.municipalonlinepayments.com",
+    "https://municipalonlinepayments.com",
+    "https://a.b.municipalonlinepayments.com",
+    "https://exampleville.municipalonlinepayments.com.elsewhere.invalid",
+    "https://exampleville.municipalonlinepayments.com:8443",
+], ids=["empty", "http", "front page", "bare domain", "two labels", "lookalike", "port"])
+def test_an_address_that_is_not_one_agency_is_refused_and_leaves_no_agency(url):
+    assert not site.configure(url)
+    assert not site.is_configured() and not site.on_agency(SITE)
+    with pytest.raises(site.ListNotRead):
+        site.collect_documents(Page())
+
+
+@pytest.mark.parametrize("url,ok", [
+    (SITE, True),
+    (f"{HOST}/{AGENCY}/utilities", True),
+    (f"{HOST}/otherville/utilities", False),
+    (f"https://otherville.municipalonlinepayments.com/{AGENCY}/utilities", False),
+    ("https://exampleville.tylerportico.com/payments/checkout/receipt/x", False),
+], ids=["transactions", "home", "another agency's path", "another agency's host", "receipt"])
+def test_only_the_agencys_own_pages_count_as_its_own(url, ok):
+    assert site.on_agency(url) is ok
+
+
+# -- the list -----------------------------------------------------------------
+
+def test_the_list_reads_every_bill_and_leaves_payments_out():
+    page = Page()
+    docs = site.collect_documents(page)
+    assert [d["date"] for d in docs] == ["2026-12-15", "2026-11-14", "2026-10-15"]
+    assert [d["period"] for d in docs] == ["2026-12", "2026-11", "2026-10"]
+    assert [d["document_id"] for d in docs] == ["300003-90000003", "300002-90000002",
+                                                "300001-90000001"]
+    assert {d["title"] for d in docs} == {"Bill"}
+    assert not page.asked
+
+
+def test_only_the_last_four_of_the_account_number_is_kept():
+    docs = site.collect_documents(Page())
+    assert {d["account"] for d in docs} == {"4321"}
+    assert "1234567" not in json.dumps([{k: v for k, v in d.items() if k != "bill_page"}
+                                        for d in docs])
+
+
+@pytest.mark.parametrize("table", [
+    listing(tables=0), listing(tables=2), listing(data=False), listing(urls=False),
+    listing(rows=[]),
+    listing(rows=[bill("15.10.2026", "300001", "90000001")]),
+    listing(rows=[bill("13/15/2026", "300001", "90000001")]),
+    listing(rows=[{"date": "10/15/2026", "kind": "Bill", "url": ""}]),
+    listing(rows=[{"date": "10/15/2026", "kind": "Bill",
+                   "url": "https://elsewhere.invalid/x/utilities/accounts/viewbill/1/2?tranId=3"}]),
+    listing(rows=[bill("10/15/2026", "300001", "90000001", agency="otherville")]),
+], ids=["no table", "two tables", "no data", "no addresses", "empty", "not a US date",
+        "not a month", "bill with no page", "bill page off site", "another agency"])
+def test_a_list_it_cannot_read_whole_stops(table):
+    with pytest.raises(site.ListNotRead):
+        site.collect_documents(Page(table=table))
+
+
+@pytest.mark.parametrize("page", [
+    Page(url=f"https://exampleville.municipalonlinepayments.com.elsewhere.invalid/{AGENCY}/x"),
+    Page(url="https://exampleville.tylerportico.com/payments/checkout/receipt/x"),
+    Page(url=f"{HOST}/{AGENCY}/utilities"),
+    Page(url=f"{HOST}/otherville/utilities/accounts/transactionhistory/{ACCT}"),
+    Page(password=1),
+    None,
+], ids=["lookalike host", "receipt site", "not transactions", "another agency",
+        "sign-in form", "no page"])
+def test_no_list_is_read_off_another_page_or_a_sign_in_page(page):
+    with pytest.raises(site.ListNotRead):
+        site.collect_documents(page)
+
+
+def test_a_scoped_run_keeps_only_its_years():
+    table = listing(rows=[bill("1/15/2027", "300004", "90000004"),
+                          bill("12/15/2026", "300003", "90000003")])
+    docs = site.collect_documents(Page(table=table), keep=lambda year: year == "2026")
+    assert [d["document_id"] for d in docs] == ["300003-90000003"]
+
+
+def test_the_same_bill_twice_is_listed_once():
+    table = listing(rows=[bill("10/15/2026", "300001", "90000001")] * 2)
+    assert len(site.collect_documents(Page(table=table))) == 1
+
+
+# -- one bill -----------------------------------------------------------------
+
+def test_a_bill_is_fetched_by_its_page_and_saved(tmp_path):
+    page = Page(fetched=_ok_fetch())
+    out = tmp_path / "b.pdf"
+    assert site.download_document(page, "Bill", "2026-10-15", out, account="4321",
+                                  document_id="300001-90000001")
+    assert out.read_bytes() == PDF
+    assert page.fetch_args == [[HOST + GOOD[4]["url"], AGENCY]]
+    assert not page.asked
+
+
+@pytest.mark.parametrize("date,doc_id,account", [
+    ("2026-11-14", "300001-90000001", "4321"),     # id of another month
+    ("2026-10-15", "300009-90000009", "4321"),     # gone from the list
+    ("2026-10-15", "300001-90000001", "1111"),     # another account
+], ids=["id and date disagree", "id gone from the list", "another account"])
+def test_a_bill_not_found_again_is_not_fetched(date, doc_id, account, tmp_path):
+    page = Page(fetched=_ok_fetch())
+    out = tmp_path / "b.pdf"
+    assert not site.download_document(page, "Bill", date, out, account=account,
+                                      document_id=doc_id)
+    assert page.fetch_args == [] and not out.exists()
+
+
+@pytest.mark.parametrize("fetched", [
+    None, {"err": "off-site"}, {"err": "off-path"}, {"err": "no-pdf"},
+    {"err": "status", "status": 500}, _ok_fetch(b"<html>not a bill</html>" * 100),
+], ids=["nothing", "off site", "off path", "no pdf", "status", "not a pdf"])
+def test_an_answer_that_is_not_the_bill_pdf_saves_nothing(fetched, tmp_path):
+    out = tmp_path / "b.pdf"
+    assert not site.download_document(Page(fetched=fetched), "Bill", "2026-10-15", out,
+                                      account="4321", document_id="300001-90000001")
+    assert not out.exists()
+
+
+def test_a_signed_out_page_stops_the_run(tmp_path):
+    with pytest.raises(site.SessionExpired):
+        site.download_document(Page(password=1), "Bill", "2026-10-15", tmp_path / "b.pdf",
+                               document_id="300001-90000001")
+
+
+def test_a_page_of_another_site_or_agency_is_never_fetched_from(tmp_path):
+    for url in ("https://exampleville.tylerportico.com/payments/checkout/receipt/x",
+                f"{HOST}/otherville/utilities/accounts/transactionhistory/{ACCT}"):
+        page = Page(url=url, fetched=_ok_fetch())
+        assert not site.download_document(page, "Bill", "2026-10-15", tmp_path / "b.pdf",
+                                          document_id="300001-90000001")
+        assert page.fetch_args == []
+
+
+def test_the_fetch_stays_on_the_agencys_own_bill_pages():
+    js = site._FETCH_JS
+    assert "location.origin" in js and "'/' + agency + '/'" in js
+    assert "/utilities\\/accounts\\/viewbill\\/" in js or "viewbill" in js
+    assert "bill\\/[0-9-]+\\.pdf" in js
+    assert "ppText" in js and "ppRead" in js     # size-limited reads (paperpull_core.intake)
+
+
+# -- the read-only guard ---------------------------------------------------------
+
+@pytest.mark.parametrize("label", ["Download", "Download Bill", "View bill", "Utility Bill"])
+def test_a_bill_download_is_a_bill_control(label):
+    assert site.is_safe_control(label)
+
+
+@pytest.mark.parametrize("label", ["Pay now", "Quick pay", "Payment methods", "Pay bill",
+                                   "AutoPay", "Paperless billing", "Service requests",
+                                   "Add or remove accounts", "Change password", "Profile",
+                                   "Sign out", "Download | Pay now"])
+def test_paying_and_account_changes_are_refused(label):
+    assert not site.is_safe_control(label)
+
+
+def test_the_bill_pages_own_recaptcha_frame_is_not_a_check():
+    assert "captcha" not in site.SECURITY_CHALLENGE_MARKERS
+
+
+# -- the engine ------------------------------------------------------------------
+
+def _config(tmp_path, base_url=HOST):
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({
+        "owner": "Dana Example", "output_dir": str(tmp_path / "out"),
+        "profile_dir": str(tmp_path / "profile"), "cdp_url": "http://127.0.0.1:9",
+        "base_url": base_url,
+        "document_types": ["Statement"], "default_start_date": "",
+        "min_pdf_bytes": 2000, "max_path_length": 240,
+        "delay_min_seconds": 0, "delay_max_seconds": 0, "pilot_count": 5,
+    }), encoding="utf-8")
+    return cfg
+
+
+def _app(tmp_path, monkeypatch, page, *argv, base_url=HOST):
+    args = app_mod.build_parser().parse_args([*argv, "--config",
+                                              str(_config(tmp_path, base_url))])
+    app = app_mod.App(args)
+    monkeypatch.setattr(app, "_on_its_site", lambda: page)
+    monkeypatch.setattr(app, "browser", lambda: None)
+    return app
+
+
+def test_discover_lists_every_bill_and_notes_the_list_whole(tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch, Page(), "--discover")
+    assert app.cmd_discover() == 3
+    found = list(app.discovery.data.values())
+    assert sorted(d["document_id"] for d in found) == ["300001-90000001", "300002-90000002",
+                                                       "300003-90000003"]
+    assert {d["category"] for d in found} == {"Statement"}
+    note = json.loads((tmp_path / "out" / "last-listing.json").read_text(encoding="utf-8"))
+    assert note["complete"] is True
+
+
+def test_discover_without_an_agency_address_says_how_to_set_it(tmp_path, monkeypatch):
+    page = Page()
+    app = _app(tmp_path, monkeypatch, page, "--discover", base_url="")
+    with pytest.raises(SystemExit) as stop:
+        app.cmd_discover()
+    assert "base_url" in str(stop.value.code)
+    assert not page.asked
+
+
+def test_discover_on_a_list_it_cannot_read_stops_and_is_not_noted_whole(tmp_path, monkeypatch,
+                                                                       capsys):
+    app = _app(tmp_path, monkeypatch, Page(table=listing(tables=0)), "--discover")
+    with pytest.raises(SystemExit) as stop:
+        app.cmd_discover()
+    assert stop.value.code == 0
+    assert "could not be read whole" in capsys.readouterr().out
+    note = json.loads((tmp_path / "out" / "last-listing.json").read_text(encoding="utf-8"))
+    assert note["complete"] is False
+
+
+def test_a_listed_bill_is_saved_once_named_as_a_utility_bill_and_skipped_after(tmp_path,
+                                                                             monkeypatch):
+    page = Page(fetched=_ok_fetch())
+    app = _app(tmp_path, monkeypatch, page, "--pilot")
+    app.cmd_discover()
+    docs = app._select()
+    app.process(docs[:1])
+    saved = list((tmp_path / "out").rglob("*.pdf"))
+    assert len(saved) == 1 and saved[0].read_bytes() == PDF
+    assert "Utility Bill" in saved[0].name and saved[0].name.startswith("2026-12-15")
+    app.process(docs[:1])
+    assert len(list((tmp_path / "out").rglob("*.pdf"))) == 1
+    assert len(page.fetch_args) == 1
+
+
+def test_a_list_that_stops_while_a_bill_is_sought_stops_the_whole_run(tmp_path, monkeypatch):
+    from paperpull_core import pressing
+    page = Page(fetched=_ok_fetch())
+    app = _app(tmp_path, monkeypatch, page, "--pilot")
+    app.cmd_discover()
+    docs = app._select()
+    page.table = listing(tables=0)
+    with pytest.raises(pressing.Stop) as stop:
+        app.process(docs)
+    assert stop.value.list_unread
+    assert page.fetch_args == [] and not list((tmp_path / "out").rglob("*.pdf"))
+
+
+def test_a_date_is_read_as_the_table_shows_it_and_nothing_else():
+    assert site.parse_date("10/2/2026") == "2026-10-02"
+    assert site.parse_date("12/31/99") == ""
+    assert site.parse_date("2026-10-02T00:00:00Z") == "2026-10-02"
+    assert site.parse_date("10/2/26") == ""
