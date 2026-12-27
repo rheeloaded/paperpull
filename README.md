@@ -88,8 +88,8 @@ signed installer and automatic updates. Or download it free from the
 is held back from the free build. See [Support](#support).
 
 One hundred three providers are supported today.
-Seventeen more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
-Hanseatic Bank, Republic Services, comdirect, AOK, CHECK24, BW-Bank and norisbank, are built and
+Eighteen more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
+Hanseatic Bank, Republic Services, comdirect, AOK, CHECK24, BW-Bank, norisbank and WelcomeLink, are built and
 waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/28),
 [#45](https://github.com/rheeloaded/paperpull/issues/45),
 [#53](https://github.com/rheeloaded/paperpull/issues/53),
@@ -104,7 +104,8 @@ waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/2
 [#303](https://github.com/rheeloaded/paperpull/issues/303),
 [#290](https://github.com/rheeloaded/paperpull/issues/290),
 [#173](https://github.com/rheeloaded/paperpull/issues/173),
-[#294](https://github.com/rheeloaded/paperpull/issues/294), Trade Republic and Raisin have no issue yet), and CIBC,
+[#294](https://github.com/rheeloaded/paperpull/issues/294),
+[#456](https://github.com/rheeloaded/paperpull/issues/456), Trade Republic and Raisin have no issue yet), and CIBC,
 MBNA, Progressive, Office Depot, Sam's Club, Rocket Mortgage, Huntington Bank
 and 1&1 are first shells waiting for a tester to Record a trip to a document
 ([#204](https://github.com/rheeloaded/paperpull/issues/204),
@@ -1123,8 +1124,8 @@ and [SECURITY.md](SECURITY.md).
 
 ## Status & roadmap
 
-- ✅ All **one hundred twenty-eight** apps pass their tests, the one hundred three that are
-  supported, the seventeen still waiting for a tester and the CIBC, MBNA,
+- ✅ All **one hundred twenty-nine** apps pass their tests, the one hundred three that are
+  supported, the eighteen still waiting for a tester and the CIBC, MBNA,
   Progressive, Office Depot, Sam's Club, Rocket Mortgage, Huntington Bank and
   1&1 shells, 68,952 of them
   across the repo. Most are in regular use by the author. The rest were built or
