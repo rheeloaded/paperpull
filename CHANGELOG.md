@@ -17,9 +17,10 @@ ottonova for German private health insurance, with Huntington Bank and 1&1 as
 first shells for testers. ING can read ten years of Postbox documents.
 Spectrum reads its Mobile statements again and keeps going when its Internet
 statements cannot load. American Express waits for its card switcher to draw
-card numbers, Rename and Move agree on the folder a document was filed in, and
-Diagnose, failure files and run notes read a tab only at an address the app
-reads. A Windows copy installed with the installer before 0.78.0 takes this
+card numbers, and Rename and Move agree on the folder a document was filed
+in. Diagnose, failure files and run notes read a tab only at an address the
+app reads, apart from the detailed Diagnose file of CHECK24, Fairfax Water and
+United, which reads the tab as before. A Windows copy installed with the installer before 0.78.0 takes this
 version once manually, with `PaperPull-0.83.0-setup.exe` from the release
 page, and one on 0.78.0 or later updates from the panel.
 
