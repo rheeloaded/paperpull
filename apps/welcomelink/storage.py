@@ -21,7 +21,7 @@ DOCUMENT_INDEX_COLUMNS = [
     "Downloaded At", "Verified At", "Processing Status", "Notes",
 ]
 
-# TODO Check kinds, routes and naming before a first install.
+# The portal has been seen to list statements only.
 STATEMENT = "Statement"
 OTHER = "Other Document"
 ALL_CATEGORIES = [STATEMENT]
@@ -51,7 +51,7 @@ SPEC = AppSpec(
     ],
     config_defaults={
         "pilot_count": 5,
-        # Which kinds a run downloads, once it can download anything.
+        # Which kinds a run downloads.
         "document_types": list(ALL_CATEGORIES) + [OTHER],
     },
     base_url="https://estatements.welcomelink.com/",

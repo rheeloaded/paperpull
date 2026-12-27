@@ -1,7 +1,9 @@
-"""Not built. Sign in yourself and use Record steps only after sign-in.
+"""ALL estatements.welcomelink.com selectors, addresses and page behavior live here.
 
-TODO Check the public hosts, sign-in and challenge markers. Prove a list
-and document identity before implementing either of the two refusals.
+When WelcomeLink changes its portal, repair this file only. The person signs in
+and leaves the page with the e-Statements panel open. The list is read off that
+page and each PDF is fetched inside it, so nothing is ever pressed here. What
+was seen of the portal is written down above the statement list below.
 """
 from __future__ import annotations
 
@@ -41,9 +43,9 @@ def is_safe_url(url: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# TODO Survey labels only. This shell never presses even a matching control.
-# Tune the blocklist to the provider before removing this app from CLICK_NOTHING.
-# Review every label, surrounding action and destination before any press.
+# Labels for the Diagnose survey only. This app never presses even a matching
+# control. Review every label, surrounding action and destination, and tune the
+# blocklist, before removing this app from CLICK_NOTHING.
 FORBIDDEN_CONTROL_RE = re.compile(
     # Money moving, paying a bill
     r"(transfer|\bwire\b|\bpay\b|\bpays\b|\bpaid\b|payment|autopay|auto\s*pay|\bbill\s*pay|"

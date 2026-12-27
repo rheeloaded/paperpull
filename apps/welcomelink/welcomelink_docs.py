@@ -1,7 +1,15 @@
-"""Not built. This shell presses nothing and downloads nothing.
+"""WelcomeLink e-Statement downloader (local, supervised).
 
-TODO Verify the key and duplicate rules, list completeness, expiry,
-account and document checks, safe delivery and retry before enabling.
+Saves the HOA account statements the portal's e-Statements panel lists. It
+presses nothing. Each PDF is fetched inside the signed-in page. Everything
+about the site itself is in welcomelink_site.py.
+
+Usage:
+    python welcomelink_docs.py --login       check the connection to your browser
+    python welcomelink_docs.py --discover    list the statements
+    python welcomelink_docs.py --pilot       download the newest few, then stop
+    python welcomelink_docs.py --all         download everything in scope
+    python welcomelink_docs.py --resume      continue an interrupted run
 """
 from __future__ import annotations
 
@@ -651,9 +659,14 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
+        if mode_name == "all" and not self.args.yes:
+            kinds = ", ".join(self.config.get("document_types", []))
+            print(f"This downloads ALL available WelcomeLink statements ({kinds}).")
+            print("Type YES to continue:")
+            if ask("> ").strip().upper() != "YES":
+                print("Aborted. (Run the pilot first if you haven't: --pilot)")
+                return
         self.stats["mode"] = mode_name
-        # Not built, so there is nothing to ask YES for. Discover says so
-        # and stops before anything is asked of the browser.
         self.cmd_discover()
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
@@ -891,17 +904,17 @@ class App:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         description="Local supervised WelcomeLink document downloader "
-                    "(read-only, not built yet)")
+                    "(read-only)")
     for name, help_text in [
             ("login", "check the connection to your browser"),
-            ("discover", "not built yet, says so and stops"),
-            ("pilot", "not built yet, says so and stops"),
-            ("all", "not built yet, says so and stops"),
-            ("resume", "nothing is listed yet, says so and stops"),
+            ("discover", "list the statements on the open page, writes discovery.json"),
+            ("pilot", "download the newest few statements in scope, then stop"),
+            ("all", "download everything in scope (asks for confirmation)"),
+            ("resume", "continue an interrupted run"),
             ("verify", "re-validate every saved PDF"),
             ("rename", "rename downloaded files to this app's current naming"),
             ("diagnose", "survey the open page (no downloads, nothing pressed)"),
-            ("record", "record your own path to a document, so this app can be built (downloads nothing)"),
+            ("record", "record your own path to a document, so this app can be repaired (downloads nothing)"),
             ]:
         ap.add_argument(f"--{name}", action="store_true", help=help_text)
     ap.add_argument("--apply", action="store_true",

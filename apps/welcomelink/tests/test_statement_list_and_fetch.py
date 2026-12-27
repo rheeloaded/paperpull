@@ -288,6 +288,7 @@ def test_credit_is_not_mistaken_for_edit():
 # -- the engine ------------------------------------------------------------------
 
 def _config(tmp_path):
+    tmp_path.mkdir(exist_ok=True)
     cfg = tmp_path / "config.json"
     cfg.write_text(json.dumps({
         "owner": "Dana Example", "output_dir": str(tmp_path / "out"),
@@ -462,3 +463,38 @@ def test_two_of_one_label_whose_ids_both_changed_are_not_taken_again(tmp_path, m
     page.listing = listing_of(G2, G3)
     run_all(_app(tmp_path, monkeypatch, page, "--all", "--yes"))
     assert page.fetch_args == [G1] and saved_ids(tmp_path) == [G1]
+
+
+# -- what it asks and says ---------------------------------------------------------
+
+@pytest.mark.parametrize("answer", ["", "no", "y"])
+def test_all_from_a_terminal_downloads_nothing_without_yes(answer, tmp_path, monkeypatch, capsys):
+    page = EachItsOwn(listing=listing_of(G1))
+    app = _app(tmp_path, monkeypatch, page, "--all")
+    monkeypatch.setattr("builtins.input", lambda prompt="": answer)
+    app.cmd_run("all")
+    assert "Type YES" in capsys.readouterr().out
+    assert page.fetch_args == [] and not app.discovery.data
+
+
+def test_all_goes_on_after_yes_or_with_the_flag(tmp_path, monkeypatch):
+    page = EachItsOwn(listing=listing_of(G1))
+    asked = []
+    monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or "yes")
+    _app(tmp_path / "typed", monkeypatch, page, "--all").cmd_run("all")
+    assert page.fetch_args == [G1] and len(asked) == 1
+    _app(tmp_path / "flag", monkeypatch, page, "--all", "--yes").cmd_run("all")
+    assert page.fetch_args == [G1, G1] and len(asked) == 1
+
+
+def test_nothing_a_person_reads_says_the_app_is_not_built():
+    here = Path(app_mod.__file__).parent
+    said = {"help": app_mod.build_parser().format_help(), "engine": app_mod.__doc__,
+            "site": site.__doc__}
+    for name in ("login.bat", "login.command", "setup.bat", "setup.command", "README.md"):
+        said[name] = (here / name).read_text(encoding="utf-8")
+    for where, text in said.items():
+        folded = " ".join(text.split()).lower()
+        for stale in ("not built", "first build", "downloads nothing.", "press record steps",
+                      "says so and stops"):
+            assert stale not in folded, (where, stale)
