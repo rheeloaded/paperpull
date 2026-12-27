@@ -1263,6 +1263,25 @@ def collect_download_docs(page, dl_dir=None, mobile: bool = True) -> List[RawDoc
     return raw_docs(internet + found)
 
 
+def survey_docs(page, dl_dir, why: list) -> List[RawDoc]:
+    """Both lists as Discover reads them (collect_download_docs), for
+    Diagnose. Mobile's is reached by the one press Discover makes, the
+    "Mobile Account Number" link, and no statement is opened. A list that
+    stops gives what was read before it did, and adds its fixed codes to
+    `why`, left empty when both were read whole."""
+    try:
+        return collect_download_docs(page, dl_dir)
+    except ListStopped as stop:
+        # A stop with no code of its own is still a stop.
+        why.extend(stop.codes or ("other",))
+        return stop.docs
+    except SessionExpired:
+        why.append("signed out")
+    except OtpRequired:
+        why.append("asked for a passcode")
+    return []
+
+
 def _part_unread(unread: Optional[InternetUnavailable], why: str, docs: list, codes: tuple) -> ListStopped:
     """The stop for a Mobile list not read, `why` and `codes`, which says as
     well that Spectrum could not load its Internet statements when it could

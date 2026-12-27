@@ -146,6 +146,9 @@ GIVEN = {
     # The label of the card the walk is on, read off the page before the
     # list. A sign-in page shows none, and the label only names the rows.
     ("amex", "collected"): {"account": ""},
+    # A confirmed download folder, as a run has, since without one the
+    # Mobile list is not read. Nothing is saved to it.
+    ("spectrum", "documents_recognized"): {"dl_dir": "downloads", "why": []},
 }
 
 _KNOWN = ("a scrape of every row holding a date and a View, Open or PDF control, read as "

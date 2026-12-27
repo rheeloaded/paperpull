@@ -1055,37 +1055,25 @@ class App:
             extra=getattr(self, "_diagnose_list", None),
             stopped=stopped or getattr(self, "_diagnose_stopped", None))
 
-    def _survey_lists(self, page, info: dict) -> list:
-        """Both lists, read as Discover reads them, for Diagnose. Mobile's is
-        reached by the one press Discover makes, the "Mobile Account Number"
-        link, and no statement is opened. A list that stops says why in
-        fixed codes, here and in the survey (#452). After two lists read
-        whole the tab goes back to Statements, the page the survey is of.
-        After a stop it is left where the list stopped."""
-        try:
-            found = site.collect_download_docs(page, self._dl_dir if self._staged else None)
-            codes = ()
-        except site.ListStopped as stop:
-            found, codes = stop.docs, stop.codes
-        except site.SessionExpired:
-            found, codes = [], ("signed out",)
-        except site.OtpRequired:
-            found, codes = [], ("asked for a passcode",)
-        info["list_read_whole"] = not codes
+    def _note_lists(self, page, info: dict, found: list, why: list) -> None:
+        """What Diagnose says of the two lists site.survey_docs read. A list
+        that stopped says why in fixed codes, here and in the survey (#452).
+        After two lists read whole the tab goes back to Statements, the page
+        the survey is of. After a stop it is left where the list stopped."""
+        info["list_read_whole"] = not why
         info["mobile_statements"] = sum(1 for d in found if d.document_id.startswith("%s:" % site.MOBILE))
-        if codes:
-            self._diagnose_list = list_stop(codes)
-            info["list_stop"] = site.fixed_codes(codes)
+        if why:
+            self._diagnose_list = list_stop(why)
+            info["list_stop"] = site.fixed_codes(why)
         else:
             site.goto_documents(page)
-        return found
 
     def cmd_diagnose(self):
         """Survey the statements area and write a file a tester can attach to
         the GitHub issue. No screenshot, digit runs masked, JSON bodies as
         shape only. Nothing is downloaded, and nothing is pressed but the
         "Mobile Account Number" link Discover presses to list the Mobile
-        statements (_survey_lists)."""
+        statements (site.survey_docs)."""
         self.stats["mode"] = "diagnose"
         words = words_for('Spectrum', site)
         page = self.page()
@@ -1137,8 +1125,12 @@ class App:
             # still read, for why.
             info["documents_recognized"] = []
             if stopped is None and not info["signed_out"] and not info["challenge"]:
+                dl_dir = self._dl_dir if self._staged else None
+                why: list = []
+                found_docs = site.survey_docs(page, dl_dir=dl_dir, why=why)
                 info["documents_recognized"] = [{"date": b.date_text, "kind": b.kind, "family": b.account}
-                                                for b in self._survey_lists(page, info)[:40]]
+                                                for b in found_docs[:40]]
+                self._note_lists(page, info, found_docs, why)
         except pressing.Stop as stop:
             # A press past the documents page it would not make ends the
             # look there, and the file still says what was seen and why it
