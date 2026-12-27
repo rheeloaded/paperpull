@@ -40,6 +40,10 @@ def no_pattern():
     storage.set_filename_patterns({})
 
 
+def tmp_path_of(office) -> Path:
+    return office.out.parent
+
+
 def flat(office):
     office.paths = Paths(office.out, documents_dir=str(office.docs), kind_folders=False)
     office.paths.ensure()
@@ -126,12 +130,18 @@ def test_a_document_the_move_filed_is_still_held_after_rename_names_it_again(
 def test_the_record_holds_only_sizes_and_digests(office, monkeypatch):
     moved(office, monkeypatch)
     written = json.loads((office.out / storage.FILED_FLAT).read_text(encoding="utf-8"))
-    assert set(written) == {"files"}
+    assert set(written) == {"files", "roots"}
     assert sorted(written["files"]) == sorted(
         [[len(body_of(a)), hashlib.sha256(body_of(a)).hexdigest()]
          for a in ACCOUNTS])
     for size, digest in written["files"]:
         assert isinstance(size, int) and re.fullmatch(r"[0-9a-f]{64}", digest)
+    # And the folder each was filed in (#429), by a digest of its path and
+    # never the path.
+    assert sorted(item[:2] for item in written["roots"]) == sorted(written["files"])
+    for _size, _digest, roots in written["roots"]:
+        assert roots == [storage.folder_digest(office.docs)]
+    assert str(tmp_path_of(office)) not in json.dumps(written)
 
 
 def test_a_folder_of_a_kind_in_the_flat_folder_holds_its_files_as_before(office):

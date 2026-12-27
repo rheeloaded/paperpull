@@ -32,11 +32,12 @@ from paperpull_core import renaming
 from paperpull_core import saved_copy
 from paperpull_core import shared_folder
 from paperpull_core import tabs
+from paperpull_core.tabs import on_site
 from paperpull_core.journal import Journal
 from paperpull_core.api_census import Requests
-from paperpull_core.run_reporting import (NEW_LIST_NOTE, NOTHING_OPENED, NOTHING_RECORDED,
-                                          after_sign_in, lists_what_it_saved, not_signed_in,
-                                          report_run_result)
+from paperpull_core.run_reporting import (ListNotRead, NEW_LIST_NOTE, NOTHING_OPENED,
+                                          NOTHING_RECORDED, after_sign_in, lists_what_it_saved,
+                                          not_signed_in, report_run_result)
 
 import argparse
 import csv
@@ -561,7 +562,7 @@ class App:
         return 0
 
 
-    def cmd_discover(self, quiet: bool = False) -> int:
+    def cmd_discover(self, quiet: bool = False, *, finish: bool = True) -> int:
         # A listing that stops on the way, however it stops, is noted as one
         # that stopped, for Resume (paperpull_core.listing).
         listing.started(self)
@@ -591,12 +592,34 @@ class App:
             # Nothing of this listing is recorded, and the listing stays
             # noted as one that stopped, so neither this run nor a Resume
             # calls it whole.
+            facts = site.tab_stop_facts(stop)
+            if facts.get("why") == "two rows of account tabs" and site.marked_row_offered():
+                print("   One of the rows of links shows exactly one link selected. If you have")
+                print("   checked that it is your account switcher, the README explains the")
+                print("   setting read_marked_account_row, which reads that row's accounts.")
+            if self.stats.get("mode") == "resume":
+                self.list_changed(stop)
             print(f"\n!! The ING list could not be read whole, since {stop}.")
             print("   Nothing from this listing is recorded, and this run stops rather than")
             print("   call the list read. Look at the browser window, then run it again.")
-            self.write_failure("read the documents list", "the list stopped partway",
-                               tabs=site.tab_stop_facts(stop))
+            if site.tabs_not_read():
+                # The original home-only fallback is not a complete
+                # maximum-period listing. Keep its specific diagnostics,
+                # but do not record any of the unverified accounts.
+                print("   The account tabs could not be verified. No account from this listing was recorded.")
+                self.write_failure("read the account tabs", "the account tabs could not be read",
+                                   tabs=facts)
+            else:
+                self.write_failure("read the documents list", "the list stopped partway",
+                                   tabs=facts)
             raise SystemExit(1)
+        unread_tabs = site.tabs_not_read()
+        if unread_tabs and site.manual_views_read():
+            print("\n!! The ING list could not be read whole because the account tabs")
+            print("   could not be verified.")
+            self.write_failure("read the account tabs", "the account tabs could not be read",
+                               tabs=site.tab_stop_facts(unread_tabs[0]))
+            listing.read_partial(self, finish=True)
         for label in site.account_folders_read():
             self._folder_claims.setdefault(label, set()).add(label)
         log.info("ING: %d document(s) in the Postbox", len(raw))
@@ -625,9 +648,10 @@ class App:
         for d, (occ, sure) in zip(raw, self._numbered(raw)):
             n_new += self._record_statement_doc(d, occ, sure)
         self.discovery.save()
-        # The whole list is in, and only now may a Resume that carries on
-        # from it call the run finished (paperpull_core.listing).
-        listing.read_whole(self)
+        # Keep the home rows from a first run with unreadable tabs. Its
+        # listing stays incomplete so Resume still calls for a new list.
+        if not unread_tabs:
+            listing.read_whole(self)
         self._remember_home()
         self.stats["discovered"] = len(self.discovery.data)
         # With account tabs, how many documents each account's lists had,
@@ -654,7 +678,7 @@ class App:
         # With one account in ING that is all there is, which the notice
         # says first, so it never reads as a fault.
         if (not quiet and site.no_account_tabs() and len(per_account) <= 1
-                and not site.tabs_not_read()):
+                and not unread_tabs):
             print("\nING showed no account tabs above the Postbox, so the account it opens on")
             print("   was read, as always. With one account in ING that is all there is and")
             print("   nothing is wrong. If you hold other accounts in ING, a child's say, run")
@@ -662,23 +686,24 @@ class App:
             print("   ING issue.")
         # Tabs shown that this run could not read leave the other accounts
         # unread, which is said, never passed over (#169).
-        for why in site.tabs_not_read():
+        for why in unread_tabs:
             print(f"\n!! Only the account the Postbox opens on was read, since {why}.")
             print("   Any other account behind a tab was not read this run. Run Diagnose with")
             print("   the Postbox open and attach its support report to the ING issue.")
-        if site.tabs_not_read() and site.marked_row_offered() and not quiet:
+        if unread_tabs and site.marked_row_offered() and not quiet:
             print("   One of the rows of links shows exactly one link selected. If you have")
             print("   checked that it is your account switcher, the README explains the")
             print("   setting read_marked_account_row, which reads that row's accounts.")
-        if site.tabs_not_read():
+        if unread_tabs:
             # The step and reason stay words the failure file keeps, and
             # which why it was goes beside them as a fixed code (#169).
             self.write_failure("read the account tabs", "the account tabs could not be read",
-                               tabs=site.tab_stop_facts(site.tabs_not_read()[0]))
+                               tabs=site.tab_stop_facts(unread_tabs[0]))
 
         if not quiet:
             docs = [Document.from_dict(v) for v in self.discovery.data.values()]
-            print(f"\nDiscovery complete. Documents known: {len(docs)}")
+            status = "partial" if unread_tabs else "complete"
+            print(f"\nDiscovery {status}. Documents known: {len(docs)}")
             by_cat = {}
             for d in docs:
                 by_cat.setdefault(d.category, []).append(d)
@@ -694,6 +719,8 @@ class App:
                 print(f"  Date range: {dates[0]} .. {dates[-1]}")
             if self.stats["skipped_out_of_scope"]:
                 print(f"  Skipped as out of scope: {self.stats['skipped_out_of_scope']}")
+        if unread_tabs:
+            listing.read_partial(self, finish=finish)
         return n_new
 
     def _filing_root(self, path):
@@ -881,8 +908,77 @@ class App:
             site.ensure_statements(page)
 
     def process(self, docs: List[Document], dry_run: bool = False):
-        for i, doc in enumerate(docs, 1):
-            print(f"\n[{i}/{len(docs)}] {doc.date or '(no date)'}  "
+        if dry_run or not site.manual_views_read():
+            return self._process_documents(docs, dry_run)
+        try:
+            page = self._on_its_site()
+            with site.guarded_download_batch(page, self.config):
+                groups = {}
+                # Resolve with the original numbering across BOTH lists,
+                # not the potentially stale client_id in discovery.json.
+                for doc in docs:
+                    if self._already_done(doc):
+                        print("  Already downloaded and verified - skipping.")
+                        self.stats["skipped_completed"] += 1
+                        continue
+                    try:
+                        row = site.resolve_item(
+                            page, doc.title, doc.date, doc.account, doc.occurrence,
+                            item_id=doc.item_id, category=doc.category,
+                            number_rows=self._numbered,
+                            twins=_twins(doc.to_dict(), self.discovery.data, fields=ALIKE),
+                            config=self.config, tab=doc.tab,
+                            reserved_home_folders=self._reserved_home_names)
+                        if row is None:
+                            raise RuntimeError("the Postbox no longer lists this document")
+                    except (site.ListStopped, site.SessionExpired):
+                        raise
+                    except Exception as e:
+                        log.info("Could not resolve a document: %s", type(e).__name__)
+                        self._record(doc, State.FAILED, notes=str(e))
+                        self.stats["failed"] += 1
+                        continue
+                    groups.setdefault((row["source"], row.get("tab") or ""), []).append(doc)
+                total = sum(len(group) for group in groups.values())
+                offset = 0
+                account_stop = None
+                try:
+                    for i, ((source, tab), group) in enumerate(groups.items(), 1):
+                        print(f"\nING: confirming download list {i}/{len(groups)} ({source}, {len(group)} documents).")
+                        site.activate_guarded_download_area(page, source, tab, self.config)
+                        try:
+                            self._process_documents(group, offset=offset, total=total)
+                        except site.AccountListStopped as stop:
+                            account_stop = stop
+                            if getattr(self.args, "redownload", False):
+                                print("\n!! Some documents in this account's list were not taken. To get them, apply")
+                            else:
+                                left = sum(not self._already_done(doc) for doc in group)
+                                print(f"\n!! Documents left in this account's list: {left}. To get them, apply")
+                            print("   the maximum-period filter again on the next run.")
+                        offset += len(group)
+                except site.ListStopped:
+                    # list_changed notes the listing as stopped.
+                    raise
+                except BaseException:
+                    # A sign-out, Ctrl+C or any other end after an account's
+                    # list stopped must not leave the listing noted whole.
+                    if account_stop is not None:
+                        listing.started(self)
+                    raise
+                # The other lists are done, so the run now ends as stopped.
+                if account_stop is not None:
+                    self.list_changed(account_stop)
+        except site.SessionExpired:
+            self.session_ended()
+        except site.ListStopped as stop:
+            self.list_changed(stop)
+
+    def _process_documents(self, docs: List[Document], dry_run: bool = False,
+                           *, offset: int = 0, total: Optional[int] = None):
+        total = len(docs) if total is None else total
+        for i, doc in enumerate(docs, offset + 1):
+            print(f"\n[{i}/{total}] {doc.date or '(no date)'}  "
                   f"{doc.category}  {doc.summary}")
             if self._already_done(doc):
                 print("  Already downloaded and verified - skipping.")
@@ -900,19 +996,16 @@ class App:
             except Exception:
                 pass
             try:
-                page = self._on_its_site()
+                page = site.guarded_download_page(self.config) or self._on_its_site()
                 self.download_one(page, doc, filename)
             except KeyboardInterrupt:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
             except site.SessionExpired:
-                # Already explained by download_one. Stop rather than grind
-                # through the rest producing empty "manual review" entries.
                 print("Stopped. Everything downloaded so far is saved.")
-                # Left with the stop in flight, which is what the core
-                # reports as a run that stopped. A return here finished
-                # the run clean, with documents still to download.
-                raise SystemExit(0)
+                self.session_ended()
+            except site.AccountListStopped:
+                raise
             except site.ListStopped as stop:
                 # The list, read again for this document, could not be read
                 # whole. Every document after it reads the same list, so the
@@ -942,8 +1035,12 @@ class App:
         log.info("the list could not be read again: %s", stop)
         self.write_failure("read the documents list again", "the list stopped partway",
                            tabs=site.tab_stop_facts(stop))
-        listing.read_again_stopped(self, (
-            "The ING list could not be read again whole (%s), so this run stops here." % stop))
+        page = getattr(self, "_work_page", None)
+        if page is not None and not tabs.on_site(page, site.is_safe_url):
+            said = "The ING tab you signed in with is not open, so this run stops here."
+        else:
+            said = "The ING list could not be read again whole (%s), so this run stops here." % stop
+        listing.read_again_stopped(self, said)
 
     def download_one(self, page, doc: Document, filename: str):
         """Download one document PDF straight to its final path.
@@ -953,7 +1050,11 @@ class App:
         PDF is fetched by the download link the Postbox shows for that row
         now. Nothing is pressed.
         """
-        self.check_session(page)
+        confirmed = site.guarded_download_page(self.config)
+        if confirmed is None:
+            self.check_session(page)
+        elif confirmed is not page:
+            raise site.ListStopped("the confirmed download tab changed")
         folder = self.paths.folder_for(doc.category)
         # The last of the document id, used only if the name is taken (#49,
         # #43). ING's Postbox shows no id that lasts, so document_id is empty
@@ -964,6 +1065,10 @@ class App:
         if out_path.name != filename:
             self.stats["duplicate_filenames"] += 1
         required = site.tab_folder(doc.tab) if doc.tab else doc.account_folder
+        if not doc.tab and self.stats.get("mode") == "resume" and out_path.is_relative_to(folder):
+            parts = out_path.relative_to(folder).parts
+            if len(parts) > 1 and site.folder_key(parts[0]) in site.account_folders_read():
+                raise site.ListStopped("the home account's file name pattern uses another account's folder")
         if ((doc.tab and not required) or not self._destination_ok(
                 folder, out_path, required, site.folder_key(required) if doc.tab else "")):
             # A document with an account folder is filed there or not at all.
@@ -980,7 +1085,7 @@ class App:
         # Each PDF is fetched from inside the Postbox page, by the link its
         # row shows. Nothing is clicked. The document is looked up again by
         # kind, account and date first.
-        if not site.ensure_statements(page):
+        if confirmed is None and not site.ensure_statements(page):
             self.check_session(page)
             site.ensure_statements(page)
         # How many documents alike the app knows, this one among them, so a
@@ -1034,7 +1139,7 @@ class App:
                 print(f"  !! {opened.reason}. Marked for manual review.")
                 return
             out_path = opened.pdf
-            log.info("Opened the ZIP for %s", doc.title)
+            log.info("Opened a ZIP containing one PDF")
 
         self._path_claims.setdefault(out_path, set()).add(
             site.folder_key(site.tab_folder(doc.tab)) if doc.tab else "")
@@ -1063,7 +1168,8 @@ class App:
         doc.pdf_size, doc.pdf_pages = result.size_bytes, result.page_count
         doc.downloaded_ok = True   # done for good, even if the file is deleted later
         self._record(doc, State.COMPLETED)
-        self.journal.checkpoint('a document is saved')
+        if tabs.on_site(page, site.is_safe_url):
+            self.journal.checkpoint('a document is saved', page=page)
         self._write_row(doc, "Downloaded", "Completed")
         self.stats["new_files"].append(str(out_path))
         if doc.date:
@@ -1115,17 +1221,27 @@ class App:
 
     # -- modes -------------------------------------------------------------
 
+    def _finish_partial_download(self, finish=None):
+        try:
+            (finish or (lambda: listing.finish_partial(self)))()
+        except ListNotRead as stop:
+            if self.stats["failed"]:
+                stop.code = 1
+            raise
+
     def cmd_pilot(self):
         self.stats["mode"] = "pilot"
         print("PILOT MODE - limited supervised test run.\n")
-        self.cmd_discover()
+        self.cmd_discover(finish=False)
         docs = self._select(limit=self.config.get("pilot_count", 5))
         if not docs:
+            listing.finish_partial(self)
             print("\nNo documents in scope to pilot. Run --diagnose.")
             return
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
         self._pilot_report(docs)
+        self._finish_partial_download()
 
     def _pilot_report(self, docs: List[Document]):
         print("\n" + "=" * 70)
@@ -1165,19 +1281,22 @@ class App:
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
         self.stats["mode"] = mode_name
-        self.cmd_discover()
+        self.cmd_discover(finish=False)
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
+        self._finish_partial_download()
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
-        # Resume reads no list of its own. With nothing listed, or after a
-        # run that stopped before it had the whole list, it says so and stops
-        # as a run that stopped, rather than call the run finished
-        # (paperpull_core.listing).
         docs, waiting = listing.resume_batch(self)
-        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting)
+        if docs and not self.args.dry_run:
+            # A pending download may need the holder's filter again.
+            listing.before_resume(self)
+            self.cmd_discover(quiet=True, finish=False)
+            docs, waiting = listing.resume_batch(self)
+        self._finish_partial_download(lambda: listing.resume(
+            self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting))
 
 
     def cmd_rename(self):
@@ -1322,16 +1441,21 @@ class App:
         # A checkpoint at the moment it gave up. It is also what makes the
         # journal when nothing had written to it yet, and every tester file
         # sent in on 2026-09-25 came back without one for that reason.
+        # The holder may have navigated away. Keep earlier diagnostic counts,
+        # but do not read a foreign page, including through the journal.
+        page = getattr(self, "_work_page", None)
+        if not on_site(page, site.is_safe_url):
+            page = None
         try:
-            if getattr(self, "_work_page", None) is not None:
-                self.journal.checkpoint("when the run gave up")
+            if page is not None:
+                self.journal.checkpoint("when the run gave up", page=page)
         except Exception:
             pass
         path = failure.write_failure(
             self.paths.diagnostics,
             command=self.stats.get("mode") or "run",
             step=step, reason=reason,
-            page=getattr(self, "_work_page", None),
+            page=page,
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal,
             requests=self._requests,
