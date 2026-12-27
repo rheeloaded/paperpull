@@ -14,6 +14,7 @@ DOCS = REPO / "docs"
 # name until the next audit, without inferring a working route for them.
 AFTER_AUDIT = [
     "welcomelink",
+    "municipalonlinepayments",
     "huntington",
     "oneandone",
     "ottonova",
