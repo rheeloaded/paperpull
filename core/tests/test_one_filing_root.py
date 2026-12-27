@@ -48,6 +48,30 @@ class Filing(_FlatBrokerage):
             columns = [c for c in INDEX_COLUMNS if c != "Account"]
             self.index_csv = storage.CsvFile(self.out / INDEX, columns, self.out / "Backups")
         self.new = []
+        # Whether Rename is given a filing root of the app's own, as ING's is.
+        self.as_ing = False
+
+    def rename(self, apply_changes: bool = True):
+        if not self.as_ing:
+            return super().rename(apply_changes)
+
+        def rename_home(home, row):
+            # ING's own (ing_docs.cmd_rename), the first documents folder
+            # filed without kind folders that the file is in.
+            path = Path(row["PDF Full Path"])
+            for root in self.paths.flat_documents_roots():
+                if root in path.parents and self.paths.filed_here(path):
+                    return root
+            return home
+
+        said = []
+        try:
+            renaming.run_for(self, apply_changes=apply_changes, say=said.append,
+                             rename_home=rename_home)
+            code = 0
+        except SystemExit as stop:
+            code = stop.code
+        return code, "\n".join(said)
 
     def layout(self, docs: Path, *, kind_patterns=None, pattern=YEARLY, kind_folders=False,
                accounts=None, inside=None) -> None:
@@ -496,6 +520,339 @@ def test_a_file_left_moved_that_the_index_names_where_it_was_has_no_folder_writt
     assert app.roots_of("statement") == []
 
 
+# -- a folder written down goes once the document is filed somewhere else (review of #429) -----
+#
+# Only the Move without kind folders writes a folder down. Rename and a Move
+# into folders of a kind can file a document under another folder, and the one
+# written down then went on being read for it. Each trace here is the
+# review's, checked after the Move alone, with the place the code before
+# folders were written down puts the document.
+
+def _two_cards_then_card_b_given_its_own_folder(tmp_path, monkeypatch, account_column="filled"):
+    """Both cards' statements filed in CreditCards under Statements/{year},
+    then Elsewhere for the documents folder and CreditCards/Statements for
+    Card B's own."""
+    app = Filing(tmp_path, account_column)
+    cards = tmp_path / "CreditCards"
+    by_kind = {"Statement": CARD_STATEMENTS}
+    app.layout(cards, kind_patterns=by_kind)
+    app.filed(monkeypatch, "a", account="Card A")
+    app.filed(monkeypatch, "b", account="Card B", date="2025-02-28")
+    assert app.where() == {"a": named("CreditCards/Statements/2025"),
+                           "b": named("CreditCards/Statements/2025", date="2025-02-28")}
+    assert app.roots_of("a") == app.roots_of("b") == [key_of(cards)]
+    app.layout(tmp_path / "Elsewhere", kind_patterns=by_kind,
+               accounts={"Card B": cards / "Statements"})
+    return app, cards, by_kind
+
+
+@pytest.mark.parametrize("account_column", ACCOUNT_COLUMNS)
+def test_a_rename_into_the_accounts_own_folder_takes_out_the_folder_written_down(
+        tmp_path, monkeypatch, account_column):
+    """The review's first trace. Rename files Card B's statement in Card B's
+    own folder, CreditCards/Statements, while CreditCards stayed written
+    down for it. With the map entry gone again, the Move took it from
+    CreditCards with Statements/Statements/2025 inside, a folder nobody
+    set."""
+    app, cards, by_kind = _two_cards_then_card_b_given_its_own_folder(
+        tmp_path, monkeypatch, account_column)
+    elsewhere = tmp_path / "Elsewhere"
+    in_its_own = named("CreditCards/Statements/Statements/2025", date="2025-02-28")
+
+    said = app.ran(monkeypatch)
+    assert "Renamed 1 file(s)" in said, said
+    assert app.where() == {"a": named("CreditCards/Statements/2025"), "b": in_its_own}
+    assert app.roots_of("a") == [key_of(cards)], "named where it is, so still filed there"
+    assert app.roots_of("b") == []
+
+    # Card A's goes to Elsewhere, and Card B's folder is filed in from now.
+    app.ran(monkeypatch, "1")
+    assert app.where() == {"a": named("Elsewhere/Statements/2025"), "b": in_its_own}
+
+    app.layout(elsewhere, kind_patterns=by_kind)
+    said = app.ran(monkeypatch, "1")
+
+    # After the Move alone, as before folders were written down.
+    assert "Moved 1 file(s)" in said, said
+    assert app.where() == {"a": named("Elsewhere/Statements/2025"),
+                           "b": named("Elsewhere/Statements/2025", date="2025-02-28")}
+    assert app.roots_of("b") == [key_of(elsewhere)]
+    said = app.ran(monkeypatch)
+    assert "Renamed" not in said, said
+
+    # A Rename inside the folder written down leaves it written down.
+    app.layout(elsewhere, pattern=BY_ACCOUNT)
+    said = app.ran(monkeypatch)
+    assert "Renamed 2 file(s)" in said, said
+    assert app.where() == {"a": named("Elsewhere/Card A/2025"),
+                           "b": named("Elsewhere/Card B/2025", date="2025-02-28")}
+    assert app.roots_of("a") == app.roots_of("b") == [key_of(elsewhere)]
+
+
+def test_a_rename_moves_nothing_when_the_folder_written_down_cannot_be_taken_out(
+        tmp_path, monkeypatch):
+    """Taken out before the file moves, as the Move takes it out. Could it
+    not be written, a file renamed would keep the folder it left."""
+    app, cards, _by_kind = _two_cards_then_card_b_given_its_own_folder(tmp_path, monkeypatch)
+    before = app.where()
+    real = storage.atomic_write_text
+
+    def refuse(path, text, encoding="utf-8", **how):
+        if Path(path).name == storage.FILED_FLAT:
+            raise PermissionError("locked")
+        return real(path, text, encoding, **how)
+
+    with monkeypatch.context() as held:
+        held.setattr(storage, "atomic_write_text", refuse)
+        code, said = app.run(held)
+    assert code == 1 and "Nothing was renamed" in said and storage.FILED_FLAT in said, said
+    assert app.where() == before
+    assert app.roots_of("b") == [key_of(cards)]
+
+    app.ran(monkeypatch)
+    assert app.where()["b"] == named("CreditCards/Statements/Statements/2025", date="2025-02-28")
+    assert app.roots_of("b") == []
+
+
+def test_a_rename_put_back_has_the_folder_it_had_and_none_while_on_its_way(
+        tmp_path, monkeypatch):
+    app, cards, _by_kind = _two_cards_then_card_b_given_its_own_folder(tmp_path, monkeypatch)
+    before = app.where()
+    seen = {}
+    real = renaming.apply
+
+    def watched(changes, *a, **kw):
+        seen["roots"] = app.roots_of("b")
+        return real(changes, *a, **kw)
+
+    def held_open(self, rows, backup=True):
+        raise PermissionError("open elsewhere")
+
+    with monkeypatch.context() as held:
+        held.setattr(renaming, "apply", watched)
+        held.setattr(storage.CsvFile, "rewrite", held_open)
+        code, said = app.run(held)
+    assert code == 1 and "every file was put back" in said, said
+    assert seen["roots"] == []
+    assert app.where() == before
+    assert app.roots_of("b") == [key_of(cards)]
+
+
+def _filed_flat_then_moved_into_folders_of_a_kind(tmp_path, monkeypatch) -> Filing:
+    """A statement filed in docs under Statements/{year}, then docs/Archive
+    for the documents folder with kind_folders true, and the Move."""
+    app = Filing(tmp_path)
+    docs = app.docs
+    app.layout(docs, kind_patterns={"Statement": CARD_STATEMENTS})
+    app.filed(monkeypatch, "statement")
+    assert app.where() == {"statement": named("docs/Statements/2025")}
+    assert app.roots_of("statement") == [key_of(docs)]
+
+    app.layout(docs / "Archive", kind_folders=True)
+    said = app.ran(monkeypatch, "1")
+
+    assert "Moved 1 file(s)" in said, said
+    assert app.where() == {"statement": named("docs/Archive/Statements/2025")}
+    assert app.roots_of("statement") == [], "in a folder of its kind now, and docs is above it"
+    return app
+
+
+def test_a_move_into_folders_of_a_kind_takes_out_the_folder_written_down(tmp_path, monkeypatch):
+    """The review's second trace. docs stayed written down, so with
+    docs/Archive filed without kind folders again the Move read the
+    statement as filed there already and left it in the folder of its
+    kind."""
+    app = _filed_flat_then_moved_into_folders_of_a_kind(tmp_path, monkeypatch)
+    archive = tmp_path / "docs" / "Archive"
+
+    app.layout(archive)
+    said = app.ran(monkeypatch, "1")
+
+    assert "Moved 1 file(s)" in said, said
+    assert app.where() == {"statement": named("docs/Archive/2025")}
+    assert app.roots_of("statement") == [key_of(archive)]
+
+
+def test_a_document_left_in_a_folder_of_its_kind_moves_on_with_the_folders_inside_it(
+        tmp_path, monkeypatch):
+    """The second trace's other ending. One new download is filed in
+    docs/Archive without kind folders, then the documents folder is
+    Elsewhere. The older statement went with Archive/Statements/2025 inside
+    docs, the folder still written down."""
+    app = _filed_flat_then_moved_into_folders_of_a_kind(tmp_path, monkeypatch)
+    app.layout(tmp_path / "docs" / "Archive")
+    app.filed(monkeypatch, "new", date="2025-02-28")
+    assert app.where() == {"statement": named("docs/Archive/Statements/2025"),
+                           "new": named("docs/Archive/2025", date="2025-02-28")}
+
+    app.layout(tmp_path / "Elsewhere")
+    said = app.ran(monkeypatch, "1")
+
+    assert "Moved 2 file(s)" in said, said
+    assert app.where() == {"statement": named("Elsewhere/Statements/2025"),
+                           "new": named("Elsewhere/2025", date="2025-02-28")}
+
+
+def test_an_app_with_a_filing_root_of_its_own_has_no_folder_written_down(
+        tmp_path, monkeypatch):
+    """ING's Rename files each document in the first documents folder filed
+    without kind folders that it is in (rename_home), whatever was written
+    down. A tax document filed in docs under Archive/{year} is in
+    docs/Archive, the older folder, so ING's Rename files it there, in
+    docs/Archive/Archive/2025. With docs written down for it, the Move then
+    took it with Archive/Archive/2025 inside. So nothing is written down or
+    read for such an app, and its Move goes by the folders as it did."""
+    app = Filing(tmp_path)
+    app.as_ing = True
+    docs = app.docs
+    by_kind = {"Tax Document": ARCHIVE_TAX}
+    app.layout(docs / "Archive")
+    app.filed(monkeypatch, "statement")
+    app.layout(docs, kind_patterns=by_kind)
+    app.filed(monkeypatch, "tax", category="Tax Document")
+    assert app.where() == {"statement": named("docs/Archive/2025"),
+                           "tax": named("docs/Archive/2025", "Tax Document")}
+    assert app.roots_of("statement") == app.roots_of("tax") == []
+
+    said = app.ran(monkeypatch)
+    assert "Renamed 1 file(s)" in said, said
+    assert app.where() == {"statement": named("docs/Archive/2025"),
+                           "tax": named("docs/Archive/Archive/2025", "Tax Document")}
+
+    app.layout(tmp_path / "Elsewhere", kind_patterns=by_kind)
+    app.ran(monkeypatch, "1")
+
+    assert app.where() == {"statement": named("Elsewhere/2025"),
+                           "tax": named("Elsewhere/Archive/2025", "Tax Document")}
+    assert app.roots_of("statement") == app.roots_of("tax") == []
+
+
+def test_an_apps_own_filing_root_and_the_move_do_not_each_leave_a_document_for_the_other(
+        tmp_path, monkeypatch):
+    """Found while repairing the review's two. A statement filed in
+    Elsewhere under Archive/{year} goes to docs with Archive/2025 inside,
+    and docs/Archive is an older documents folder. ING's Rename reads it as
+    filed in docs/Archive and leaves it. With docs written down for it the
+    Move left it too, as one filed in docs already, so neither ever filed
+    it by today's pattern. Read from the folders, the Move takes it from
+    docs/Archive, as before folders were written down."""
+    app = Filing(tmp_path)
+    app.as_ing = True
+    docs = app.docs
+    app.layout(docs / "Archive")
+    app.filed(monkeypatch, "older")
+    app.layout(tmp_path / "Elsewhere", kind_patterns={"Statement": ARCHIVE_TAX})
+    app.filed(monkeypatch, "statement", date="2025-02-28")
+    app.layout(docs)
+    app.ran(monkeypatch, "1")
+    assert app.where() == {"older": named("docs/2025"),
+                           "statement": named("docs/Archive/2025", date="2025-02-28")}
+
+    said = app.ran(monkeypatch)
+    assert "Renamed" not in said, said
+    said = app.ran(monkeypatch, "1")
+
+    assert "Moved 1 file(s)" in said, said
+    assert app.where() == {"older": named("docs/2025"),
+                           "statement": named("docs/2025", date="2025-02-28")}
+
+
+def _left_in_docs_archive_as_its_own_folder(tmp_path, monkeypatch) -> Filing:
+    """A statement filed in docs under Archive/{year}, then docs/Archive for
+    the documents folder, where it is already, and a new download waiting."""
+    app = Filing(tmp_path)
+    docs = app.docs
+    app.layout(docs, kind_patterns={"Statement": ARCHIVE_TAX})
+    app.filed(monkeypatch, "old")
+    assert app.where() == {"old": named("docs/Archive/2025")}
+    assert app.roots_of("old") == [key_of(docs)]
+    app.layout(docs / "Archive")
+    app.download("new", date="2025-02-28")
+    return app
+
+
+def test_a_document_the_move_leaves_in_its_own_folder_has_no_other_folder_written_down(
+        tmp_path, monkeypatch):
+    """Found while repairing the review's two. The Move takes a document in
+    its own account's folder as filed there and leaves it, moved or not, and
+    the folder above stayed written down. Once the panel had moved one new
+    download into docs/Archive and docs was the documents folder again, the
+    Move read the older statement as filed in docs already and left it in
+    Archive/2025. Every row is asked, not only the new download's."""
+    app = _left_in_docs_archive_as_its_own_folder(tmp_path, monkeypatch)
+    docs = tmp_path / "docs"
+
+    said = app.ran(monkeypatch, "new")
+    assert "Moved 1 file(s)" in said, said
+    assert app.where() == {"old": named("docs/Archive/2025"),
+                           "new": named("docs/Archive/2025", date="2025-02-28")}
+    assert app.roots_of("old") == []
+    assert app.roots_of("new") == [key_of(docs / "Archive")]
+
+    app.layout(docs)
+    said = app.ran(monkeypatch, "1")
+
+    # After the Move alone, as before folders were written down.
+    assert "Moved 2 file(s)" in said, said
+    assert app.where() == {"old": named("docs/2025"),
+                           "new": named("docs/2025", date="2025-02-28")}
+    assert app.roots_of("old") == [key_of(docs)]
+
+
+def test_a_move_that_files_nothing_leaves_the_folder_written_down_for_one_it_left(
+        tmp_path, monkeypatch):
+    """Taken out before anything moves, with the rest, and written back
+    when the Move filed nothing after all, since then the account's folder
+    is no more a folder documents are filed in than it was."""
+    app = _left_in_docs_archive_as_its_own_folder(tmp_path, monkeypatch)
+    seen = {}
+
+    def refused(source, target):
+        seen["roots"] = app.roots_of("old")
+        raise PermissionError("in use")
+
+    with monkeypatch.context() as held:
+        held.setattr(renaming, "_retried_rename", refused)
+        said = app.ran(held, "new")
+    assert "Moved" not in said, said
+    assert seen["roots"] == []
+    assert app.where()["old"] == named("docs/Archive/2025")
+    assert app.roots_of("old") == [key_of(tmp_path / "docs")]
+
+
+def test_a_document_where_todays_pattern_files_it_stays_for_both_once_another_is_filed(
+        tmp_path, monkeypatch):
+    """The tax document filed in docs/Archive by {year}, with docs for the
+    documents folder and tax documents under Archive/{year}, as above. The
+    panel then moves one new download into docs. Rename and the Move still
+    leave the tax document, and with Elsewhere for the documents folder the
+    Move takes it with Archive/2025 inside, where docs/Archive stayed
+    written down and it went with 2025 alone."""
+    app = Filing(tmp_path)
+    docs = app.docs
+    by_kind = {"Tax Document": ARCHIVE_TAX}
+    app.layout(docs / "Archive")
+    app.filed(monkeypatch, "tax", category="Tax Document")
+    assert app.roots_of("tax") == [key_of(docs / "Archive")]
+    app.layout(docs, kind_patterns=by_kind)
+    app.filed(monkeypatch, "new", date="2025-02-28")
+    before = {"tax": named("docs/Archive/2025", "Tax Document"),
+              "new": named("docs/2025", date="2025-02-28")}
+    assert app.where() == before
+    assert app.roots_of("tax") == []
+
+    for move in (None, "1") * 2:
+        said = app.ran(monkeypatch, move)
+        assert "Moved" not in said and "Renamed" not in said, said
+        assert app.where() == before
+
+    app.layout(tmp_path / "Elsewhere", kind_patterns=by_kind)
+    app.ran(monkeypatch, "1")
+
+    assert app.where() == {"tax": named("Elsewhere/Archive/2025", "Tax Document"),
+                           "new": named("Elsewhere/2025", date="2025-02-28")}
+
+
 # -- the list itself --------------------------------------------------------------------------
 
 def test_a_brief_failure_to_read_the_list_never_writes_away_what_it_holds(
@@ -570,6 +927,33 @@ def test_each_copy_of_a_document_has_the_folder_it_is_in(tmp_path, monkeypatch):
     assert storage.Paths(app.out).filed_roots(path) == [key_of(first), key_of(second)]
     paths.remember_filed_roots(pairs, [None])
     assert storage.Paths(app.out).filed_roots(path) == [key_of(first), key_of(second)]
+
+
+def test_two_runs_at_once_neither_put_back_nor_take_out_a_folder_the_other_wrote(
+        tmp_path, monkeypatch):
+    """The panel holds one run for an account, and a Rename or a Move at the
+    command line is not held by it. Each run wrote the folders back as it
+    read them when it began, so one run's write put back a folder the other
+    had taken out for a file on its way, and took out the folder the other
+    wrote down once its file had landed."""
+    app = Filing(tmp_path)
+    docs, elsewhere = app.docs, tmp_path / "Elsewhere"
+    app.layout(docs)
+    app.filed(monkeypatch, "first")
+    app.filed(monkeypatch, "second", date="2025-02-28")
+    first, second = app.path_of("first"), app.path_of("second")
+    one, other = storage.Paths(app.out), storage.Paths(app.out)
+    assert one.filed_roots(first) == other.filed_roots(first) == [key_of(docs)]
+
+    moving_first = other.remember_filed([first], leaving=[docs])
+    moving_second = one.remember_filed([second], leaving=[docs])
+    assert storage.Paths(app.out).filed_roots(first) == [], "not put back while it moves"
+    assert storage.Paths(app.out).filed_roots(second) == []
+
+    other.remember_filed_roots(moving_first, [elsewhere])
+    one.remember_filed_roots(moving_second, [docs])
+    assert storage.Paths(app.out).filed_roots(first) == [key_of(elsewhere)]
+    assert storage.Paths(app.out).filed_roots(second) == [key_of(docs)]
 
 
 @pytest.mark.parametrize("roots", [
@@ -703,6 +1087,30 @@ def test_whatever_the_changes_every_document_ends_where_todays_layout_files_it(
     folder written down. After the Move of everything and then Rename, each
     document is where a new download of it would be filed today, and
     neither has anything more to do."""
+    _any_order(tmp_path, monkeypatch, seed, kinds=False)
+    capsys.readouterr()
+
+
+# Of the 400 seeds tried for the review of #429, these six left a folder
+# written down for a document that a Move into folders of a kind, or Rename,
+# had filed somewhere else.
+KIND_SEEDS = [26, 135, 167, 281, 307, 362]
+
+
+@pytest.mark.parametrize("seed", KIND_SEEDS)
+def test_whatever_the_changes_a_folder_written_down_is_where_the_document_was_filed(
+        tmp_path, monkeypatch, capsys, seed):
+    """The same run with kind_folders true among the layouts. A document a
+    Move into folders of a kind moved has no folder written down. One Rename
+    moved has the folder it had only when Rename filed it by today's pattern
+    in that very folder, and otherwise none. Where each document ends is not
+    asked here, since with folders of a kind among the layouts that is not
+    one place before this either."""
+    _any_order(tmp_path, monkeypatch, seed, kinds=True)
+    capsys.readouterr()
+
+
+def _any_order(tmp_path, monkeypatch, seed, kinds):
     rng = random.Random(seed)
     app = Filing(tmp_path, rng.choice(ACCOUNT_COLUMNS))
     docs = app.docs
@@ -715,14 +1123,30 @@ def test_whatever_the_changes_every_document_ends_where_todays_layout_files_it(
     maps = [None, None, {"Card B": docs / "Archive"}, {"Card B": tmp_path / "CardB"},
             {"Card B": docs / "Archive" / "Deep"}, {"Card A": docs},
             {"Card B": tmp_path / "Elsewhere" / "B"}]
+    written = {key_of(folder): folder
+               for folder in folders + [f for m in maps if m for f in m.values()]}
     records, log = {}, []
 
     def layout():
-        app.layout(rng.choice(folders), pattern=rng.choice([YEARLY, BY_ACCOUNT]),
-                   kind_patterns=rng.choice(by_kind), accounts=rng.choice(maps))
-        log.append(("layout", app.docs.relative_to(tmp_path).as_posix()))
+        folder, pattern = rng.choice(folders), rng.choice([YEARLY, BY_ACCOUNT])
+        patterns, accounts = rng.choice(by_kind), rng.choice(maps)
+        if kinds and rng.random() < 0.4:
+            # No pattern with a fixed folder, which a config with folders of
+            # a kind is refused.
+            app.layout(folder, pattern=pattern, kind_folders=True, accounts=accounts)
+        else:
+            app.layout(folder, pattern=pattern, kind_patterns=patterns, accounts=accounts)
+        log.append(("layout", app.docs.relative_to(tmp_path).as_posix(),
+                    "kinds" if app.paths.kind_folders else "flat"))
+
+    def todays(key, home):
+        rec = records[key]
+        return storage.filing_folder(
+            Path(home), storage.build_pdf_filename(rec["date"], rec["category"], "", record=rec),
+            app.config["max_path_length"])
 
     def step(what, before):
+        had = {key: app.roots_of(key) for key in before}
         code, said = app.run(monkeypatch, {"new": "new", "move": "1"}.get(what))
         log.append(what)
         assert code == 0, (said, log)
@@ -730,9 +1154,15 @@ def test_whatever_the_changes_every_document_ends_where_todays_layout_files_it(
         where = app.where()
         for key, at in where.items():
             roots = app.roots_of(key)
-            if what != "rename" and before.get(key) != at:
+            moved = before.get(key) != at
+            if what != "rename" and moved and app.paths.kind_folders:
+                assert roots == [], (key, at, log)
+            elif what != "rename" and moved:
                 home = app.paths.documents_for(records[key]["account"])
                 assert roots == [key_of(home)] and home in (tmp_path / at).parents, (key, at, log)
+            elif moved and roots:
+                assert roots == had[key], (key, at, log)
+                assert (tmp_path / at).parent == todays(key, written[roots[0]]), (key, at, log)
             assert len(roots) <= (0 if at.startswith("out/") else 1), (key, at, log)
         return where
 
@@ -754,13 +1184,10 @@ def test_whatever_the_changes_every_document_ends_where_todays_layout_files_it(
         where = step(what, where)
 
     where = step("rename", step("move", where))
+    if kinds:
+        return
     for key, at in where.items():
-        rec = records[key]
-        today = storage.filing_folder(
-            Path(app.paths.documents_for(rec["account"])),
-            storage.build_pdf_filename(rec["date"], rec["category"], "", record=rec),
-            app.config["max_path_length"])
+        today = todays(key, app.paths.documents_for(records[key]["account"]))
         assert (tmp_path / at).parent == today, (key, at, log)
     assert step("move", where) == where, log
     assert step("rename", where) == where, log
-    capsys.readouterr()

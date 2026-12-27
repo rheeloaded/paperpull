@@ -1949,7 +1949,14 @@ class Paths:
         ends in between leaves its folder to be read from where it is, as
         before folders were written down, and never the folder it left.
         Returns each file's (size, digest) pair, in order, for
-        remember_filed_roots."""
+        remember_filed_roots.
+
+        The folders are taken out of what the list holds on disk now, as the
+        files are added to what it holds now, never out of what this run
+        read when it began. Another run for the account, a Rename at the
+        command line while the panel moves a download say, may have written
+        one down or taken one out since, and writing this run's first
+        reading back would take that one out or put it back."""
         filed, read = self._filed_to_write()
         pairs = []
         for path in files:
@@ -1958,14 +1965,14 @@ class Paths:
                 raise OSError("%s could not be read" % Path(path).name)
             pairs.append(pair)
         more = set(pairs)
-        roots = {pair: list(folders) for pair, folders in self._filed_roots.items()}
+        roots = {pair: list(folders) for pair, folders in read[2].items()}
         for pair, folder in zip(pairs, leaving):
             key = folder_digest(folder) if folder is not None else None
             if key is not None and key in roots.get(pair, ()):
                 roots[pair].remove(key)
         # Measured against what is written, which is nothing when the file
         # is not there, so a record that could not be written before is.
-        if more - read[0] or roots != self._filed_roots:
+        if more - read[0] or roots != read[2]:
             self._write_filed(filed | read[0] | more, records_to_read=self._to_read,
                               roots=roots)
             self._filed = filed | read[0] | more
@@ -1983,10 +1990,9 @@ class Paths:
                 if folder is not None]
         if not more:
             return
-        # Read first, since the folders as this run read them are what the
-        # new ones are added to.
+        # Added to the folders the list holds on disk now (remember_filed).
         filed, read = self._filed_to_write()
-        roots = {pair: list(known) for pair, known in self._filed_roots.items()}
+        roots = {pair: list(known) for pair, known in read[2].items()}
         for pair, key in more:
             roots.setdefault(pair, []).append(key)
         self._write_filed(filed | read[0], records_to_read=self._to_read, roots=roots)

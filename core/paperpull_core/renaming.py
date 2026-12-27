@@ -1935,10 +1935,17 @@ def run_for(app, apply_changes: bool = False, say=print,
     flat_destinations = []
     if (prefer_flat or flat_here) and not is_receipt_app:
         flat_destinations = [app.paths.documents, *account_documents.values()]
+    # Whether the documents folder each document is filed in is written
+    # down and read (#429). Not for a receipt app, which files nothing so,
+    # and not for an app whose Rename has a filing root of its own
+    # (rename_home, ING's). That Rename goes by its own root whatever is
+    # written down, so with a folder written down it and the Move could each
+    # leave a document the other would have filed, where both read the
+    # folders alike before. Such an app is read from the folders alone.
+    noted = not is_receipt_app and rename_home is None
     homes = _Homes(folders, flat, prefer_flat=prefer_flat, flat_history=flat_roots,
                    flat_destinations=flat_destinations,
-                   filed_roots=None if is_receipt_app
-                   else getattr(app.paths, "filed_roots", None))
+                   filed_roots=getattr(app.paths, "filed_roots", None) if noted else None)
 
     def filed_in(row, name) -> Path:
         """The folder a row's file is filed in under `name`, as plan and a
@@ -2198,26 +2205,84 @@ def run_for(app, apply_changes: bool = False, say=print,
         # documents folder without kind folders is held there afterwards,
         # and nothing else in it ever is (storage.Paths.filed_here).
         doc_roots = [app.paths.documents] + list(mapped.values())
-        going = [c for c in changes if c.renaming and c.new_path
-                 and any(_inside(c.new_path, d) for d in doc_roots)]
-        into = [c.old_path for c in going]
-        # The documents folder written down for each that it is leaving,
-        # taken out in the same write, so no folder is written down for a
-        # file on its way (filed_where says where each ended up).
-        leaving = [homes.recorded_root(c.old_path) for c in going]
-        remember = getattr(app.paths, "remember_filed", None)
-        if into and remember is not None:
-            try:
-                pairs = remember(into, leaving)
-            except OSError as e:
-                say("")
+
+    def refiled(c) -> bool:
+        """Whether a change files a document with a documents folder written
+        down under another folder, where the one written down would go on
+        being read for it (the review of #429). A Move into folders of a
+        kind files it in one of those. Rename files it in the folder its
+        plan chose (Change.home), its account's own folder inside the one
+        written down say. A Rename inside the folder written down leaves
+        that folder right."""
+        was = homes.recorded_root(c.old_path)
+        return was is not None and (documents or not _one_folder_of(c.home, was))
+
+    def its_own_instead(row) -> Optional[Path]:
+        """The documents folder written down for a row's file when the Move
+        takes the file as filed in its own account's folder instead
+        (_Homes.filing_root), and leaves it or not, or None."""
+        raw = (row.get("PDF Full Path") or "").strip()
+        was = homes.recorded_root(Path(raw)) if raw else None
+        if was is None:
+            return None
+        try:
+            root = homes.filing_root(Path(raw), _documents_of(row), lambda: build_name(row))
+        except Exception:               # a row too thin to say, so it keeps what it has
+            return None
+        return was if root is not None and not _one_folder_of(root, was) else None
+
+    going = [c for c in changes if c.renaming and c.new_path
+             and (any(_inside(c.new_path, d) for d in doc_roots)
+                  or (noted and refiled(c)))]
+    # And each document this Move leaves where it is as one filed in its own
+    # account's folder, while another folder is written down for it. Once
+    # the Move files anything, that account's folder is one documents are
+    # filed in, and the folder written down would go on being read for the
+    # document after the account's folder changes again. Every row is asked,
+    # since the Move of what one run saved plans that run's documents alone.
+    stays, stays_had = [], []
+    if flat_here and noted:
+        asked = {_file_key(c.old_path) for c in going}
+        for row in planned_rows:
+            raw = (row.get("PDF Full Path") or "").strip()
+            key = _file_key(Path(raw)) if raw else None
+            if key is None or key in asked:
+                continue
+            asked.add(key)
+            was = its_own_instead(row)
+            if was is not None:
+                stays.append(Path(raw))
+                stays_had.append(was)
+    into = [c.old_path for c in going] + stays
+    # The documents folder written down for each that it is leaving, taken
+    # out in the same write and before anything moves, so no folder is
+    # written down for a file on its way (filed_where says where each ended
+    # up). Only the Move without kind folders writes one down again. After
+    # any other change that files a document under another folder it has
+    # none, and is read from the folders it is in, as before folders were
+    # written down.
+    leaving = [homes.recorded_root(c.old_path) for c in going] + stays_had
+    remember = getattr(app.paths, "remember_filed", None)
+    if into and remember is not None:
+        try:
+            pairs = remember(into, leaving)
+        except OSError as e:
+            say("")
+            if flat_here:
                 say("Nothing was moved, since what the Move files in %s could not be written "
                     "down (%s), and a document it moved there would not be found again. "
                     "If %s in %s cannot be read, take it out, and the next Move writes it "
                     "again from this account's records."
                     % (_into(app.paths, mapped), e, storage_filed_name(app.paths),
                        Path(app.paths.root).name))
-                raise SystemExit(1)
+            else:
+                say("Nothing was %s, since %s in %s could not be written (%s). It says "
+                    "which documents folder each document was filed in, and this files %d "
+                    "of them in another folder, which has to be written there first. Close "
+                    "any program that has it open and run this again."
+                    % ("moved" if documents else "renamed", storage_filed_name(app.paths),
+                       Path(app.paths.root).name, type(e).__name__, len(into)))
+            raise SystemExit(1)
     result = apply(changes, say=say)
     result.failed += blocked
     result.spellings = spellings
@@ -2229,10 +2294,13 @@ def run_for(app, apply_changes: bool = False, say=print,
         there and that the index names there, and the one it had for a file
         that never left or went back. For any other, a file a failed undo
         left moved while the index names it where it was, none, since the
-        person is told to rename it back by hand and may or may not.
+        person is told to rename it back by hand and may or may not. None
+        either for a file Rename or a Move into folders of a kind filed
+        somewhere else, which has no documents folder of `doc_roots` to be
+        filed in (refiled).
         `written` is whether the ledgers were written, and when they were
         not, the index is read for what it names now."""
-        if not pairs or is_receipt_app:
+        if not pairs or not noted:
             return
         named = set()
         if not written:
@@ -2254,6 +2322,10 @@ def run_for(app, apply_changes: bool = False, say=print,
                 now.append(was)
             else:
                 now.append(None)
+        # A document left where it is as one of its own account's folder has
+        # none from now on, once this Move filed something, and otherwise
+        # the one it had.
+        now += [None if written and result.renamed else was for was in stays_had]
         try:
             app.paths.remember_filed_roots(pairs, now)
         except OSError as e:

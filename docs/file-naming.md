@@ -130,7 +130,13 @@ becomes
   agree on where a document belongs after you change the documents folder,
   an account's folder or a pattern, even when one of those folders is
   inside another. A document filed by an earlier version has no note until
-  a Move files it again, and its folder is read from where it is.
+  a Move files it again, and its folder is read from where it is. Only the
+  Move without kind folders writes a note. When Rename or a Move into kind
+  folders files a noted document somewhere else, or the Move leaves it
+  where it is as one in its own account's folder, the note is removed
+  before anything moves, so a note never names a folder the document is no
+  longer filed in. ING keeps no notes, since its Rename files by its own
+  account folder rules, and reads the folders as before.
   Any other file there is left alone, even when a record names it.
   Documents filed this way by 0.69.0, before that file existed, are
   written down from the account's own saved records, and again on each
