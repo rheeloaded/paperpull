@@ -299,8 +299,7 @@ def empty_archive(page, monkeypatch):
 def test_an_empty_archive_with_column_headers_is_read_as_empty_once_opened(
         empty_archive, monkeypatch):
     """Read as it stands, the notice may be a filter that finds nothing.
-    Right after the list is opened by its own address, it is an empty list
-    (MelleD, #203)."""
+    The archive opens with its default range, so the notice can establish emptiness."""
     before = empty_archive.url
 
     seen = site._look(empty_archive, scroll=False)
@@ -308,7 +307,6 @@ def test_an_empty_archive_with_column_headers_is_read_as_empty_once_opened(
     assert seen["empty"] is True and seen["settled"] is True
     with pytest.raises(site.NotShownEmpty):
         site._read_area(empty_archive, "archive", navigate=False, scroll=False)
-    # The page as the archive's own address opens it, here the same page.
     monkeypatch.setattr(site, "_open_area", lambda page, source, again=False: True)
     area = site._read_area(empty_archive, "archive", scroll=False, again=True)
     assert area["rows"] == area["candidates"] == []
