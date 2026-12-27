@@ -592,3 +592,16 @@ def test_every_reason_a_bill_is_refused_reaches_the_failure_file(tmp_path):
                                      say=lambda *a, **k: None)
         assert json.loads(Path(path).read_text(encoding="utf-8"))["reason"] == why
 
+
+def test_what_a_person_reads_sends_them_to_transactions_and_never_to_record():
+    here = Path(app_mod.__file__).parent
+    said = {"help": app_mod.build_parser().format_help(), "engine": app_mod.__doc__,
+            "site": site.__doc__}
+    for name in ("login.bat", "login.command", "setup.bat", "setup.command", "README.md"):
+        said[name] = (here / name).read_text(encoding="utf-8")
+    for where, text in said.items():
+        folded = " ".join(text.split()).lower()
+        for stale in ("not built", "first build", "press record steps", "can be built"):
+            assert stale not in folded, (where, stale)
+    for name in ("login.bat", "login.command"):
+        assert "Open Transactions" in said[name], name

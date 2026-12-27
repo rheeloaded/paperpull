@@ -51,7 +51,7 @@ SPEC = AppSpec(
     ],
     config_defaults={
         "pilot_count": 5,
-        # Which kinds a run downloads, once it can download anything.
+        # Which kinds a run downloads.
         "document_types": list(ALL_CATEGORIES) + [OTHER],
         # No default: every city or utility district on the platform has
         # its own address, https://<agency>.municipalonlinepayments.com.

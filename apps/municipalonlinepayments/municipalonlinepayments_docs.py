@@ -876,7 +876,7 @@ class App:
 
     def cmd_record(self):
         """Record the path a person takes to a document, so this app can be
-        written to take the same one. Downloads nothing, and captures no
+        repaired to take the same one. Downloads nothing, and captures no
         keystroke. The whole thing is in the core."""
         self.stats["mode"] = "record"
         from paperpull_core.recorder import record_session
@@ -943,7 +943,7 @@ def build_parser() -> argparse.ArgumentParser:
             ("verify", "re-validate every saved PDF"),
             ("rename", "rename downloaded files to this app's current naming"),
             ("diagnose", "survey the open page (no downloads, nothing pressed)"),
-            ("record", "record your own path to a document, so this app can be built (downloads nothing)"),
+            ("record", "record your own path to a document, so this app can be repaired (downloads nothing)"),
             ]:
         ap.add_argument(f"--{name}", action="store_true", help=help_text)
     ap.add_argument("--apply", action="store_true",
