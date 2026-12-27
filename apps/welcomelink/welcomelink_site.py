@@ -219,14 +219,14 @@ class NotToldApart(NotSaved):
 WHY_NOT_SAVED = {
     "Redirected": "WelcomeLink sent the request for this statement on to another address, "
                   "and PaperPull does not follow it there",
-    "OtherMonth": "WelcomeLink answered with a PDF named for another month than the one "
-                  "the list shows",
+    "OtherMonth": "WelcomeLink answered with a PDF not dated in the month before the one "
+                  "the list shows, the month its statement is dated in",
     "NotToldApart": "The list shows more than one statement with this month and title, "
                     "and does not say which one this is",
 }
 FAILURE_REASONS = {
     "Redirected": "the request was redirected and not followed",
-    "OtherMonth": "the pdf was named for another month",
+    "OtherMonth": "the pdf was not dated in the month before the listed one",
     "NotToldApart": "the list does not say which statement this is",
 }
 

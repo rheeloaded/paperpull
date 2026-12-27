@@ -268,7 +268,7 @@ def test_a_pdf_named_for_another_month_is_not_saved_under_this_one(name, tmp_pat
                                   "123456789012345678901_09-01-26.pdf", "statement.pdf", ""],
                          ids=["its own date", "another day of that month", "no date in the name",
                               "no name"])
-def test_a_pdf_of_the_listed_month_or_with_no_date_in_its_name_is_saved(name, tmp_path):
+def test_a_pdf_dated_in_the_month_before_or_with_no_date_in_its_name_is_saved(name, tmp_path):
     out = tmp_path / "s.pdf"
     assert site.download_document(Page(fetched=_ok_fetch(name=name)),
                                   "2026 October - Monthly Statement", "2026-10-01", out,
