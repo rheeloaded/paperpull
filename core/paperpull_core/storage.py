@@ -9,6 +9,7 @@ and CSV/JSON files are backed up with a timestamp before being rewritten.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import os
@@ -70,6 +71,12 @@ FLAT_DOCUMENTS_FOLDERS = "documents-folders-flat.json"
 # file of such a folder is the account's only when it is one of these, so a
 # record naming some other file in a broad folder, Documents say, never has
 # Rename, the Move or a repair touch it (Paths.filed_here).
+# Under "roots", for the same size and SHA-256, the documents folder each
+# copy with those bytes was filed in, by the SHA-256 of its path
+# (folder_digest) and never the path, so Rename and the Move take one folder
+# for where a document is filed once two documents folders nest (#429,
+# Paths.filed_roots). A list an earlier version wrote has none, and an
+# earlier version reads past them.
 FILED_FLAT = "documents-filed-flat.json"
 
 
@@ -101,6 +108,11 @@ _CONFIG_GIVEN = None
 
 def _folder_key(path) -> str:
     return os.path.normcase(os.path.abspath(str(path)))
+
+
+def folder_digest(path) -> str:
+    """A documents folder as FILED_FLAT names it, which holds no path."""
+    return hashlib.sha256(_folder_key(path).encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def _paths_for(directory):
@@ -1420,6 +1432,8 @@ class Paths:
         # What the Move filed in them (FILED_FLAT), read once when first asked.
         self.filed_flat_json = self.root / FILED_FLAT
         self._filed = None
+        self._filed_roots = {}
+        self._filed_unread = False
         self._to_read = False
         self._digests = {}
         for folder in self._spec.folders:
@@ -1637,13 +1651,22 @@ class Paths:
             roots.append(Path(item))
         return roots
 
-    def flat_documents_roots(self, roots: Optional[List[Path]] = None) -> List[Path]:
+    def flat_documents_roots(self, roots: Optional[List[Path]] = None, *,
+                             as_filed: bool = False) -> List[Path]:
         """Each documents folder of documents_roots the Move filed documents
         in without kind folders (#201), as it wrote them down in
-        documents-folders-flat.json."""
-        flat = {_folder_key(p) for p in self._listed(self.flat_documents_json)}
-        return [r for r in (self.documents_roots() if roots is None else roots)
-                if _folder_key(r) in flat]
+        documents-folders-flat.json. In the order of documents_roots, the
+        order each was first used in any layout, or with `as_filed` the
+        order each was first filed in without kind folders, which differs
+        for a folder used with kind folders first (#429)."""
+        flat = {}
+        for p in self._listed(self.flat_documents_json):
+            flat.setdefault(_folder_key(p), len(flat))
+        found = [r for r in (self.documents_roots() if roots is None else roots)
+                 if _folder_key(r) in flat]
+        if as_filed:
+            found.sort(key=lambda r: flat[_folder_key(r)])
+        return found
 
     def documents_moves(self, account: Optional[str] = None) -> Dict[Path, Path]:
         """Each folder of a kind a document may be in that is not where it
@@ -1707,23 +1730,38 @@ class Paths:
 
     def _read_filed(self):
         """(the (size, digest) pairs FILED_FLAT holds, whether the account's
-        own records are still to be read into it), (set(), True) when it is
-        not there, and None when it is there and cannot be read as written."""
+        own records are still to be read into it, the documents folders it
+        says each pair was filed in), (set(), True, {}) when it is not
+        there, and None when it is there and cannot be read as written.
+        Folders not written as this writes them are read as none, which
+        leaves each file held and its folder read as before they were
+        written down."""
         try:
             with shared_folder.open_to_read(self.filed_flat_json, "r", encoding="utf-8") as f:
                 listed = whole_json(json.loads(f.read()))
         except FileNotFoundError:
-            return set(), True
+            return set(), True, {}
         except (OSError, ValueError, SystemExit):
             return None
         files = listed.get("files") if isinstance(listed, dict) else None
         if not isinstance(files, list):
             return None
-        pairs = {(item[0], item[1]) for item in files
-                 if isinstance(item, list) and len(item) == 2
-                 and isinstance(item[0], int) and not isinstance(item[0], bool)
-                 and isinstance(item[1], str) and re.fullmatch(r"[0-9a-f]{64}", item[1])}
-        return pairs, listed.get("records_to_read") is True
+
+        def a_digest(text) -> bool:
+            return isinstance(text, str) and re.fullmatch(r"[0-9a-f]{64}", text) is not None
+
+        def a_pair(item, length) -> bool:
+            return (isinstance(item, list) and len(item) == length
+                    and isinstance(item[0], int) and not isinstance(item[0], bool)
+                    and a_digest(item[1]))
+
+        pairs = {(item[0], item[1]) for item in files if a_pair(item, 2)}
+        roots = listed.get("roots")
+        roots = {(item[0], item[1]): [r for r in item[2] if a_digest(r)]
+                 for item in (roots if isinstance(roots, list) else ())
+                 if a_pair(item, 3) and isinstance(item[2], list)}
+        return pairs, listed.get("records_to_read") is True, {
+            pair: folders for pair, folders in roots.items() if folders}
 
     def _digest(self, path) -> Optional[tuple]:
         """(size, SHA-256) of the plain file at `path`, or None."""
@@ -1750,10 +1788,11 @@ class Paths:
         if self._filed is not None:
             return self._filed
         read = self._read_filed()
+        self._filed_unread = read is None
         if read is None:
-            self._filed = set()
+            self._filed, self._filed_roots = set(), {}
             return self._filed
-        filed, to_read = read
+        filed, to_read, self._filed_roots = read
         whole = True
         if to_read:
             found, whole = self._from_records()
@@ -1844,11 +1883,34 @@ class Paths:
                 filed.add(pair)
         return filed, whole
 
-    def _write_filed(self, filed: set, records_to_read: bool = False) -> None:
+    def _write_filed(self, filed: set, records_to_read: bool = False,
+                     roots: Optional[dict] = None) -> None:
+        """Write FILED_FLAT, with the folders it has as they were read
+        unless `roots` gives them, and none of them when there are none, as
+        it was always written."""
+        roots = self._filed_roots if roots is None else roots
         written = {"files": [list(pair) for pair in sorted(filed)]}
+        if any(roots.values()):
+            written["roots"] = [[*pair, roots[pair]] for pair in sorted(roots) if roots[pair]]
         if records_to_read:
             written["records_to_read"] = True
         atomic_write_text(self.filed_flat_json, json.dumps(written, indent=1))
+        self._filed_roots = {pair: list(folders) for pair, folders in roots.items() if folders}
+
+    def _filed_to_write(self):
+        """(what FILED_FLAT holds as this run read it, what it holds on disk
+        now), for writing more into it. When this run's first read failed,
+        a scanner holding the file say, what it read then is nothing, and
+        writing that back took every document the list held out of it
+        (#450). So it is read again first, and raises OSError when it still
+        cannot be read, and nothing is written."""
+        if self._filed_unread:
+            self._filed = None
+        filed = self._filed_set()
+        read = None if self._filed_unread else self._read_filed()
+        if read is None:
+            raise OSError("%s could not be read" % self.filed_flat_json.name)
+        return filed, read
 
     def filed_here(self, path) -> bool:
         """Whether the file at `path` is one the Move filed in a documents
@@ -1859,28 +1921,82 @@ class Paths:
         pair = self._digest(path)
         return pair is not None and pair in filed
 
-    def remember_filed(self, files) -> None:
+    def filed_roots(self, path) -> List[str]:
+        """The documents folders written down for the file at `path`, each
+        as folder_digest names it, one for each copy with its bytes the Move
+        filed, or none when none was written down, as for every document an
+        earlier version filed. A folder is taken for where a file is filed
+        only by renaming._Homes.filing_root, which holds it to the folders
+        the app knows and the file is in."""
+        self._filed_set()
+        if not self._filed_roots:
+            return []
+        pair = self._digest(path)
+        return list(self._filed_roots.get(pair, ())) if pair is not None else []
+
+    def remember_filed(self, files, leaving=()) -> list:
         """Write down each of `files` as one the Move files in a documents
         folder without kind folders, before it moves them, so each is held
         there after it moves, under any name. Raises OSError, and nothing
         is to be moved, when one cannot be read or the list cannot be read
         or written, since a file moved then would not be held there. The
-        account's records still to be read into it stay so."""
-        filed = self._filed_set()
-        read = self._read_filed()
-        if read is None:
-            raise OSError("%s could not be read" % self.filed_flat_json.name)
-        more = set()
+        account's records still to be read into it stay so.
+
+        `leaving` gives, for each file in turn, the documents folder written
+        down for it that it is about to leave, or None. That folder is taken
+        out in the same write, so from here until remember_filed_roots says
+        where the file ended up, none is written down for it. A run that
+        ends in between leaves its folder to be read from where it is, as
+        before folders were written down, and never the folder it left.
+        Returns each file's (size, digest) pair, in order, for
+        remember_filed_roots.
+
+        The folders are taken out of what the list holds on disk now, as the
+        files are added to what it holds now, never out of what this run
+        read when it began. Another run for the account, a Rename at the
+        command line while the panel moves a download say, may have written
+        one down or taken one out since, and writing this run's first
+        reading back would take that one out or put it back."""
+        filed, read = self._filed_to_write()
+        pairs = []
         for path in files:
             pair = self._digest(path)
             if pair is None:
                 raise OSError("%s could not be read" % Path(path).name)
-            more.add(pair)
+            pairs.append(pair)
+        more = set(pairs)
+        roots = {pair: list(folders) for pair, folders in read[2].items()}
+        for pair, folder in zip(pairs, leaving):
+            key = folder_digest(folder) if folder is not None else None
+            if key is not None and key in roots.get(pair, ()):
+                roots[pair].remove(key)
         # Measured against what is written, which is nothing when the file
         # is not there, so a record that could not be written before is.
-        if more - read[0]:
-            self._write_filed(filed | more, records_to_read=self._to_read)
-            self._filed = filed | more
+        if more - read[0] or roots != read[2]:
+            self._write_filed(filed | read[0] | more, records_to_read=self._to_read,
+                              roots=roots)
+            self._filed = filed | read[0] | more
+        return pairs
+
+    def remember_filed_roots(self, pairs, folders) -> None:
+        """Write down, for each of `pairs` remember_filed gave, the documents
+        folder of `folders` its file is filed in now, or nothing for None.
+        Said only once the file is there to stay and the index names it
+        there, or for a file that never left, the folder remember_filed took
+        out. A folder written down for a file that is not in it would be
+        taken for where it is filed, which is worse than none (#450). Raises
+        OSError when the list cannot be read or written."""
+        more = [(pair, folder_digest(folder)) for pair, folder in zip(pairs, folders)
+                if folder is not None]
+        if not more:
+            return
+        # Added to the folders the list holds on disk now (remember_filed).
+        filed, read = self._filed_to_write()
+        roots = {pair: list(known) for pair, known in read[2].items()}
+        for pair, key in more:
+            roots.setdefault(pair, []).append(key)
+        self._write_filed(filed | read[0], records_to_read=self._to_read, roots=roots)
+        self._filed = filed | read[0]
 
     def remember_documents(self) -> None:
         """Write down the documents folder(s) in documents-folders.json, once
