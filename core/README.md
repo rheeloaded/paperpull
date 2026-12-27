@@ -121,8 +121,11 @@ censuses take the files named `test_every_*` or `test_no_*`, divided by
 where the name sorts, and `core` and `core-more` take every other file,
 divided the same way, the privacy canary always in `core`.
 `tools/pytest_plugins/core_part.py` holds the rule. Plain `pytest` in this
-folder names none of them, so it still runs every test. Through the runner,
-`--suites core` runs only the files left in `core`, and
+folder names none of them, so it still runs every test. In the runner every
+test that parses the same source with `ast` gets the same tree
+(`tools/pytest_plugins/one_tree_per_text.py`), so a test copies a tree
+before it changes one. A run in which a shared tree changed fails.
+Through the runner, `--suites core` runs only the files left in `core`, and
 `--suites core,core-more,core-censuses-1,core-censuses-2,core-browsers` runs
 all five. `core-censuses`, the censuses' name while they were one suite,
 still names both halves.

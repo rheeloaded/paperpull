@@ -20,10 +20,12 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import storage  # noqa: F401  binds this provider's AppSpec
 import paypal_docs
 import paypal_site as site
+import business_pages as B
 
 APP_DIR = Path(__file__).resolve().parents[1]
 STATEMENTS = site.STATEMENTS_PAGE
@@ -144,7 +146,8 @@ def browser():
 
 
 @pytest.fixture()
-def paypal(browser):
+def paypal(browser, monkeypatch):
+    B.statements_page_settles_at_once(monkeypatch)
     context = browser.new_context()
     fake = FakePayPal(context)
     page = context.new_page()
