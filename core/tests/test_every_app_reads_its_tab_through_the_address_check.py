@@ -59,6 +59,18 @@ APPS = sorted(d for d in (REPO / "apps").iterdir()
 TWO_TABS = {"apple", "uber"}
 # Whose pages are on more addresses than it may ask for (#431).
 ON_SITE = {"poppins", "ukg"}
+# Whose platform serves many agencies at one address, of which the app reads
+# only the person's own agency's portal (municipalonlinepayments_site.on_agency).
+ON_AGENCY = {"municipalonlinepayments"}
+
+
+def check_of(app) -> str:
+    """The name of the check in the app's site module its survey reads by."""
+    if app.name in ON_SITE:
+        return "is_on_site"
+    if app.name in ON_AGENCY:
+        return "on_agency"
+    return "is_safe_url"
 # Whose Diagnose is still the one before #453, so its detailed file reads
 # the tab as it did. Each opens its provider's page from a blank tab of the
 # run's own in the middle of its look, and a check before or after that look
@@ -133,7 +145,7 @@ def blocks(fn):
 
 def test_no_app_is_left_out():
     assert len(APPS) >= 128
-    assert {d.name for d in APPS} >= TWO_TABS | ON_SITE
+    assert {d.name for d in APPS} >= TWO_TABS | ON_SITE | ON_AGENCY
     assert {d.name for d in APPS} >= KEEPS_ITS_OLD_DIAGNOSE
 
 
@@ -147,7 +159,7 @@ def test_the_apps_that_keep_their_old_diagnose_still_do(app):
 @pytest.mark.parametrize("app", APPS, ids=lambda d: d.name)
 def test_the_survey_reads_by_a_check_of_the_sites_own(app):
     check = survey_check(tree_of(app))
-    assert check == ("site.is_on_site" if app.name in ON_SITE else "site.is_safe_url")
+    assert check == "site." + check_of(app)
 
 
 @pytest.mark.parametrize("app", APPS, ids=lambda d: d.name)
@@ -648,7 +660,8 @@ def an_address_it_reads(site, check) -> str:
 READS_THE_TAB_LEFT_OPEN = {
     "affirm", "amazonvisa", "amex", "aok", "bbva", "bofa", "cibc", "cloudflare", "comdirect",
     "consorsbank", "direkt1822", "dkb", "fidelity", "fidelitydirect", "hanseatic", "huntington",
-    "invest529", "marinwater", "mbna", "mercury", "mtb", "mypay", "norisbank", "nwnatural",
+    "invest529", "marinwater", "mbna", "mercury", "mtb", "municipalonlinepayments", "mypay",
+    "norisbank", "nwnatural",
     "officedepot", "oneandone", "progressive", "raisin", "renaultbank", "republicservices",
     "rocketmortgage", "samsclub", "santander", "santanderus", "sonic", "strike", "traderepublic",
     "treasurydirect", "tsp", "ubiquiti", "welcomelink", "wellsfargo",
@@ -696,7 +709,7 @@ def test_a_diagnose_from_a_blank_tab_of_the_runs_own_reads_the_providers_page(
         # Only a call that can load a page takes the tab anywhere, and it
         # lands on a page of the provider's, the browser being signed in.
         if can_load_a_page(app, name):
-            check = site.is_on_site if app.name in ON_SITE else site.is_safe_url
+            check = getattr(site, check_of(app))
             assert not check(Blank.url)
             tab.url = an_address_it_reads(site, check)
 
