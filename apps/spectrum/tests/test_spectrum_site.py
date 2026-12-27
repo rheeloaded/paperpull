@@ -125,6 +125,18 @@ class Resp:
         return self._answer
 
 
+# Spectrum's own failure to load the Internet statements (2026-12-26): the list
+# answer carries errors, and the page moves to its own notice.
+OUTAGE = Resp(site.LIST_OPERATION, answer={"errors": [{"message": "x"}], "data": None})
+UNAVAILABLE = f"https://{HOST}/billing/statement-unavailable"
+NOTICE = ("Billing Statements Unable to load statement We're sorry, something on our end didn't work quite right. "
+          "Please try again later. OK")
+
+
+def outage_page(**kw):
+    return Page(list_responses=[OUTAGE], settle={site.STATEMENTS_PATH: UNAVAILABLE}, body=NOTICE, **kw)
+
+
 def blob_result(data=PDF, blobs=1, kind="application/pdf", url=BLOB_URL, opened=None):
     return {"blobs": [{"type": kind, "size": len(data), "url": url}] * blobs,
             "opened": [url] if opened is None else opened, "b64": b64(data) if blobs == 1 else ""}
@@ -703,9 +715,20 @@ class Families(unittest.TestCase):
             for word in (CUR, PRI, STREET):
                 self.assertNotIn(word, str(stop.exception), name)
 
-    def test_errors_in_the_answer_are_a_signed_out_session(self):
-        with self.assertRaises(site.SessionExpired):
-            self.entries({"errors": [{"message": "token " + CUR}], "data": None})
+    def test_errors_in_the_answer_are_spectrum_failing_to_load_the_list(self):
+        whole = list_answer()
+        whole["errors"] = [{"message": "partial"}]
+        for answer in ({"errors": [{"message": "token " + CUR}], "data": None}, {"errors": [1]}, whole,
+                       {"errors": {"message": "x"}}, {"errors": [{"extensions": {"code": "INTERNAL_SERVER_ERROR"}}]}):
+            with self.assertRaises(site.InternetUnavailable) as stop:
+                self.entries(answer)
+            self.assertEqual(stop.exception.docs, [], "nothing of a list with errors is kept")
+            self.assertNotIn(CUR, str(stop.exception))
+
+    def test_errors_that_say_the_session_is_not_valid_are_a_signed_out_session(self):
+        for code in ("UNAUTHENTICATED", "unauthenticated", 401):
+            with self.assertRaises(site.SessionExpired):
+                self.entries({"errors": [{"message": "x"}, {"extensions": {"code": code}}], "data": None})
 
     def test_one_date_across_families_is_two_statements(self):
         got = self.entries(list_answer(cur=["2026-02-26"], prior=["2026-02-26"]))
@@ -742,7 +765,11 @@ class Listing(unittest.TestCase):
                 ("401", Page(list_responses=[Resp(site.LIST_OPERATION, status=401)])),
                 ("401 on another operation", Page(list_responses=[Resp("fetchAccountGlobal", status=401),
                                                                    Resp(site.LIST_OPERATION, answer=list_answer())])),
-                ("errors", Page(list_responses=[Resp(site.LIST_OPERATION, answer={"errors": [{"m": 1}]})])),
+                ("errors and a 401 elsewhere", Page(list_responses=[Resp("fetchAccountGlobal", status=401), OUTAGE])),
+                ("errors and a session check", Page(list_responses=[
+                    Resp("x", url="https://apis.spectrum.net/auth/oauth/v2/validateSession?ts=1", method="GET",
+                         answer={"isValidSession": False}), OUTAGE])),
+                ("errors and the idle dialog", Page(list_responses=[OUTAGE], body="Your session has expired")),
                 ("session check", Page(list_responses=[
                     Resp("x", url="https://apis.spectrum.net/auth/oauth/v2/validateSession?ts=1", method="GET",
                          answer={"isValidSession": False}),
@@ -755,9 +782,27 @@ class Listing(unittest.TestCase):
             self.assertEqual(page.live_listeners(), 0, name)
 
     def test_a_passcode_prompt(self):
-        page = Page(body="Enter the one-time passcode we sent")
-        with self.assertRaises(site.OtpRequired):
-            site.read_statement_list(page)
+        for page in (Page(body="Enter the one-time passcode we sent"),
+                     Page(body="Enter the one-time passcode we sent", list_responses=[OUTAGE])):
+            with self.assertRaises(site.OtpRequired):
+                site.read_statement_list(page)
+
+    def test_spectrum_could_not_load_the_list(self):
+        """The answer with errors, or the page Spectrum moves Statements to
+        when it cannot load them, however soon it moved there."""
+        moved = {site.STATEMENTS_PATH: UNAVAILABLE}
+        for name, page in [("errors", Page(list_responses=[OUTAGE])),
+                           ("errors and moved", Page(list_responses=[OUTAGE], settle=moved)),
+                           ("moved with no answer heard", Page(list_responses=[], settle=moved)),
+                           ("moved after two tries", Page(list_responses=[OUTAGE, OUTAGE], settle=moved)),
+                           ("moved with a good answer", Page(settle=moved))]:
+            with self.assertRaises(site.InternetUnavailable, msg=name):
+                site.read_statement_list(page)
+            self.assertEqual(page.live_listeners(), 0, name)
+        near = Page(list_responses=[OUTAGE], settle={site.STATEMENTS_PATH: UNAVAILABLE + "/x"})
+        with self.assertRaises(site.ListStopped) as stop:
+            site.read_statement_list(near)
+        self.assertNotIsInstance(stop.exception, site.InternetUnavailable)
 
     def test_the_drawn_rows_must_agree(self):
         for rows in ([row_text(d) for d in CUR_DATES + PRI_DATES[:1]],
@@ -1150,6 +1195,24 @@ class InPage(WithFakeClick):
         with self.assertRaises(pressing.Stop):
             self.take(page, "prior", TWIN_DAY)
         self.assertFalse((self.tmp / ("prior-%s.pdf" % TWIN_DAY)).exists())
+
+    def test_a_list_that_goes_as_the_second_row_is_sought_fails_that_statement_alone(self):
+        """Statements is read again between the two rows of a shared date.
+        Spectrum failing to load it then is this statement's failure."""
+        page = self.twins()
+        page.gave = 0
+        goto = page.goto
+
+        def once(url, **kw):
+            page.gave += 1
+            page.list_responses = None if page.gave == 1 else [OUTAGE]
+            goto(url, **kw)
+        page.goto = once
+        ok, out, trace = self.take(page, "prior", TWIN_DAY)
+        self.assertFalse(ok)
+        self.assertEqual((page.gave, page.presses), (2, 0))
+        self.assertTrue(site.unavailable(trace))
+        self.assertFalse(out.exists())
 
     def test_a_second_press_that_opens_the_other_statement_again_stops_the_run(self):
         page = self.twins(on_row=lambda page, index: lands(page, 2))
@@ -1678,6 +1741,138 @@ class Orchestrator(WithFakeClick):
         self.assertEqual(page.gotos[0], site.STATEMENTS_URL)
         self.assertEqual(page.clicks, [], "Billing lists no Mobile account here")
 
+    def staged_app(self, *args):
+        app = make_app(tempfile.mkdtemp(), *args)
+        app._staged = True
+        app._dl_dir.mkdir(parents=True)
+        app._delay = lambda *a, **k: None
+        app.config["min_pdf_bytes"] = 100    # the invented PDFs are small
+        return app
+
+    def failure(self, app):
+        """The one failure file the run wrote."""
+        written = list(app.paths.diagnostics.glob("failure-*.json"))
+        self.assertEqual(len(written), 1)
+        return json.loads(written[0].read_text(encoding="utf-8"))
+
+    def test_discovery_lists_mobile_when_spectrum_cannot_load_its_internet_statements(self):
+        from paperpull_core import listing
+        app = self.staged_app("--discover")
+        page = app._work_page = outage_page(mobile=mobile_rows())
+        app.page = lambda: page
+        with redirect_stdout(io.StringIO()) as said, self.assertRaises(SystemExit) as end:
+            app.cmd_discover()
+        self.assertEqual(end.exception.code, 1)
+        self.assertEqual(sorted(app.discovery.data), ["id:Mobile:mobile:" + d for d in sorted(MOBILE_DAYS)])
+        self.assertEqual(listing.last(app), listing.STOPPED, "never called whole")
+        self.assertIn("Spectrum could not load its Internet statements", said.getvalue())
+        self.assertNotIn("signed out", said.getvalue())
+        wrote = self.failure(app)
+        self.assertEqual(wrote["reason"], "spectrum could not load its internet statements")
+        self.assertEqual(wrote["extra"], {"list_stop": ["internet statements unavailable"]})
+
+    def test_a_list_that_stops_says_why_in_the_failure_file(self):
+        """The reason in fixed words, so the next report needs no question
+        of what the window said (#452)."""
+        def never_drawn(p):
+            p.where, p.url, p.mobile = "mlist", f"https://{HOST}{site.MOBILE_LIST_PATH}", []
+        for page, code in [(Page(mobile=mobile_rows(), on_link=never_drawn), "mobile rows did not settle"),
+                           (Page(mobile=mobile_rows(["2026-08-13"] * 2)), "two mobile statements of one date"),
+                           (Page(answer=list_answer(cur=["2026-09-26"] * 2)), "two statements of one date")]:
+            app = self.staged_app("--discover")
+            app._work_page = page
+            app.page = lambda page=page: page
+            with redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+                app.cmd_discover()
+            wrote = self.failure(app)
+            self.assertEqual(wrote["reason"], "the list stopped partway")
+            self.assertEqual(wrote["extra"], {"list_stop": [code]})
+
+    def test_an_internet_statement_fails_alone_while_mobile_goes_on(self):
+        """Resume after the outage. The recorded Internet statement asked for
+        fails with the reason, and the Mobile one after it is still saved,
+        from a tab left on Spectrum's own notice."""
+        from paperpull_core.models import State
+        app = self.staged_app("--resume")
+        self.listed(app)
+        for r in site.raw_docs([site.Entry(site.MOBILE, "2026-09-13")]):
+            app._record_rawdoc(r, site.BILLING_URL)
+        page = app._work_page = outage_page(mobile=mobile_rows())
+        goto = page.goto
+
+        def moves(url, **kw):
+            goto(url, **kw)
+            page.body = NOTICE if page.url == UNAVAILABLE else ""
+        page.goto = moves
+        app._on_its_site = lambda: page
+        todo = app._select(limit=2)
+        self.assertEqual([d.document_id for d in todo], ["current:2026-09-26", "mobile:2026-09-13"])
+        with redirect_stdout(io.StringIO()) as said:
+            app.process(todo)
+        internet, mobile = (app.progress.get(d.key) for d in todo)
+        self.assertEqual(internet["state"], State.FAILED.value)
+        self.assertEqual(internet["notes"], "Spectrum could not load its Internet statements")
+        self.assertEqual(mobile["state"], State.COMPLETED.value)
+        self.assertEqual((app.stats["failed"], app.stats["statements"]), (1, 1))
+        self.assertIn("Spectrum could not load its Internet statements just now", said.getvalue())
+        self.assertFalse(app._already_done(todo[0]), "the next run tries it again")
+        wrote = self.failure(app)
+        self.assertEqual(wrote["reason"], "spectrum could not load its internet statements")
+        self.assertEqual(wrote["extra"], {"list_stop": ["internet statements unavailable"]})
+
+    def test_a_session_that_ends_while_a_statement_is_sought_still_stops_the_run(self):
+        for page in (Page(list_responses=[Resp(site.LIST_OPERATION, status=401)]),
+                     Page(list_responses=[Resp("fetchAccountGlobal", status=401), OUTAGE]),
+                     Page(settle={site.STATEMENTS_PATH: f"https://{HOST}/login"})):
+            app = self.staged_app("--resume")
+            self.listed(app)
+            app._on_its_site = lambda page=page: page
+            with redirect_stdout(io.StringIO()) as said, self.assertRaises(SystemExit):
+                app.process(app._select())
+            self.assertIn("signed out", said.getvalue())
+            self.assertEqual((app.progress.data, app.stats["failed"]), ({}, 0))
+            self.assertEqual(page.gotos, [site.STATEMENTS_URL], "nothing after it is asked for")
+
+    def diagnosed(self, page):
+        app = self.staged_app("--diagnose")
+        app._work_page = page
+        app.page = lambda: page
+        app.requests    # as page() starts it
+        with redirect_stdout(io.StringIO()):
+            app.cmd_diagnose()
+            try:
+                app.write_survey()
+            except SystemExit as nothing_read:
+                # How a Diagnose of a sign-in page or a robot check ends.
+                self.assertEqual(nothing_read.code, 8)
+        wrote = json.loads((app.paths.diagnostics / "diagnose-documents.json").read_text(encoding="utf-8"))
+        surveys = list(app.paths.diagnostics.glob("survey-*.json"))
+        self.assertEqual(len(surveys), 1)
+        return wrote, json.loads(surveys[0].read_text(encoding="utf-8"))
+
+    def test_diagnose_reads_the_mobile_list_and_says_why_one_stopped(self):
+        page = Page(mobile=mobile_rows())
+        wrote, survey = self.diagnosed(page)
+        self.assertEqual((wrote["list_read_whole"], wrote["mobile_statements"]), (True, 3))
+        self.assertEqual(len(wrote["documents_recognized"]), 8)
+        self.assertEqual([c[1] for c in page.clicks], [site.OPEN_MOBILE_STEP], "the one press Discover makes")
+        self.assertEqual(page.gotos[-1], site.STATEMENTS_URL, "the survey is of Statements")
+        self.assertNotIn("extra", survey)
+        for page, codes, listed in [
+                (Page(mobile=mobile_rows(["2026-08-13"] * 2)), ["two mobile statements of one date"], 5),
+                (outage_page(mobile=mobile_rows()), ["internet statements unavailable"], 3)]:
+            wrote, survey = self.diagnosed(page)
+            self.assertEqual((wrote["list_read_whole"], wrote["list_stop"]), (False, codes))
+            self.assertEqual(len(wrote["documents_recognized"]), listed)
+            self.assertEqual(survey["extra"], {"list_stop": codes})
+            self.assertEqual([c[1] for c in page.clicks], [site.OPEN_MOBILE_STEP])
+
+    def test_diagnose_presses_nothing_on_a_sign_in_page_or_a_robot_check(self):
+        for page in (Page(settle={site.STATEMENTS_PATH: f"https://{HOST}/login"}, mobile=mobile_rows()),
+                     Page(body="Are you a robot?", mobile=mobile_rows())):
+            wrote, _ = self.diagnosed(page)
+            self.assertEqual((page.clicks, wrote["documents_recognized"]), ([], []))
+
     def run_process(self, app, raises):
         self.listed(app)
         app._staged = True
@@ -1979,6 +2174,13 @@ class BenignMessages(unittest.TestCase):
         self.assertIn("Security challenge",
                       site.detect_security_challenge(Page(body=LIVE_TILE + " Are you a robot?")) or "")
 
+    def test_spectrums_own_unable_to_load_notice_is_not_rate_limiting(self):
+        for body in (NOTICE, NOTICE.replace("'", "\u2019"), NOTICE.replace(" ", "\n ")):
+            self.assertIsNone(site.detect_security_challenge(Page(body=body)), body)
+        for body in (NOTICE + " Too many requests", "Something went wrong. Please try again later.",
+                     "We're sorry, something didn't work quite right. Please try again later."):
+            self.assertIn("rate limiting", site.detect_security_challenge(Page(body=body)) or "", body)
+
     def test_the_run_goes_on_past_the_tile(self):
         app = make_app(tempfile.mkdtemp(), "--discover")
         page = Page(body=LIVE_TILE)
@@ -1999,6 +2201,42 @@ class MobileListing(WithFakeClick):
         self.assertEqual([c[1] for c in page.clicks], [site.OPEN_MOBILE_STEP])
         self.assertIn(MOB, site.private_words())
         self.assertEqual(page.live_listeners(), 0)
+
+    def test_mobile_is_listed_when_spectrum_cannot_load_its_internet_statements(self):
+        page = outage_page(mobile=mobile_rows())
+        with self.assertRaises(site.InternetUnavailable) as stop:
+            site.collect_download_docs(page, dl_dir=self.tmp)
+        self.assertEqual([r.document_id for r in stop.exception.docs], ["mobile:" + d for d in MOBILE_DAYS])
+        self.assertEqual(stop.exception.codes, ("internet statements unavailable",))
+        self.assertEqual(page.gotos, [site.STATEMENTS_URL, site.BILLING_HOME_URL])
+        self.assertEqual(page.live_listeners(), 0)
+        # Still a list with a part unread for a customer with no Mobile.
+        with self.assertRaises(site.InternetUnavailable) as stop:
+            site.collect_download_docs(outage_page(), dl_dir=self.tmp)
+        self.assertEqual(stop.exception.docs, [])
+
+    def test_both_lists_failing_says_both(self):
+        for page, dl_dir, code in [
+                (outage_page(mobile=mobile_rows(["2026-08-13", "2026-08-13"])), self.tmp,
+                 "two mobile statements of one date"),
+                (outage_page(mobile=mobile_rows()), None, "no download folder")]:
+            with self.assertRaises(site.InternetUnavailable) as stop:
+                site.collect_download_docs(page, dl_dir=dl_dir)
+            self.assertEqual(stop.exception.codes, ("internet statements unavailable", code))
+            self.assertIn("could not load its Internet statements", str(stop.exception))
+            self.assertIn("Mobile", str(stop.exception))
+            self.assertEqual(stop.exception.docs, [])
+
+    def test_a_session_that_ends_is_never_taken_for_the_outage(self):
+        """Signed out on Statements, or on the way to Mobile after the
+        Internet list failed, stops the run and lists nothing."""
+        login = f"https://{HOST}/login"
+        for page in (Page(list_responses=[Resp(site.LIST_OPERATION, status=401)], mobile=mobile_rows()),
+                     Page(settle={site.STATEMENTS_PATH: login}, mobile=mobile_rows()),
+                     Page(list_responses=[OUTAGE], settle={site.BILLING_HOME_PATH: login}, mobile=mobile_rows())):
+            with self.assertRaises(site.SessionExpired):
+                site.collect_download_docs(page, dl_dir=self.tmp)
+            self.assertEqual(page.clicks, [])
 
     def test_without_the_folder_the_list_stops_holding_the_internet_statements(self):
         page = Page(mobile=mobile_rows())
@@ -2682,6 +2920,36 @@ class Source(unittest.TestCase):
                    + site._LINKS_JS + site._DETAIL_JS + site._SECTIONS_JS)
         for word in (".click(", "localStorage", "sessionStorage", "document.cookie", "fetch(", "XMLHttpRequest"):
             self.assertNotIn(word, scripts, word)
+
+    def test_every_list_stop_names_its_reason_in_fixed_words(self):
+        """Each ListStopped raised carries a code written out where it is
+        raised, one of its own, in words a failure file keeps whole. Only
+        the one that passes on another stop's codes holds a name (#452)."""
+        from paperpull_core.failure import _STEP_RE
+        tree = ast.parse((HERE / "spectrum_site.py").read_text(encoding="utf-8"))
+        codes, passed_on = [], 0
+        for n in ast.walk(tree):
+            if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "ListStopped"):
+                continue
+            code = next((k.value for k in n.keywords if k.arg == "code"), None)
+            self.assertIsNotNone(code, "line %d" % n.lineno)
+            if isinstance(code, ast.Constant):
+                codes.append(code.value)
+            else:
+                self.assertEqual(ast.unparse(code), "codes")
+                passed_on += 1
+        self.assertGreater(len(codes), 40)
+        self.assertEqual(passed_on, 1)
+        self.assertEqual(len(set(codes)), len(codes), "each its own")
+        for code in site.STOP_CODES:
+            self.assertRegex(code, _STEP_RE)
+        self.assertEqual(site.STOP_CODES, set(codes) | set(site.InternetUnavailable().codes) | {
+            "no download folder", "signed out", "asked for a passcode"}, "the set holds these and no other")
+
+    def test_a_code_outside_the_set_is_never_written(self):
+        self.assertEqual(site.fixed_codes(["row date not read", "Double Cash Rewards", CUR, ""]),
+                         ["row date not read", "other", "other", "other"])
+        self.assertEqual(docs.list_stop(("signed out", ADDRESS)), {"list_stop": ["signed out", "other"]})
 
     def test_the_docs_module_presses_nothing(self):
         tree = ast.parse((HERE / "spectrum_docs.py").read_text(encoding="utf-8"))

@@ -30,6 +30,12 @@ under way, "Your Total So Far" and device orders are never pressed, and neither 
 Print button. When the Mobile list cannot be read whole, Discover keeps the Internet statements it
 listed and stops rather than call the list read.
 
+Spectrum sometimes cannot load its Internet statements for a while, and shows "Unable to load
+statement" in place of them. You are still signed in then, so Discover goes on to the Mobile
+statements, keeps those, and stops with a line that says what Spectrum could not load. Resume saves
+the ones it listed. An Internet statement listed before then fails with that reason, and the next
+run tries it again. Run Discover again later for the Internet list.
+
 ## Read-only
 
 A statement's own row and "View Printable Statement" for Internet, and the Mobile Account Number

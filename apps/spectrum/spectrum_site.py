@@ -111,12 +111,18 @@ reported.
     the moment the page lands, and no two dates may land on one id.
 
 SESSION: a 401 from the graph, a GraphQL answer with errors to an
-operation an Internet statement is read from (Mobile: see MobileWatch,
+operation one Internet statement is read from (Mobile: see MobileWatch,
 where another operation's errors are only logged), the sign-in
 page (/login, id.spectrum.net), a validateSession answer saying the session
 is not valid, or the idle-timeout dialog raise SessionExpired. A one-time
 passcode prompt raises OtpRequired. The run stops for the account holder at
 either. Nothing is filled in, nothing is recorded against the document.
+The statement list's own answer with errors is not a session that ended.
+On 2026-12-26 Spectrum could not load a tester's Internet statements for a
+while. The answer carried errors, the page moved to
+/billing/statement-unavailable, and the Mobile statements read as ever. That
+is InternetUnavailable. Mobile is still listed, the list is never called
+whole, and a recorded Internet statement asked for then fails on its own.
 
 SAFETY (an account that can pay, enroll in Auto Pay and paperless, change
 service and buy equipment):
@@ -185,7 +191,7 @@ from paperpull_core.dates import checked as _checked_date
 from paperpull_core.dates import full_year as _full_year
 # re-exported: the docs module calls it as site.set_download_dir
 from paperpull_core.capture import set_download_dir  # noqa: F401
-from paperpull_core.words import words_for as _words_for
+from paperpull_core.words import Fixed, words_for as _words_for
 from paperpull_core.characters import whole_characters, whole_json
 from paperpull_core.closing_tabs import close_tab
 
@@ -204,6 +210,9 @@ HOST = "www.spectrum.net"
 BASE = f"https://{HOST}"
 STATEMENTS_PATH = "/billing/statements"
 DETAIL_PATH = "/billing/bill-details"
+# Where Statements goes by itself when Spectrum cannot load the Internet
+# statements (a tester's screen, 2026-12-26). Never opened, only recognized.
+UNAVAILABLE_PATH = "/billing/statement-unavailable"
 STATEMENTS_URL = BASE + STATEMENTS_PATH
 BILLING_URL = STATEMENTS_URL
 DOCUMENTS_URL = STATEMENTS_URL
@@ -370,10 +379,11 @@ def row_day(text) -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 class SessionExpired(Exception):
-    """Spectrum answered as a signed-out session: its sign-in page, a 401 or
-    an answer with errors from its own API, a session check saying the
-    session is not valid, or its idle-timeout dialog. The run stops for the
-    account holder."""
+    """Spectrum answered as a signed-out session: its sign-in page, a 401
+    from its own API, an answer with errors for one statement, a session
+    check saying the session is not valid, or its idle-timeout dialog. The
+    run stops for the account holder. The statement list's own answer with
+    errors is InternetUnavailable instead (statement_list_of)."""
 
 
 class OtpRequired(Exception):
@@ -381,13 +391,88 @@ class OtpRequired(Exception):
     run stops for the account holder."""
 
 
+# Every reason a list stops, in the fixed words a failure file and Diagnose
+# write (#452). Nothing outside this set is written as one (fixed_codes), so
+# no words of a page can be. The last two are Diagnose's own.
+STOP_CODES = frozenset("""
+id not encoded as expected
+id does not decode
+id not of a pdf statement
+id date not a date
+list answer not an object
+list answer has no list
+list not an object
+list has no statements
+transfers not a list
+statement not an object
+statement date not a date
+id date not the row date
+transfer names another account
+two statements of one date
+more than one account
+transfer not an object
+transfer has no account or statements
+two prior statements of one date
+answer status not ok
+answer not json
+answer not an object
+row date not read
+rows and answer differ
+statements did not open
+statements opened a tab
+statements at another address
+not one list answer
+two mobile statements of one date
+mobile row shape not known
+billing did not open
+billing opened a tab
+billing at another address
+account links did not settle
+mobile link shape not known
+account links not drawn
+not one mobile link
+mobile link not read
+mobile link refused
+mobile link has an address
+mobile list answer failed
+mobile list at another address
+mobile rows did not settle
+mobile rows not read
+mobile rows changed
+no download folder
+internet statements unavailable
+signed out
+asked for a passcode
+""".strip().splitlines())
+
+
+def fixed_codes(codes) -> list:
+    """The codes a file may carry, as our own words. One that is not in
+    STOP_CODES is "other"."""
+    return [Fixed(c) if c in STOP_CODES else Fixed("other") for c in codes]
+
+
 class ListStopped(Exception):
     """The list has a part this could not read, so what was read is not all
-    of it. `docs` holds what was read before it stopped."""
+    of it. `docs` holds what was read. `codes` names each reason in fixed
+    words written at the raise, which is what a failure file and Diagnose
+    carry, since `why` may hold a count or an exception's kind (#452)."""
 
-    def __init__(self, why: str, docs=None):
+    def __init__(self, why: str, docs=None, code=""):
         super().__init__(why)
         self.docs = list(docs or [])
+        self.codes = tuple(c for c in ([code] if isinstance(code, str) else code) if c)
+
+
+class InternetUnavailable(ListStopped):
+    """Spectrum could not load its Internet statements just then. The
+    session is good and only that one list failed, on Spectrum's side, so
+    the Mobile statements can still be read. The Internet part stays unread,
+    so the list is never whole, and `docs` never holds a part of it."""
+
+    def __init__(self, why: str = "Spectrum could not load its Internet statements just now", docs=None,
+                 code="internet statements unavailable"):
+        super().__init__(why, docs, code)
 
 
 def looks_signed_out(page) -> bool:
@@ -430,8 +515,16 @@ def idle_dialog(page) -> bool:
 # available. Please try again later." That sentence, whole, is taken out
 # before the rate-limit phrases are looked for, so the same phrase anywhere
 # else on the page still counts.
+#
+# The page Statements moves to when Spectrum cannot load the Internet
+# statements (UNAVAILABLE_PATH) reads (a tester's screen, 2026-12-26) "Unable
+# to load statement We're sorry, something on our end didn't work quite
+# right. Please try again later." The tab may still be on it when the next
+# statement, a Mobile one say, is asked for.
 BENIGN_MESSAGES = [
     re.compile(r"this info is currently not available\. please try again later\."),
+    re.compile(r"we['\u2019]re sorry, something on our end didn['\u2019]t work quite right\. "
+               r"please try again later\."),
 ]
 
 
@@ -613,16 +706,16 @@ def decode_statement_id(statement_id) -> Tuple[str, str]:
     ListStopped. The reason never carries the id or what it decodes to."""
     sid = str(statement_id or "")
     if not _B64_RE.fullmatch(sid) or len(sid) % 4:
-        raise ListStopped("a statement id is not base64")
+        raise ListStopped("a statement id is not base64", code="id not encoded as expected")
     try:
         text = base64.b64decode(sid, validate=True).decode("ascii")
     except (binascii.Error, ValueError):
-        raise ListStopped("a statement id does not decode")
+        raise ListStopped("a statement id does not decode", code="id does not decode")
     m = _ID_TEXT_RE.fullmatch(text)
     if not m:
-        raise ListStopped("a statement id is not a PDF statement's")
+        raise ListStopped("a statement id is not a PDF statement's", code="id not of a pdf statement")
     if not valid_iso(m.group(2)):
-        raise ListStopped("a statement id's date is not a calendar date")
+        raise ListStopped("a statement id's date is not a calendar date", code="id date not a date")
     return m.group(1), m.group(2)
 
 
@@ -725,20 +818,37 @@ def register_private(words) -> None:
         set_private_words(have + new)
 
 
+def _says_signed_out(errors) -> bool:
+    """Whether a GraphQL answer's errors carry the code GraphQL servers give
+    a request with no valid session. Only that code is read, and nothing of
+    an error is kept or logged. No such answer of Spectrum's was seen."""
+    for error in errors if isinstance(errors, list) else []:
+        about = error.get("extensions") if isinstance(error, dict) else None
+        code = about.get("code") if isinstance(about, dict) else None
+        if str(code).strip().upper() in ("UNAUTHENTICATED", "401"):
+            return True
+    return False
+
+
 def statement_list_of(answer) -> dict:
     """data.viewer.account.statementList of a fetchAccountStatementList
-    answer. An answer with errors is a signed-out session, and any other
-    shape stops the list."""
+    answer. An answer with errors is Spectrum failing to load that one list
+    (InternetUnavailable), as a tester's account showed on 2026-12-26 while
+    its session and its Mobile statements were good, whatever part of a list
+    came with them. Errors that say the session is not valid are
+    SessionExpired, and any other shape stops the list."""
     if not isinstance(answer, dict):
-        raise ListStopped("the statement list answer is not an object")
+        raise ListStopped("the statement list answer is not an object", code="list answer not an object")
     if answer.get("errors"):
-        raise SessionExpired("the statement list answer carries errors")
+        if _says_signed_out(answer["errors"]):
+            raise SessionExpired("the statement list answer says the session is not valid")
+        raise InternetUnavailable()
     try:
         found = answer["data"]["viewer"]["account"]["statementList"]
     except (KeyError, TypeError):
-        raise ListStopped("the statement list answer has no statementList")
+        raise ListStopped("the statement list answer has no statementList", code="list answer has no list")
     if not isinstance(found, dict):
-        raise ListStopped("the statementList is not an object")
+        raise ListStopped("the statementList is not an object", code="list not an object")
     return found
 
 
@@ -752,11 +862,11 @@ def entries_of(statement_list: dict) -> List[Entry]:
     current = statement_list.get("statements")
     transfers = statement_list.get("accountTransfers")
     if not isinstance(current, list):
-        raise ListStopped("the statement list has no statements")
+        raise ListStopped("the statement list has no statements", code="list has no statements")
     if transfers is None:
         transfers = []
     if not isinstance(transfers, list):
-        raise ListStopped("the account transfers are not a list")
+        raise ListStopped("the account transfers are not a list", code="transfers not a list")
     out: List[Entry] = []
 
     def read(group, family: str, account: Optional[str]) -> None:
@@ -764,37 +874,44 @@ def entries_of(statement_list: dict) -> List[Entry]:
         accounts = set()
         for s in group:
             if not isinstance(s, dict):
-                raise ListStopped("a statement is not an object")
+                raise ListStopped("a statement is not an object", code="statement not an object")
             day = iso_day(s.get("date"))
             if not day:
-                raise ListStopped("a statement's date is not a calendar date")
+                raise ListStopped("a statement's date is not a calendar date",
+                                  code="statement date not a date")
             inside_account, inside_day = decode_statement_id(s.get("id"))
             if inside_day != day:
-                raise ListStopped("a statement id's date is not its row's date")
+                raise ListStopped("a statement id's date is not its row's date",
+                                  code="id date not the row date")
             if account is not None and inside_account != account:
-                raise ListStopped("a transferred account's statement names another account")
+                raise ListStopped("a transferred account's statement names another account",
+                                  code="transfer names another account")
             accounts.add(inside_account)
             if day in seen:
-                raise ListStopped("two %s statements carry one date" % family)
+                raise ListStopped("two %s statements carry one date" % family,
+                                  code="two statements of one date")
             seen.add(day)
             out.append(Entry(family, day, s["id"]))
         if len(accounts) > 1:
-            raise ListStopped("the %s statements name more than one account" % family)
+            raise ListStopped("the %s statements name more than one account" % family,
+                              code="more than one account")
 
     read(current, CURRENT, None)
     prior_days: set = set()
     for t in transfers:
         if not isinstance(t, dict):
-            raise ListStopped("an account transfer is not an object")
+            raise ListStopped("an account transfer is not an object", code="transfer not an object")
         number = str(t.get("accountNumber") or "").strip()
         group = t.get("statements")
         if not number or not isinstance(group, list):
-            raise ListStopped("an account transfer has no account number or statements")
+            raise ListStopped("an account transfer has no account number or statements",
+                              code="transfer has no account or statements")
         before = len(out)
         read(group, PRIOR, number)
         for e in out[before:]:
             if e.date in prior_days:
-                raise ListStopped("two prior statements carry one date")
+                raise ListStopped("two prior statements carry one date",
+                                  code="two prior statements of one date")
             prior_days.add(e.date)
     return out
 
@@ -933,9 +1050,9 @@ class Watch:
             seen = now
 
 
-def answer_of(response) -> dict:
-    """A graph answer's JSON, SessionExpired for a 401 or an answer with
-    errors, ListStopped for anything that is not an answer."""
+def _json_of(response) -> dict:
+    """A graph answer's JSON, its errors if any included, SessionExpired for
+    a 401, ListStopped for anything that is not an answer."""
     try:
         status = int(response.status)
     except Exception:
@@ -943,13 +1060,21 @@ def answer_of(response) -> dict:
     if status == 401:
         raise SessionExpired("Spectrum's API answered 401")
     if status != 200:
-        raise ListStopped("Spectrum's API answered %d" % status)
+        raise ListStopped("Spectrum's API answered %d" % status, code="answer status not ok")
     try:
         answer = whole_json(response.json())
     except Exception:
-        raise ListStopped("Spectrum's API answer is not JSON")
+        raise ListStopped("Spectrum's API answer is not JSON", code="answer not json")
     if not isinstance(answer, dict):
-        raise ListStopped("Spectrum's API answer is not an object")
+        raise ListStopped("Spectrum's API answer is not an object", code="answer not an object")
+    return answer
+
+
+def answer_of(response) -> dict:
+    """As _json_of, and SessionExpired for an answer with errors. For one
+    statement's own answers. The statement list's is read by
+    statement_list_of."""
+    answer = _json_of(response)
     if answer.get("errors"):
         raise SessionExpired("Spectrum's API answer carries errors")
     return answer
@@ -1020,16 +1145,20 @@ def corroborate(entries: List[Entry], days: Optional[list]) -> None:
     """The drawn rows show the dates the list answer gives, as many times
     each, or ListStopped. The rows are a check on the answer only."""
     if days is None:
-        raise ListStopped("a drawn statement row has no date this can read")
+        raise ListStopped("a drawn statement row has no date this can read", code="row date not read")
     if Counter(days) != Counter(e.date for e in entries):
-        raise ListStopped("the drawn rows do not show the statements the list answer gives")
+        raise ListStopped("the drawn rows do not show the statements the list answer gives",
+                          code="rows and answer differ")
 
 
 def read_statement_list(page) -> List[Entry]:
     """Open Statements by its address with the list watch armed first, take
     the one fetchAccountStatementList answer the page's own request got, and
     check it against the drawn rows. SessionExpired, OtpRequired or
-    ListStopped otherwise."""
+    ListStopped otherwise. When the answer carries errors, or Spectrum moved
+    the page to its own "Unable to load statement" (UNAVAILABLE_PATH), that
+    is InternetUnavailable, said only once nothing showed the session had
+    ended."""
     watch = Watch(page, LIST_OPERATION).start()
     try:
         before = tabs_now(page)
@@ -1038,18 +1167,25 @@ def read_statement_list(page) -> List[Entry]:
         except Exception as e:
             log.info("opening Statements failed (%s)", type(e).__name__)
             check_page(page)
-            raise ListStopped("Statements did not open")
+            raise ListStopped("Statements did not open", code="statements did not open")
         if _opened_since(page, before):
-            raise ListStopped("opening Statements opened another tab, which was closed")
+            raise ListStopped("opening Statements opened another tab, which was closed",
+                              code="statements opened a tab")
         check_page(page)
-        if not _on_path(page, STATEMENTS_PATH):
-            raise ListStopped("Statements settled off its own address")
+        if not _on_path(page, STATEMENTS_PATH) and not _on_path(page, UNAVAILABLE_PATH):
+            raise ListStopped("Statements settled off its own address", code="statements at another address")
         watch.wait()
         watch.check_session()
         check_page(page)
+        if len(watch.hits) != 1 and _on_path(page, UNAVAILABLE_PATH):
+            raise InternetUnavailable()
         if len(watch.hits) != 1:
-            raise ListStopped("%d statement list answers came, not one" % len(watch.hits))
-        entries = entries_of(statement_list_of(answer_of(watch.hits[0][0])))
+            raise ListStopped("%d statement list answers came, not one" % len(watch.hits),
+                              code="not one list answer")
+        found = statement_list_of(_json_of(watch.hits[0][0]))
+        if _on_path(page, UNAVAILABLE_PATH):
+            raise InternetUnavailable()
+        entries = entries_of(found)
     finally:
         watch.stop()
     days = _row_days(page)
@@ -1098,21 +1234,42 @@ def collect_download_docs(page, dl_dir=None, mobile: bool = True) -> List[RawDoc
     confirmed download folder `dl_dir`. Without it, Mobile is left unread,
     so the list raises ListStopped holding the Internet statements, as a
     Mobile list that stops does. They are kept and the list is never
-    called whole while a part of it was not read."""
-    internet = read_statement_list(page)
+    called whole while a part of it was not read. When Spectrum cannot load
+    its Internet statements just then (InternetUnavailable), Mobile is read
+    all the same, and that is raised after it, holding the Mobile
+    statements. A session that ended stops here as anywhere."""
+    unread: Optional[InternetUnavailable] = None
+    try:
+        internet = read_statement_list(page)
+    except InternetUnavailable as stop:
+        if not mobile:
+            raise
+        log.info("Spectrum could not load its Internet statements, going on to Mobile")
+        internet, unread = [], stop
     if not mobile:
         return raw_docs(internet)
     if not dl_dir:
         # No press is made without the folder, so the Mobile list is not
         # read, and a list with a part unread is not the whole list.
         log.info("the download folder was not confirmed, so the Mobile statements were not opened")
-        raise ListStopped("the browser did not take this run's download folder, so the Mobile "
-                          "statements were not read", raw_docs(internet))
+        raise _part_unread(unread, "the browser did not take this run's download folder, so the Mobile "
+                           "statements were not read", raw_docs(internet), ("no download folder",))
     try:
         found = mobile_entries(page, dl_dir)
     except ListStopped as stop:
-        raise ListStopped("the Mobile list stopped, %s" % stop, raw_docs(internet))
+        raise _part_unread(unread, "the Mobile list stopped, %s" % stop, raw_docs(internet), stop.codes)
+    if unread:
+        raise InternetUnavailable(docs=raw_docs(found))
     return raw_docs(internet + found)
+
+
+def _part_unread(unread: Optional[InternetUnavailable], why: str, docs: list, codes: tuple) -> ListStopped:
+    """The stop for a Mobile list not read, `why` and `codes`, which says as
+    well that Spectrum could not load its Internet statements when it could
+    not (`unread`)."""
+    if unread is None:
+        return ListStopped(why, docs, code=codes)
+    return InternetUnavailable("%s, and %s" % (unread, why), docs, code=unread.codes + codes)
 
 
 # ---------------------------------------------------------------------------
@@ -1846,6 +2003,9 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
     OtpRequired propagate to the run, and a press that brought anything but
     the statement stops it. So does ListStopped when Statements cannot be
     read again, since every statement after this one reads the same list.
+    InternetUnavailable alone is this statement's own failure, False with
+    the reason in the trace (unavailable), since the Mobile statements after
+    it do not read that list.
     `own_files` are the statement's own copies saved before, as
     take_statement says."""
     out_path = Path(out_path)
@@ -1858,15 +2018,31 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
         return take_mobile(page, iso_date, out_path, dl_dir, trace, own_files=own_files)
     try:
         entries = read_statement_list(page)
+        found = [e for e in entries if e.family == m.group(1) and e.date == iso_date]
+        if len(found) != 1:
+            log.info("%d entries match the recorded statement dated %s, none taken", len(found), iso_date)
+            _note(trace, note="no single entry matches the record", matches=len(found))
+            return False
+        # The list is read once more in here for two statements of one date.
+        return take_statement(page, found[0], out_path, dl_dir, trace, entries, own_files=own_files)
+    except InternetUnavailable:
+        log.info("Spectrum could not load its Internet statements, so the one dated %s was not taken", iso_date)
+        _note(trace, note=UNAVAILABLE_NOTE)
+        return False
     except ListStopped as stop:
         log.info("the statement list stopped while looking for the statement: %s", type(stop).__name__)
         raise
-    found = [e for e in entries if e.family == m.group(1) and e.date == iso_date]
-    if len(found) != 1:
-        log.info("%d entries match the recorded statement dated %s, none taken", len(found), iso_date)
-        _note(trace, note="no single entry matches the record", matches=len(found))
-        return False
-    return take_statement(page, found[0], out_path, dl_dir, trace, entries, own_files=own_files)
+
+
+# What the trace of a statement carries when Spectrum could not load its
+# Internet statements.
+UNAVAILABLE_NOTE = "Spectrum could not load its Internet statements"
+
+
+def unavailable(trace) -> bool:
+    """Whether a statement was not taken because Spectrum could not load its
+    Internet statements, by its trace."""
+    return any(t.get("note") == UNAVAILABLE_NOTE for t in trace or [])
 
 
 # ---------------------------------------------------------------------------
@@ -2028,10 +2204,12 @@ def mobile_days(texts) -> List[str]:
         day = mobile_row_day(flat)
         if day:
             if day in days:
-                raise ListStopped("two Mobile statements carry one date")
+                raise ListStopped("two Mobile statements carry one date",
+                                  code="two mobile statements of one date")
             days.append(day)
         elif not _UNFINISHED_ROW_RE.match(flat):
-            raise ListStopped("a Mobile statement row has a shape this app does not know")
+            raise ListStopped("a Mobile statement row has a shape this app does not know",
+                              code="mobile row shape not known")
     return days
 
 
@@ -2251,12 +2429,12 @@ def open_mobile_list(page, dl_dir, trace=None) -> Optional[List[str]]:
     except Exception as e:
         log.info("opening Billing failed (%s)", type(e).__name__)
         check_page(page)
-        raise ListStopped("Billing did not open")
+        raise ListStopped("Billing did not open", code="billing did not open")
     if _opened_since(page, before):
-        raise ListStopped("opening Billing opened another tab, which was closed")
+        raise ListStopped("opening Billing opened another tab, which was closed", code="billing opened a tab")
     check_page(page)
     if not _on_path(page, BILLING_HOME_PATH):
-        raise ListStopped("Billing settled off its own address")
+        raise ListStopped("Billing settled off its own address", code="billing at another address")
     seen: dict = {"links": None, "still": 0}
 
     def drawn() -> bool:
@@ -2270,32 +2448,36 @@ def open_mobile_list(page, dl_dir, trace=None) -> Optional[List[str]]:
     settled = _wait_for(page, drawn)
     check_page(page)
     if not settled:
-        raise ListStopped("Billing's account links did not settle")
+        raise ListStopped("Billing's account links did not settle", code="account links did not settle")
     texts = _link_texts(page, MOBILE_LINK) or []
     mobile = [i for i, t in enumerate(texts) if mobile_account_number(t) is not None]
     for i in mobile:
         register_private(_parts(mobile_account_number(texts[i])))
     if any(normalized(t).startswith("mobile account number") and mobile_account_number(t) is None
            for t in texts):
-        raise ListStopped("Billing draws a Mobile account link this app does not know")
+        raise ListStopped("Billing draws a Mobile account link this app does not know",
+                          code="mobile link shape not known")
     if not mobile:
         if not any(_INTERNET_LINK_RE.match(normalized(t)) for t in texts):
-            raise ListStopped("Billing did not draw its statement links")
+            raise ListStopped("Billing did not draw its statement links", code="account links not drawn")
         log.info("Billing lists no Mobile account")
         _note(trace, note="no Mobile account")
         return None
     if len(mobile) != 1:
-        raise ListStopped("Billing draws %d Mobile account links, not one" % len(mobile))
+        raise ListStopped("Billing draws %d Mobile account links, not one" % len(mobile),
+                          code="not one mobile link")
     link = page.locator(MOBILE_LINK).nth(mobile[0])
     try:
         label = link.inner_text(timeout=2000)
         href = link.get_attribute("href", timeout=2000)
     except Exception as e:
-        raise ListStopped("the Mobile link could not be read, %s" % type(e).__name__)
+        raise ListStopped("the Mobile link could not be read, %s" % type(e).__name__,
+                          code="mobile link not read")
     if _flat(label) != _flat(texts[mobile[0]]) or not is_mobile_account_link(label):
-        raise ListStopped("the guard refused the Mobile link")
+        raise ListStopped("the guard refused the Mobile link", code="mobile link refused")
     if not is_void_href(href):
-        raise ListStopped("the Mobile link leads somewhere of its own, which the survey never saw")
+        raise ListStopped("the Mobile link leads somewhere of its own, which the survey never saw",
+                          code="mobile link has an address")
     session = MobileWatch(page)
     strays = _Strays(page, dl_dir)
     pressed = False
@@ -2334,16 +2516,18 @@ def open_mobile_list(page, dl_dir, trace=None) -> Optional[List[str]]:
     why = session.failed()
     check_page(page)
     if why:
-        raise ListStopped(why)
+        raise ListStopped(why, code="mobile list answer failed")
     if not _on_mobile_list(page):
-        raise ListStopped("the Mobile link did not open the Mobile statements")
+        raise ListStopped("the Mobile link did not open the Mobile statements",
+                          code="mobile list at another address")
     if not settled:
-        raise ListStopped("the Mobile statement rows did not draw and hold still")
+        raise ListStopped("the Mobile statement rows did not draw and hold still",
+                          code="mobile rows did not settle")
     texts = _link_texts(page, MOBILE_ROW)
     if texts is None:
-        raise ListStopped("the Mobile statement rows could not be read")
+        raise ListStopped("the Mobile statement rows could not be read", code="mobile rows not read")
     if sum(1 for t in texts if _flat(t).startswith("Statement")) != rows["n"]:
-        raise ListStopped("the Mobile statement rows changed as they were read")
+        raise ListStopped("the Mobile statement rows changed as they were read", code="mobile rows changed")
     return mobile_days(texts)
 
 
