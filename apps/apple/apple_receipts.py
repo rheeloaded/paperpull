@@ -1619,7 +1619,8 @@ class App:
         make before the first failure."""
         if self._journal is None:
             self._journal = Journal(getattr(self, "_work_page", None),
-                                    getattr(site, "FALLBACK", None))
+                                    getattr(site, "FALLBACK", None),
+                                    is_safe_url=site.is_safe_url)
         return self._journal
 
     def write_failure(self, step: str, reason: str, text: str = "",
@@ -1651,6 +1652,7 @@ class App:
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal,
             requests=self._requests,
+            is_safe_url=site.is_safe_url,
             provider='Apple', text=text, extra=extra)
         if not path:
             return
@@ -1713,6 +1715,8 @@ class App:
         # Neither store reached a signed-in list, so nothing useful was read.
         info["signed_out"] = all(info[side].get("signed_in") is False for side in ("app_store", "apple_store"))
         out = self.paths.diagnostics / "diagnose-apple.json"
+        # Each store asked of its own tab as it was read (_survey_app_store,
+        # _survey_apple_store), through tabs.TabReads.
         write_shaped(out, info, words)
         print(f"  Wrote {out}")
         print("  That is the detailed file, for repairing this provider. Any word")
@@ -1740,7 +1744,11 @@ class App:
                "members": 0, "organizer_found": False, "batches": 0,
                "stop": "", "reached_end": False, "purchases": 0, "paid": 0,
                "free": 0, "pending": 0, "paid_by_others": 0}
+        reads = tabs.TabReads(page, site.is_safe_url)
         out["session_token"] = site.open_report_page(page, wait_ms=20000)
+        if not reads.reads():
+            # Somewhere this app does not read, and the file says so.
+            return reads.keep(out)
         family = site.read_searchers(page)
         out["family_status"] = family["status"]
         out["signed_in"] = family["kind"] == site.ANSWERED
@@ -1765,11 +1773,12 @@ class App:
             lines = [p for p in first.get("plis") or [] if isinstance(p, dict)]
             out["line_fields"] = sorted(k for k in (lines[0] if lines else {})
                                         if isinstance(k, str))[:40]
-        return out
+        return reads.keep(out)
 
     def _survey_apple_store(self) -> dict:
         """The Apple Store in counts, the list and a few details pages. Reads only."""
         tab = self.store_page()
+        reads = tabs.TabReads(tab, site.is_safe_url)
         state = site.goto_store_list(tab)
         out = {"signed_in": state == site.READY, "state": state, "orders": 0,
                "more_orders": False, "details_read": 0, "with_invoice": 0,
@@ -1777,6 +1786,9 @@ class App:
         if state != site.READY:
             self._left_open.add(id(tab))
             return out
+        if not reads.reads():
+            # Somewhere this app does not read, and the file says so.
+            return reads.keep(out)
         listed = site.parse_order_list(site.read_init_data(tab))
         out["orders"], out["more_orders"] = len(listed["orders"]), listed["more"]
         for n, order in enumerate(listed["orders"][:DIAGNOSE_DETAILS]):
@@ -1793,7 +1805,7 @@ class App:
                 out["with_invoice"] += 1
             else:
                 out["not_invoiced"] += 1
-        return out
+        return reads.keep(out)
 
     # -- run summary --------------------------------------------------------
 

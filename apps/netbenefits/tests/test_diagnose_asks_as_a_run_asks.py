@@ -63,7 +63,8 @@ def _diagnose(app, monkeypatch, made_statements=2, plans=None, order=None):
     monkeypatch.setattr(site, "looks_signed_out", lambda page: False)
     monkeypatch.setattr(site, "detect_security_challenge", lambda page: None)
     monkeypatch.setattr(site, "survey", lambda page, **k: {"pages": [], "responses": []})
-    monkeypatch.setattr(docs.App, "page", lambda self, *a, **k: object())
+    # A tab at the provider's own address, the only one Diagnose reads (#453).
+    monkeypatch.setattr(docs.App, "page", lambda self, *a, **k: Mock(url=site.WPS + "/"))
     app.cmd_diagnose()
     report = app.paths.diagnostics / "diagnose-documents.json"
     return json.loads(report.read_text(encoding="utf-8")), asked
@@ -163,7 +164,8 @@ def test_a_scope_that_holds_no_period_asks_for_none(tmp_path, monkeypatch):
     monkeypatch.setattr(site, "looks_signed_out", lambda page: False)
     monkeypatch.setattr(site, "detect_security_challenge", lambda page: None)
     monkeypatch.setattr(site, "survey", lambda page, **k: {"pages": [], "responses": []})
-    monkeypatch.setattr(docs.App, "page", lambda self, *a, **k: object())
+    # A tab at the provider's own address, the only one Diagnose reads (#453).
+    monkeypatch.setattr(docs.App, "page", lambda self, *a, **k: Mock(url=site.WPS + "/"))
     monkeypatch.setattr(docs.App, "write_survey", lambda self: None)
     code = docs.main(["--config", str(cfg), "--diagnose", "--year", str(site.FIRST_YEAR - 1)])
     info = json.loads(next((tmp_path / "out").rglob("diagnose-documents.json"))

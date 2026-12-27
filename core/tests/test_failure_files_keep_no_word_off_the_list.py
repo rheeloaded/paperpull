@@ -72,8 +72,15 @@ def requests_seeing(*responses):
     return seen
 
 
+def reads_it(url):
+    """The address check a journal or a failure file is made with (#453).
+    Every page here is made up and at its provider's own address."""
+    return True
+
+
 def write(tmp_path, **kw):
     kw.setdefault("say", lambda *a: None)
+    kw.setdefault("is_safe_url", reads_it)
     return failure.write_failure(tmp_path, command="pilot", step="open the statement",
                                  reason="the statement would not open", provider="Bank",
                                  **kw)
@@ -139,7 +146,7 @@ def test_a_journal_checkpoint_counts_only_the_selectors_it_asked_about(tmp_path)
             return {"doc_row": [2, 2], MERCHANT: [1, 1],
                     "__page": ["auto", "auto", 900, "complete"]}
 
-    journal = Journal(Page(), {"doc_row": "tr.statement"})
+    journal = Journal(Page(), {"doc_row": "tr.statement"}, is_safe_url=reads_it)
     journal.checkpoint("the list is open")
     assert list(journal.report()["entries"][0]["watching"]) == ["doc_row"]
     no_canary_in(write(tmp_path, journal=journal))

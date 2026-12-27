@@ -78,7 +78,11 @@ def test_diagnose_that_meets_a_stop_still_writes_its_files(tmp_path, monkeypatch
         except Exception as e:
             pytest.skip("no browser to drive: %s" % e)
         page = browser.new_page()
-        page.set_content("<h1>Bill and payment history</h1>")
+        # At an address of the provider's own, answered here, since Diagnose
+        # reads its detailed file of no other tab (#453).
+        page.route("**/*", lambda route: route.fulfill(
+            status=200, content_type="text/html", body="<h1>Bill and payment history</h1>"))
+        page.goto(pge_docs.site.BASE + "/")
         app.page = lambda: page
         capsys.readouterr()
         app.cmd_diagnose()

@@ -621,7 +621,13 @@ def run(open_site, monkeypatch, tmp_path):
         app = receipt_app(app_mod, tmp_path, **config)
         app._context, app._work_page, app._dl_dir = pg.context, pg, tmp_path / "downloads"
         app._on_its_site = lambda: pg
-        app.page = lambda: pg
+
+        def page():
+            # As the app's own page() ends, so a survey reads the tab by
+            # the check its requests hold and reads the page it is on (#453).
+            app.requests
+            return pg
+        app.page = page
         return app, pg
     _catch(monkeypatch)
     return make
@@ -842,6 +848,10 @@ def test_a_filtered_diagnose_writes_no_account_word_in_either_file(run, monkeypa
     for word in ("1111", "2222", "3333", "Business", "Personal", "Checking"):
         assert word not in written, word
     assert '"chosen": 1' in written and '"picker_entries": 3' in written
+    # Both files read the tab, so the words above were there to be kept out.
+    assert "tab_not_read" not in written and "tab_off_the_providers_site" not in written
+    survey = json.loads(next(app.paths.diagnostics.glob("survey-*.json")).read_text(encoding="utf-8"))
+    assert survey["page"]
 
 
 def test_the_selection_holds_only_the_chosen_accounts_documents(run):

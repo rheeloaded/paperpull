@@ -120,7 +120,9 @@ def test_diagnose_says_when_the_list_on_screen_shows_only_the_notice(app, monkey
 
 
 def test_diagnose_failure_is_reported_and_not_a_success(app, monkeypatch, capsys):
-    monkeypatch.setattr(app, "page", lambda: object())
+    # A tab at ING's own address, the only one Diagnose reads (#453).
+    tab = SimpleNamespace(url=site.BASE + "/app/postbox")
+    monkeypatch.setattr(app, "page", lambda: tab)
     monkeypatch.setattr(site, "looks_signed_out", lambda page: False)
     monkeypatch.setattr(site, "detect_security_challenge", lambda page: None)
 
@@ -136,17 +138,21 @@ def test_diagnose_failure_is_reported_and_not_a_success(app, monkeypatch, capsys
     assert "error" in report
 
 
-def test_diagnose_refuses_the_sign_in_page_without_surveying_it(app, monkeypatch):
+def test_diagnose_refuses_the_sign_in_page_without_surveying_it(app, monkeypatch, capsys):
     page = SimpleNamespace(url="https://apps.ing.de/dare/",
-                           locator=lambda *_: SimpleNamespace(count=lambda: 0))
+                           locator=lambda *_: pytest.fail("the sign-in page must not be read"))
     monkeypatch.setattr(app, "page", lambda: page)
     monkeypatch.setattr(site, "survey", lambda *_: pytest.fail("sign-in must not be surveyed"))
 
-    with pytest.raises(SystemExit) as stopped:
-        app.cmd_diagnose()
-    assert stopped.value.code == 1
+    # ING signs in on a host of its own, which this app does not read. So
+    # Diagnose asks nothing of that tab, and its file says the tab was not
+    # read and why (#453). The survey written after it ends the report as
+    # one that read nothing.
+    app.cmd_diagnose()
     report = json.loads((app.paths.diagnostics / "diagnose-documents.json").read_text())
-    assert report["signed_out"] is True and "survey" not in report
+    assert report["tab_not_read"] is True and "survey" not in report
+    assert report["why"] == "the tab was not at an address this app reads"
+    assert "did not read the open tab" in " ".join(capsys.readouterr().out.split())
 
 
 def test_the_owner_is_private_before_any_diagnostic_is_written(app):

@@ -99,7 +99,9 @@ def test_the_survey_says_nothing_it_does_not_have_to(page):
 
 def test_diagnose_surveys_the_history_before_it_surveys_an_order():
     src = (Path(site.__file__).parent / "ebay_receipts.py").read_text(encoding="utf-8")
-    block = src.split("def cmd_diagnose")[1][:2600]
+    # Long enough to reach the first order now that the look asks whether
+    # the tab is at an address this app reads (#453).
+    block = src.split("def cmd_diagnose")[1][:3400]
     assert "history_survey(page)" in block
     assert "diagnose-history.json" in block
     assert block.index("history_survey") < block.index("goto_details"), \

@@ -402,8 +402,14 @@ def test_diagnose_counts_what_the_download_would_refuse(page, run, monkeypatch):
     would not answer or whose two readings disagree, so Diagnose says how
     many of each it saw. Its look at the page's links is another test's."""
     monkeypatch.setattr(site, "survey", lambda pg, **k: {})
-    page.set_content(_page(STATEMENT_ROW, TWIN_ROW, "<tr><td>01/31/2026</td><td>Taxes</td>"
-                           "<td><a href='#' data-guid='g-taxes'>View</a></td></tr>", TAX_ROW))
+    html = _page(STATEMENT_ROW, TWIN_ROW, "<tr><td>01/31/2026</td><td>Taxes</td>"
+                 "<td><a href='#' data-guid='g-taxes'>View</a></td></tr>", TAX_ROW)
+    # At an address of the provider's own, answered here, since Diagnose
+    # reads its detailed file of no other tab (#453).
+    page.route("**/*", lambda r: r.abort())
+    page.route("%s/documents" % site.BASE, lambda r: r.fulfill(
+        status=200, content_type="text/html", body=html))
+    page.goto("%s/documents" % site.BASE)
     with pytest.MonkeyPatch.context() as mp:
         stall_reads(mp, {"g-tax"}, locator=UNANSWERED)
         run.cmd_diagnose()

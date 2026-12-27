@@ -405,11 +405,16 @@ def test_neither_diagnose_file_reads_another_agencys_portal(tmp_path, capsys, mo
     app = _app(tmp_path, "--diagnose")
     app._work_page = page
     app.cmd_diagnose()
-    app.write_survey()
+    # A tab of another agency is not read, so the run ends as one that
+    # read nothing (#453).
+    with pytest.raises(SystemExit) as out:
+        app.write_survey()
+    assert out.value.code == run_reporting.NOTHING_READ
     assert read == []
     folder = tmp_path / "out" / "Diagnostics"
     detailed = json.loads((folder / "diagnose-documents.json").read_text(encoding="utf-8"))
-    assert detailed["on_site"] is False and "controls" not in detailed["survey"]["pages"][0]
+    assert detailed["tab_not_read"] is True and "survey" not in detailed
+    assert detailed["why"] == "the tab was not at an address this app reads"
     assert "did not read the open tab" in capsys.readouterr().out
 
 
