@@ -9,6 +9,7 @@
     "insurance": "Insurance and health"
   },
   "providers": {
+    "welcomelink": {"gets": "HOA statements", "group": "bills", "tested": false, "note": "HOA e-Statements for FirstService Residential, Brown Community Management and others"},
     "aafmaa": {"gets": "Annual statements, policy and insurance documents", "group": "insurance"},
     "adp": {"gets": "Pay statements and W-2s", "group": "pay"},
     "affirm": {"gets": "Loan agreements, one per loan", "group": "loans"},
