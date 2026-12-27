@@ -224,13 +224,15 @@ def run_diagnose(app: Path, stop_at: str, stop: pressing.Stop, tmp_path, monkeyp
                 follows.append(kwargs.get("max_follow", given.default if given else 0))
             if name == "address_signed_out":
                 return False
-            if name == "is_safe_url":
+            # Municipal Online Payments reads only its own agency's portal
+            # (municipalonlinepayments_site.on_agency).
+            if name in ("is_safe_url", "on_agency"):
                 return True
             return empty_answer(name)
         return answer
 
     # Where the tab is is read as the provider's own, so the look goes on.
-    for name in page_calls(app) + ["address_signed_out", "is_safe_url"]:
+    for name in page_calls(app) + ["address_signed_out", "is_safe_url", "on_agency"]:
         real = getattr(site, name, None)
         if real is not None:
             monkeypatch.setattr(site, name, stand_in(name, real))
