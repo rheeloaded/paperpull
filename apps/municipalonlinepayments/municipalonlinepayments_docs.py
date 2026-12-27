@@ -812,6 +812,7 @@ class App:
             journal=self._journal,
             requests=self._requests,
             provider="Municipal Online Payments",
+            is_safe_url=site.on_agency,
             stopped=stopped or getattr(self, "_diagnose_stopped", None))
 
     def cmd_diagnose(self):
@@ -821,7 +822,7 @@ class App:
         info = {"timestamp": now_iso()}
         stopped = None
         try:
-            info["on_site"] = site.is_safe_url(page.url or "")
+            info["on_site"] = site.on_agency(page.url or "")
             info["signed_out"] = site.looks_signed_out(page)
             # The account holder's name is never written, even where its
             # parts are ordinary words on the fixed list.
@@ -866,7 +867,7 @@ class App:
         sv = info.get("survey") or {}
         pages = sv.get("pages", [])
         print(f"Pages surveyed: {len(pages)}   "
-              f"on municipalonlinepayments.com: {sum(1 for p in pages if p.get('on_site'))}")
+              f"on your agency's portal: {sum(1 for p in pages if p.get('on_site'))}")
         print(f"Documents listed: {shape_tree(info.get('collected', '?'), words)}")
         # Fixed words, as the census of what Diagnose prints reads any
         # answer of a core function as a page's.

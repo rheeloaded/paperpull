@@ -5,8 +5,8 @@ Discover attaches to the browser as every app's does, and with no browser
 open stops before the list is asked for. Login names a
 sign-in page or a check and otherwise says it cannot tell, and never says a
 session is signed in. Diagnose reads the page the person left open and
-follows, presses and fetches nothing. The sign-in window says to record one
-trip, in the panel's words under the panel.
+follows, presses and fetches nothing. The sign-in window says to open
+Transactions and try the newest few, in the panel's words under the panel.
 
 No browser is started. The page is a stand-in that writes down everything
 asked of it, and every address and title in it is invented.
@@ -381,6 +381,36 @@ def test_the_survey_reads_the_open_page_and_does_nothing_on_it():
     assert summary["url"] == "https://exampleville.municipalonlinepayments.com/exampleville/a/b"
     assert {c["safe"] for c in summary["controls"]} == {True, False}
     assert report["mapped"] is False
+
+
+OTHER_CITY = "https://otherville.municipalonlinepayments.com/otherville/utilities"
+
+
+def test_the_survey_reads_nothing_off_another_agencys_portal():
+    """Another city's portal is on the same platform, and was read as this
+    one's."""
+    page = Page(OTHER_CITY, title="Otherville Utilities")
+    summary = site.survey(page, dwell_ms=0)["pages"][0]
+    assert summary["on_site"] is False
+    assert summary["title"] == "" and "controls" not in summary
+    assert "otherville" not in summary["url"]
+
+
+def test_neither_diagnose_file_reads_another_agencys_portal(tmp_path, capsys, monkeypatch):
+    from paperpull_core import failure
+    page = Page(OTHER_CITY, title="Otherville Utilities")
+    monkeypatch.setattr(app_mod.App, "page", lambda self: page)
+    read = []
+    monkeypatch.setattr(failure, "page_facts", lambda *a, **k: read.append(a))
+    app = _app(tmp_path, "--diagnose")
+    app._work_page = page
+    app.cmd_diagnose()
+    app.write_survey()
+    assert read == []
+    folder = tmp_path / "out" / "Diagnostics"
+    detailed = json.loads((folder / "diagnose-documents.json").read_text(encoding="utf-8"))
+    assert detailed["on_site"] is False and "controls" not in detailed["survey"]["pages"][0]
+    assert "did not read the open tab" in capsys.readouterr().out
 
 
 def test_the_survey_hides_the_account_number_in_the_path():

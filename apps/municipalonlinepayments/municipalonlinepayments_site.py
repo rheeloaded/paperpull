@@ -561,11 +561,13 @@ def _page_summary(page) -> dict:
     out = {"url": "", "title": ""}
     try:
         url = page.url or ""
-        out["on_site"] = is_safe_url(url)
+        # The agency's own pages only. Another agency's portal is on the same
+        # platform, and is another site.
+        out["on_site"] = on_agency(url)
         # The path only, through the redactor, which hides the account
         # number in it. A query string or a fragment can carry a session.
         out["url"] = (redact(re.split(r"[?#]", url, maxsplit=1)[0])
-                      if out["on_site"] else "(not on municipalonlinepayments.com)")
+                      if out["on_site"] else "(not on the agency's portal)")
     except Exception:
         out["on_site"] = False
     if not out["on_site"]:
