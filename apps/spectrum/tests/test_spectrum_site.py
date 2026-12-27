@@ -1207,7 +1207,7 @@ class InPage(WithFakeClick):
                      "/services/upgrade", "/plan/change", "/logout", "/sign-out", "/id/signin",
                      "/billing/statements?action=pay", "/billing/statements?autoPay=1",
                      "/billing/statements?next=%2Fbilling%2Fpayment", "/billing/statements?x",
-                     "/billing/mobile-statements", "/billing/statements#pay", "#", "#/billing/payment",
+                     "/billing/mobile-statements", "/billing/mobile/statements", "/billing/statements#pay", "#", "#/billing/payment",
                      "billing/statements", "./payment", "//evil.test/billing", "/\\evil.test/billing",
                      "/\t/evil.test/billing", "https://evil.test/billing/statements", f"http://{HOST}/billing",
                      f"https://{HOST}:8443/billing", f"https://u@{HOST}/billing",
@@ -1866,7 +1866,7 @@ class Privacy(WithFakeClick):
                 written += p.read_text(encoding="utf-8", errors="ignore")
         names = " ".join(p.name for p in out.rglob("*"))
         self.assertTrue(list(app.paths.diagnostics.glob("*")), "the stop wrote its failure file")
-        self.assertIn("www.spectrum.net/mobile-billing/statement-history",
+        self.assertIn("www.spectrum.net/billing/mobile/statement-history",
                       (app.paths.diagnostics / "download-attempt.json").read_text())
         for word in (CUR, PRI, STREET, ADDRESS, sid(CUR, "2026-09-26"), sid(PRI, "2026-02-26"),
                      "Account=", "pdfStatementId", MOB, MOB_PHONE, mobile_sid("2026-09-13"),
@@ -1927,6 +1927,27 @@ class MobileGuards(unittest.TestCase):
                     f"https://{HOST}{site.MOBILE_LIST_PATH}?statementId=Zq9",
                     f"https://{HOST}:8443{site.MOBILE_DETAIL_PATH}?statementId=Zq9"):
             self.assertIsNone(site._mobile_detail_query(url), url)
+
+    def test_the_pages_are_taken_at_exactly_their_two_addresses(self):
+        """Spectrum moved the Mobile pages, seen live on 2026-12-26. The new
+        address and the one before it are each taken whole, and nothing that
+        only starts like one, ends like one or mixes the two."""
+        def on_list(path):
+            return site._on_mobile_list(SimpleNamespace(url=f"https://{HOST}{path}"))
+        for path in ("/billing/mobile/statements", "/billing/mobile-statements"):
+            self.assertTrue(on_list(path), path)
+        for path in ("/billing/mobile", "/billing/mobile/statements/pay", "/billing/mobile/statements-old",
+                     "/billing/mobile-statements/x", "/mobile/statements", "/billing/statements",
+                     "/billing/mobile/statement-history", "/billing/mobile/autopay", "/x/billing/mobile/statements"):
+            self.assertFalse(on_list(path), path)
+        self.assertFalse(site._on_mobile_list(SimpleNamespace(url="https://evil.example/billing/mobile/statements")))
+        for path in ("/billing/mobile/statement-history", "/mobile-billing/statement-history"):
+            url = f"https://{HOST}{path}?statementId=Zq9&newStatementVersion=true"
+            self.assertEqual((site._mobile_detail_query(url) or {}).get("statementId"), "Zq9", path)
+        for path in ("/billing/mobile/statement-history/", "/billing/mobile/statement-history/x",
+                     "/billing/mobile/statement", "/billing/mobile-billing/statement-history",
+                     "/mobile/statement-history", "/billing/mobile/statements", "/billing/statement-history"):
+            self.assertIsNone(site._mobile_detail_query(f"https://{HOST}{path}?statementId=Zq9"), path)
 
     def test_the_heading(self):
         state = {"dates": ["AUGUST 13, 2026"], "details": True, "mobile": True}
@@ -2046,7 +2067,8 @@ class MobileListing(WithFakeClick):
             self.assertEqual(page.live_listeners(), 0)
 
     def test_a_mobile_link_whose_address_is_refused_is_not_pressed(self):
-        for href in ("/billing/auto-pay", f"https://{HOST}/billing/mobile-statements", "https://evil.test/x",
+        for href in ("/billing/auto-pay", f"https://{HOST}/billing/mobile-statements",
+                     f"https://{HOST}/billing/mobile/statements", "https://evil.test/x",
                      ValueError("gone"), *LOOK_ALIKES):
             page = Page(mobile=mobile_rows())
             page.hrefs = {("billing", 3): href}
@@ -2108,6 +2130,19 @@ class MobileTaking(WithFakeClick):
             self.assertNotIn(MOB, json.dumps(t))
             self.assertNotIn(mobile_sid("2026-08-13"), json.dumps(t))
 
+    def test_a_statement_is_saved_at_the_older_addresses_too(self):
+        def older_list(p):
+            p.where, p.url = "mlist", f"https://{HOST}/billing/mobile-statements"
+
+        def older_page(p, i):
+            mobile_lands(p, i)
+            p.url = p.url.replace(site.MOBILE_DETAIL_PATH, "/mobile-billing/statement-history")
+        page = Page(mobile=mobile_rows(), on_link=older_list, on_mobile_row=older_page)
+        ok, out, _ = self.take(page)
+        self.assertTrue(ok)
+        self.assertIn("/mobile-billing/statement-history?", page.url)
+        self.assertEqual(out.read_bytes()[:5], b"%PDF-")
+
     def test_a_statement_not_in_the_list_is_not_pressed(self):
         for page in (Page(mobile=mobile_rows(["2026-09-13"])), Page()):
             ok, out, _ = self.take(page)
@@ -2165,6 +2200,7 @@ class MobileTaking(WithFakeClick):
 
     def test_a_mobile_row_whose_address_is_refused_is_not_pressed(self):
         for href in ("/billing/autopay", "https://evil.test/x", "/mobile-billing/statement-history?statementId=Zq9",
+                     "/billing/mobile/statement-history?statementId=Zq9",
                      ValueError("gone"), *LOOK_ALIKES):
             page = Page(mobile=mobile_rows())
             page.hrefs = {("mlist", 3): href}
@@ -2561,6 +2597,36 @@ class LiveSectionsShape(unittest.TestCase):
         _, after = self.run_page("[id^=accord-2], [id^=accord-6], [id^=accord-3], [id^=accord-4], [id^=accord-1]")
         self.assertEqual((after["sections"], after["open"]), (6, 5))
         self.assertFalse(site.all_open(after))
+
+
+class DetailHeading(unittest.TestCase):
+    """_DETAIL_JS in a real browser. The Mobile statement page's bar read
+    "Statement Details" on 2026-10-13 and "Statement details" on 2026-12-26."""
+
+    def test_the_bar_is_read_in_any_case_and_only_whole(self):
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("no Playwright")
+        shape = ("<!doctype html><meta charset='utf-8'><body><header>%s</header>"
+                 "<section><div>AUGUST 13, 2026</div><div>Mobile</div></section></body>")
+        cases = [("Statement details", True), ("Statement Details", True), ("Statement&nbsp; details", True),
+                 ("Statement detail", False), ("Statement details and payments", False),
+                 ("Your statement details", False), ("<span hidden>Statement details</span>", False)]
+        with sync_playwright() as pw:
+            try:
+                browser = pw.chromium.launch(headless=True)
+            except Exception as e:
+                self.skipTest("no browser: %s" % e)
+            try:
+                page = browser.new_page()
+                for words, shown in cases:
+                    page.set_content(shape % words)
+                    state = page.evaluate(site._DETAIL_JS)
+                    self.assertEqual(state, {"dates": ["AUGUST 13, 2026"], "details": shown, "mobile": True}, words)
+                    self.assertEqual(site.heading_says(state, "2026-08-13", only=True) == "", shown, words)
+            finally:
+                browser.close()
 
 
 class Source(unittest.TestCase):

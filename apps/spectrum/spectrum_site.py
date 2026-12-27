@@ -77,8 +77,10 @@ reported.
   * Billing (/billing, opened by its address) draws, under Statements, one
     link "Mobile Account Number: <n>" (an anchor with role=link, href
     "javascript:void(0)", non-breaking spaces between its words). Pressing
-    it moves the page to /billing/mobile-statements. Whether that address
-    opened directly holds the session was not seen, so the link is pressed.
+    it moves the page to /billing/mobile/statements, which was
+    /billing/mobile-statements until some time after 2026-10-13. Whether that
+    address opened directly holds the session was not seen, so the link is
+    pressed.
   * The Mobile list draws the statement under way ("Statement October 13
     Auto Pay: ..." with no year), "Your Total So Far ...", the finished
     statements "Statement <Month> <D>, <YYYY>" and an "Order <n> <date>"
@@ -87,9 +89,10 @@ reported.
     hold still, and a run whose download folder the browser did not take,
     stop the list, which is then never called whole.
   * Pressing a finished statement's row moves the page to
-    /mobile-billing/statement-history?statementId=<id>&newStatementVersion=..
-    The page reads "Statement Details", the date ("AUGUST 13, 2026") and
-    "Mobile", has collapsed sections, one "Expand All" button and a "Print"
+    /billing/mobile/statement-history?statementId=<id>&newStatementVersion=..
+    (/mobile-billing/statement-history before the same move). The page reads
+    "Statement details" ("Statement Details" before it), the date
+    ("AUGUST 13, 2026") and "Mobile", has collapsed sections, one "Expand All" button and a "Print"
     button that opens the browser's print dialog, which is never pressed.
     The page's own GraphQL answer for the list (fetchMobileDigitalStatements
     ForBillPresentment) was not read, so no statement is opened by its id.
@@ -1871,8 +1874,14 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
 # ---------------------------------------------------------------------------
 BILLING_HOME_PATH = "/billing"
 BILLING_HOME_URL = BASE + BILLING_HOME_PATH
-MOBILE_LIST_PATH = "/billing/mobile-statements"
-MOBILE_DETAIL_PATH = "/mobile-billing/statement-history"
+# Where the Mobile pages are, as a tester's account showed them on 2026-12-26,
+# and where they were on 2026-10-13. Spectrum may not move every account at
+# once, so each page is taken at exactly either of its two addresses and at
+# no other.
+MOBILE_LIST_PATH = "/billing/mobile/statements"
+MOBILE_DETAIL_PATH = "/billing/mobile/statement-history"
+MOBILE_LIST_PATHS = (MOBILE_LIST_PATH, "/billing/mobile-statements")
+MOBILE_DETAIL_PATHS = (MOBILE_DETAIL_PATH, "/mobile-billing/statement-history")
 # The Billing page's "Mobile Account Number" link and the Mobile list's rows
 # are anchors with role=link and href "javascript:void(0)" (survey of
 # 2026-10-13). The rows' class was not seen, so they are found by role and
@@ -1904,9 +1913,9 @@ _LINKS_JS = r"""(sel) => Array.from(document.querySelectorAll(sel))
   .map(a => (a.innerText || '').replace(/\s+/g, ' ').trim())"""
 
 # Read only. The distinct texts of drawn elements whose whole text is a full
-# date ("AUGUST 13, 2026"), whether an element reads exactly "Statement
-# Details", and whether a line reading exactly "Mobile" sits within four
-# ancestors of such a date. An element that is not drawn (no box, or hidden)
+# date ("AUGUST 13, 2026"), whether an element reads "Statement details",
+# whole and in any case, and whether a line reading exactly "Mobile" sits
+# within four ancestors of such a date. An element that is not drawn (no box, or hidden)
 # is skipped, since innerText gives a hidden element's whole text.
 _DETAIL_JS = r"""() => {
   const full = /^(january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2},\s+\d{4}$/i;
@@ -1917,7 +1926,7 @@ _DETAIL_JS = r"""() => {
     const raw = el.textContent || '';
     if (!raw.trim() || raw.length > 120 || !drawn(el)) continue;
     const t = flat(el.innerText);
-    if (t === 'Statement Details') out.details = true;
+    if (t.toLowerCase() === 'statement details') out.details = true;
     if (!full.test(t)) continue;
     if (!out.dates.includes(t)) out.dates.push(t);
     let a = el;
@@ -2033,17 +2042,22 @@ def _link_texts(page, sel: str) -> Optional[list]:
         return None
 
 
+def _on_mobile_list(page) -> bool:
+    """Whether the tab is on the Mobile list, at exactly one of
+    MOBILE_LIST_PATHS."""
+    return any(_on_path(page, path) for path in MOBILE_LIST_PATHS)
+
+
 def _mobile_detail_query(url: str) -> Optional[dict]:
     """The query of a Mobile statement's own page, or None for any other
     address: https, exactly www.spectrum.net, no port, credentials or
-    fragment, exactly the path /mobile-billing/statement-history, and a
-    query of a non-empty statementId with at most newStatementVersion
-    beside it, each once."""
+    fragment, exactly one of MOBILE_DETAIL_PATHS, and a query of a non-empty
+    statementId with at most newStatementVersion beside it, each once."""
     if not is_safe_url(url):
         return None
     try:
         parts = urlsplit(url)
-        if parts.port is not None or parts.fragment or parts.path != MOBILE_DETAIL_PATH:
+        if parts.port is not None or parts.fragment or parts.path not in MOBILE_DETAIL_PATHS:
             return None
         pairs = _query_pairs(parts.query)
     except ValueError:
@@ -2068,14 +2082,14 @@ def detail_state(page) -> dict:
 
 def heading_says(state: dict, day: str, only: bool) -> str:
     """"" when the page's state shows the Mobile statement dated `day`: an
-    element reading "Statement Details", a date element reading `day`
-    ("AUGUST 13, 2026"), with "Mobile" beside it. With `only`, as the page
+    element reading "Statement details" in any case, a date element reading
+    `day` ("AUGUST 13, 2026"), with "Mobile" beside it. With `only`, as the page
     first draws, no other date may be drawn on its own, since the expanded
     sections, which may hold other dates, are closed then. Otherwise our own
     words for what is wrong."""
     days = [full_date(t) for t in state.get("dates") or []]
     if not state.get("details"):
-        return "the page does not read Statement Details"
+        return "the page does not read Statement details"
     if day not in days:
         return "the page does not show the statement's date"
     if only and set(days) != {day}:
@@ -2295,7 +2309,7 @@ def open_mobile_list(page, dl_dir, trace=None) -> Optional[List[str]]:
         rows: dict = {"days": None, "n": -1, "still": 0}
 
         def listed() -> bool:
-            if not _on_path(page, MOBILE_LIST_PATH):
+            if not _on_mobile_list(page):
                 return False
             texts = _link_texts(page, MOBILE_ROW) or []
             n = sum(1 for t in texts if _flat(t).startswith("Statement"))
@@ -2321,7 +2335,7 @@ def open_mobile_list(page, dl_dir, trace=None) -> Optional[List[str]]:
     check_page(page)
     if why:
         raise ListStopped(why)
-    if not _on_path(page, MOBILE_LIST_PATH):
+    if not _on_mobile_list(page):
         raise ListStopped("the Mobile link did not open the Mobile statements")
     if not settled:
         raise ListStopped("the Mobile statement rows did not draw and hold still")
@@ -2595,7 +2609,7 @@ def expand_statement(page, day: str, dl_dir, trace=None) -> bool:
 # the heading is letter-spaced in print, "S E P T E M B E R 1 3, 2 0 2 6",
 # and comes first, followed by the word "Mobile". pypdf separates the
 # letter-spaced words with two spaces ("S E P T E M B E R  1 3,  2 0 2 6")
-# and puts "Mobile" on the next line. The screen's "Statement Details" bar
+# and puts "Mobile" on the next line. The screen's "Statement details" bar
 # is not printed. So white space is collapsed first, the date is matched
 # with any white space between any two of its characters, and the very
 # next word must be "Mobile" on its own (never inside a longer word such as
