@@ -11,6 +11,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Added
 
+- **WelcomeLink, HOA account e-Statements, untested (#456, thanks
+  @chmsant).** WelcomeLink's e-Statements portal
+  (estatements.welcomelink.com) is where several community association
+  managers send homeowners for their statements, among them FirstService
+  Residential and Brown Community Management. The app lists the statements
+  in the portal's e-Statements panel and saves each statement's PDF, fetched
+  inside the page the way its own link asks for it. It presses nothing,
+  stops on a second property or a list it cannot read whole, and saves only
+  a PDF from the portal's own statement folder. Run on a FirstService
+  Residential account; other managers' pages are untested.
+
 - **ING can read ten years of Postbox documents (#403, thanks @tobintax).**
   Apply the maximum-period filter yourself when prompted, or leave it alone
   to download from ING's default range.
