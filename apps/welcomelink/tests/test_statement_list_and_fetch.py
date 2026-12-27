@@ -332,3 +332,113 @@ def test_a_list_that_stops_while_a_statement_is_sought_stops_the_whole_run(tmp_p
         app.process(docs)
     assert stop.value.list_unread
     assert page.fetch_args == [] and not list((tmp_path / "out").rglob("*.pdf"))
+
+
+# -- two statements of one label, and an id that changed ---------------------------
+
+OCTOBER = "2026 October - Monthly Statement"
+KEY = "Statement:2026-10-01:2026 October - Monthly Statement:5432"
+
+
+def listing_of(*guids):
+    return {"panels": 1, "accounts": 1, "heading": "e-Statements - 98765432",
+            "rows": rows(*((OCTOBER, guid) for guid in guids)), "strays": 0}
+
+
+class EachItsOwn(Page):
+    """A page whose PDF for each statement id carries that id."""
+
+    def evaluate(self, js, arg=None):
+        got = super().evaluate(js, arg)
+        return _ok_fetch(PDF + b"\n%" + arg.encode()) if "statement.cfm" in js else got
+
+
+def saved_ids(tmp_path):
+    return sorted(p.read_bytes().rsplit(b"%", 1)[1].decode()
+                  for p in (tmp_path / "out").rglob("*.pdf"))
+
+
+def run_all(app):
+    app.cmd_run("all")
+    app.progress.save()
+    app.discovery.save()
+
+
+def test_two_statements_of_one_label_are_both_saved_and_then_skipped(tmp_path, monkeypatch):
+    """A corrected statement listed beside the first has its label and month.
+    It was dropped without a word and the list was still noted whole."""
+    page = EachItsOwn(listing=listing_of(G1, G2))
+    app = _app(tmp_path, monkeypatch, page, "--all", "--yes")
+    run_all(app)
+    assert saved_ids(tmp_path) == [G1, G2]
+    assert sorted(app.progress.data) == [KEY, KEY + "#1"]
+
+    # The next run, a fresh start, lists them the other way around.
+    page.listing = listing_of(G2, G1)
+    run_all(_app(tmp_path, monkeypatch, page, "--all", "--yes"))
+    assert saved_ids(tmp_path) == [G1, G2] and sorted(page.fetch_args) == [G1, G2]
+
+
+def test_a_statement_corrected_later_is_saved_beside_the_one_saved(tmp_path, monkeypatch):
+    page = EachItsOwn(listing=listing_of(G1))
+    run_all(_app(tmp_path, monkeypatch, page, "--all", "--yes"))
+    page.listing = listing_of(G2, G1)
+    run_all(_app(tmp_path, monkeypatch, page, "--all", "--yes"))
+    assert saved_ids(tmp_path) == [G1, G2] and page.fetch_args == [G1, G2]
+
+
+def test_a_saved_statement_is_skipped_when_the_portal_gives_it_a_new_id(tmp_path, monkeypatch):
+    """Nobody has seen whether the ids last from one sign-in to the next.
+    A new id alone never downloads a saved statement again."""
+    page = EachItsOwn(listing=listing_of(G1))
+    run_all(_app(tmp_path, monkeypatch, page, "--all", "--yes"))
+    page.listing = listing_of(G2)
+    run_all(_app(tmp_path, monkeypatch, page, "--all", "--yes"))
+    assert saved_ids(tmp_path) == [G1] and page.fetch_args == [G1]
+
+
+def test_discover_takes_the_new_id_of_a_statement_not_saved_yet(tmp_path, monkeypatch):
+    """Discover kept the first id it saw, so a statement listed under a new
+    one before it was saved failed on every later run."""
+    page = EachItsOwn(listing=listing_of(G1))
+    app = _app(tmp_path, monkeypatch, page, "--discover")
+    app.cmd_discover()
+    page.listing = listing_of(G2)
+    app = _app(tmp_path, monkeypatch, page, "--all", "--yes")
+    run_all(app)
+    assert saved_ids(tmp_path) == [G2]
+    assert app.progress.data[KEY]["document_id"] == G2
+
+
+def test_resume_reads_the_new_id_off_the_page(tmp_path, monkeypatch):
+    """Resume reads no list of its own, so the id it has can be an old one."""
+    page = EachItsOwn(listing=listing_of(G1))
+    app = _app(tmp_path, monkeypatch, page, "--discover")
+    app.cmd_discover()
+    page.listing = listing_of(G2)
+    app = _app(tmp_path, monkeypatch, page, "--resume")
+    app.cmd_resume()
+    assert saved_ids(tmp_path) == [G2]
+    assert app.progress.data[KEY]["document_id"] == G2
+
+
+def test_an_old_id_among_two_of_one_label_is_never_guessed(tmp_path, monkeypatch, capsys):
+    page = EachItsOwn(listing=listing_of(G1))
+    app = _app(tmp_path, monkeypatch, page, "--discover")
+    app.cmd_discover()
+    page.listing = listing_of(G2, G3)
+    app = _app(tmp_path, monkeypatch, page, "--resume")
+    app.cmd_resume()
+    assert page.fetch_args == [] and saved_ids(tmp_path) == []
+    assert "does not say which one this is" in capsys.readouterr().out
+    assert app.progress.data[KEY]["state"] == "Failed"
+
+
+def test_two_of_one_label_whose_ids_both_changed_are_not_taken_again(tmp_path, monkeypatch):
+    """With one saved and every id new, nothing says which row is the saved
+    one, so neither is downloaded in the other's place."""
+    page = EachItsOwn(listing=listing_of(G1))
+    run_all(_app(tmp_path, monkeypatch, page, "--all", "--yes"))
+    page.listing = listing_of(G2, G3)
+    run_all(_app(tmp_path, monkeypatch, page, "--all", "--yes"))
+    assert page.fetch_args == [G1] and saved_ids(tmp_path) == [G1]

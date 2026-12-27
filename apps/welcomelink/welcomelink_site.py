@@ -194,6 +194,15 @@ class ListNotRead(ListStopped):
     recognise, so the list is not known to be whole."""
 
 
+class NotSaved(Exception):
+    """One statement was refused for a reason a person can act on. Its words
+    are this module's own, never the page's, and the run goes on."""
+
+
+NOT_TOLD_APART = ("The list shows more than one statement with this month and title, "
+                  "and does not say which one this is")
+
+
 def _page_stopped(stop: ListStopped) -> pressing.Stop:
     """A stop of the list while a statement was sought, as a stop of the run
     that leaves the list unread, so the panel offers a run that reads it
@@ -339,41 +348,62 @@ def statement_date_from_name(name: str) -> str:
     return f"20{m.group(3)}-{m.group(1)}-{m.group(2)}"
 
 
+def _find_row(rows, title, account, document_id, alone) -> Optional[dict]:
+    """The row of the statement wanted, or None when the list has none.
+
+    By its id, and its label must still match. The portal can list the same
+    statement under a new id. So with `alone`, when the app knows no other
+    statement of this label, the one row that has the label is taken with
+    the id it has now. With several of the label and none under the id
+    nothing says which is which, and NotSaved is raised."""
+    alike = [r for r in rows if r["title"] == title
+             and (not account or r["account"] == account)]
+    match = [r for r in alike if document_id and r["document_id"] == document_id]
+    if len(match) == 1:
+        return match[0]
+    if alone and len(alike) == 1:
+        return alike[0]
+    if len(alike) > 1:
+        raise NotSaved(NOT_TOLD_APART)
+    return None
+
+
 def download_document(page, title, date, out_path, occurrence=0, account="",
-                      document_id="", **kwargs) -> bool:
-    """Save one statement to out_path. The row is found again on the open
-    page by its statement id (and its label must still match), so a list
-    that changed since Discover never saves the wrong statement."""
+                      document_id="", alone=False, **kwargs) -> str:
+    """Save one statement to out_path, and answer the id it was saved under,
+    or "" when nothing was saved. The row is found again on the open page
+    (_find_row), so a list that changed since Discover never saves the wrong
+    statement. Raises NotSaved with a plain reason."""
     from paperpull_core import intake, shared_folder
     if not is_safe_url(page.url or ""):
-        return False
+        return ""
     if looks_signed_out(page):
         raise SessionExpired()
     try:
         rows = collect_documents(page)
     except ListStopped as stop:
         raise _page_stopped(stop) from stop
-    match = [r for r in rows if r["document_id"] == document_id and r["title"] == title]
-    if len(match) != 1 or (account and match[0]["account"] != account):
+    row = _find_row(rows, title, account, document_id, alone)
+    if row is None:
         log.info("statement row not found again on the page")
-        return False
+        return ""
     try:
-        got = intake.evaluate(page, _FETCH_JS, document_id)
+        got = intake.evaluate(page, _FETCH_JS, row["document_id"])
     except Exception as e:
         log.info("statement fetch failed (%s)", type(e).__name__)
-        return False
+        return ""
     if not got or got.get("err"):
         refusal = _REFUSALS.get((got or {}).get("err"), "nothing")
         log.info("statement fetch refused (%s)", refusal)
         if (got or {}).get("err") == "no-pdf" and looks_signed_out(page):
             raise SessionExpired()
-        return False
+        return ""
     data = intake.decode(got["b64"])
     if b"%PDF-" not in data[:1024]:
         log.info("statement answer was not a PDF (%d bytes)", len(data))
-        return False
+        return ""
     shared_folder.write_bytes(out_path, data)
-    return True
+    return row["document_id"]
 
 
 # ---------------------------------------------------------------------------

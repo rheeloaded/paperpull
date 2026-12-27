@@ -32,6 +32,7 @@ from paperpull_core import browser as browser_launcher
 import welcomelink_site as site
 from paperpull_core.models import State
 from paperpull_core.keys import account_component as _account_component
+from paperpull_core.keys import told_apart as _told_apart, twins as _twins
 from paperpull_core.words import shape_tree, words_for, write_shaped
 from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, JsonStore, Paths,
                      atomic_write_text, build_pdf_filename, load_config,
@@ -84,9 +85,15 @@ class Document:
 
     @property
     def key(self) -> str:
-        """TODO Distinguish even two documents of one account on one day."""
+        """Kind, month, label and account, and a number for a second statement
+        that shares all four, as a corrected one listed beside the first
+        would. Which one a number names is told by the statement ids
+        (keys.told_apart). The id itself is not in the key, since nobody has
+        seen whether the portal keeps it from one sign-in to the next, and a
+        new id must not download the whole history again."""
         acct = _account_component(sanitize_component(self.account or ""))
-        return f"{self.category}:{self.date}:{sanitize_component(self.title)[:60]}:{acct}"
+        base = f"{self.category}:{self.date}:{sanitize_component(self.title)[:60]}:{acct}"
+        return base if not self.occurrence else f"{base}#{self.occurrence}"
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
@@ -94,6 +101,22 @@ class Document:
     @classmethod
     def from_dict(cls, d: dict) -> "Document":
         return cls(**d)
+
+
+# Which of several statements sharing these is which is told by their ids
+# (keys.told_apart). Every field the key is made of but the number.
+ALIKE = ("title", "date", "account", "category")
+
+
+def tidy(text) -> str:
+    return re.sub(r"\s+", " ", str(text or "")).strip()
+
+
+def listed_key(d: dict) -> str:
+    """The key of the statement a listed row names, before it is numbered.
+    The row carries its category already (App._numbered)."""
+    return Document(title=tidy(d.get("title")) or "Statement", category=d.get("category", ""),
+                    date=tidy(d.get("date")), account=tidy(d.get("account"))).key
 
 
 class App:
@@ -309,10 +332,24 @@ class App:
             return False
         return True
 
-    def _record_document(self, d: dict) -> int:
-        """Record one listed document {title, date, account}. Returns 1 if new.
-        Nothing reaches here until collect_documents is built."""
-        title = re.sub(r"\s+", " ", (d.get("title") or "")).strip() or "Statement"
+    def _numbered(self, rows: List[dict]) -> list:
+        """Each row's number among the statements sharing its label, month,
+        account and kind, and whether that surely names it, as (number, sure).
+        A number stays with the statement it was given to, by the id it was
+        saved under first (paperpull_core.keys.told_apart)."""
+        alike = ("title", "date", "account", "category")
+        filed = [dict(r, category=doc_types.classify_document(
+            tidy(r.get("title")) or "Statement", self.rules)[0]) for r in rows]
+        return _told_apart(filed, self.discovery.data, fields=alike,
+                           saved=self.progress.data, key_of=listed_key)
+
+    def _record_document(self, d: dict, occurrence: int = 0, sure: bool = True) -> int:
+        """Record one listed statement {title, date, account, document_id}.
+        Returns 1 if new. A known one takes the id the list shows now, so a
+        later download never asks by one the portal has replaced. A row that
+        cannot be told apart from one saved keeps no id (keys.told_apart), so
+        it is never downloaded in its place."""
+        title = tidy(d.get("title")) or "Statement"
         if doc_types.should_skip(title, self.rules):
             self.stats["skipped_out_of_scope"] += 1
             return 0
@@ -321,11 +358,14 @@ class App:
             self.stats["skipped_out_of_scope"] += 1
             return 0
         doc = Document(title=title, category=category, summary=summary,
-                       date=(d.get("date") or "").strip(), confidence=confidence,
-                       account=re.sub(r"\s+", " ", (d.get("account") or "")).strip(),
-                       period=d.get("period", ""), document_id=d.get("document_id", ""),
-                       href=d.get("href", ""))
-        if self.discovery.get(doc.key) is not None:
+                       date=tidy(d.get("date")), confidence=confidence,
+                       account=tidy(d.get("account")), period=d.get("period", ""),
+                       document_id=d.get("document_id", "") if sure else "",
+                       occurrence=occurrence, href=d.get("href", ""))
+        existing = self.discovery.get(doc.key)
+        if existing is not None:
+            if doc.document_id and existing.get("document_id") != doc.document_id:
+                self.discovery.update(doc.key, {"document_id": doc.document_id}, save=False)
             return 0
         rec = doc.to_dict()
         rec["state"] = State.DISCOVERED.value
@@ -354,8 +394,8 @@ class App:
             print("then run this again. Everything saved is kept.")
             raise SystemExit(0)
         n_new = 0
-        for d in raw:
-            n_new += self._record_document(d)
+        for d, (occurrence, sure) in zip(raw, self._numbered(raw)):
+            n_new += self._record_document(d, occurrence, sure)
         self.discovery.save()
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
@@ -450,8 +490,9 @@ class App:
             self._delay()
 
     def download_one(self, page, doc: Document, filename: str):
-        """Download one document PDF straight to its final path. This first
-        build has no way to, and site.download_document says so."""
+        """Download one statement's PDF straight to its final path. Its row is
+        found again on the open page by its id, and nothing is pressed
+        (site.download_document)."""
         self.check_session(page)
         folder = self.paths.folder_for(doc.category)
         # The last of the document id, used only if the name is taken.
@@ -459,11 +500,17 @@ class App:
                                distinguisher=(doc.document_id or "")[-6:])
         if out_path.name != filename:
             self.stats["duplicate_filenames"] += 1
+        # With one statement of this label known, a row that alone has the
+        # label is that statement, whatever id it has now.
+        alone = _twins(doc.to_dict(), self.discovery.data, fields=ALIKE) == 1
+        why = ""
         try:
             saved = site.download_document(page, doc.title, doc.date, out_path,
                                            occurrence=doc.occurrence,
                                            account=doc.account,
-                                           document_id=doc.document_id)
+                                           document_id=doc.document_id, alone=alone)
+        except site.NotSaved as refused:
+            saved, why = "", str(refused)
         except site.SessionExpired:
             print("\n  !! WelcomeLink answered with a sign-in page instead of a document.")
             print("     Your session has expired. Sign in again in the open")
@@ -472,12 +519,16 @@ class App:
             raise
         if not saved:
             self._record(doc, State.FAILED,
-                         notes="Could not capture the document PDF")
+                         notes=why or "Could not capture the document PDF")
             self._write_row(doc, "Capture failed", State.FAILED.value)
-            self.write_failure('capture the document', 'the document would not render')
+            self.write_failure('capture the document', why or 'the document would not render')
             self.stats["failed"] += 1
+            if why:
+                print(f"  !! {why}.")
             print("  Could not capture this document. Nothing was saved, and the next run tries it again.")
             return
+        # The id its PDF came by, which may be newer than the one recorded.
+        doc.document_id = saved
 
         doc.pdf_path, doc.pdf_filename = str(out_path), out_path.name
         self._record(doc, State.PDF_SAVED)
