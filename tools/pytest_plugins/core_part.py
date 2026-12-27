@@ -71,10 +71,11 @@ SECOND_HALF_FROM = "test_every_app_s"
 # browser files, by name in lower case. Timed here on 2026-12-26, the files
 # before test_download took 465 of those files' 992 s, 47 percent. But on
 # CI the same line divided them 407 to 814 s, the median of five runs on
-# 2026-12-27, 33 to 67 percent, so core-more runs about twice as slowly
-# there as here and core about a third more. So on 2026-12-27 the line
-# moved past the next file by name, which took 99 s here and about 216 s
-# on CI, so that CI divides them about 623 to 598 s.
+# 2026-12-27, 33 to 67 percent. Here that day, by pytest's own count of
+# each test, core took 310 s and core-more 375 s, so on CI core ran about
+# 1.3 times as long and core-more about 2.2 times. So the line moved past
+# the next file by name, which took 99 s here and so about 216 s on CI,
+# and CI should divide them about 623 to 598 s.
 CORE_MORE_FROM = "test_download_again_keeps_a_saved_r"
 
 # Calls that start or drive a real browser, Playwright's own and the core
