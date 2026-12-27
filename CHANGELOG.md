@@ -23,6 +23,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- American Express waits for the card switcher to draw its card numbers
+  before reading it. The switcher draws each card's name first and its number
+  a moment later, so a run read every card as one without a number and
+  skipped them all, or stopped on the overview page with no numbered card.
+
 - Santander Bank waits for open statement requests and reports an incomplete
   list if a request is still open after the wait.
 

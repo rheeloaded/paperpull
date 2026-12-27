@@ -213,6 +213,13 @@ function drawSwitcher() {
     const open = cb.getAttribute('aria-expanded') === 'true';
     cb.setAttribute('aria-expanded', open ? 'false' : 'true');
     lb.hidden = open;
+    if (!open && CFG.numbers_late_ms) {
+      // American Express draws each option's name first and its number part
+      // a moment later, every time the switcher opens.
+      const whole = lb.innerHTML;
+      lb.querySelectorAll('[data-testid="simple_switcher_display_number"]').forEach((n) => n.remove());
+      setTimeout(() => { lb.innerHTML = whole; }, CFG.numbers_late_ms);
+    }
   });
   lb.addEventListener('click', (e) => {
     const o = e.target.closest('[role=option]');
@@ -301,6 +308,8 @@ class FakeAmex:
     card shares by test id just as they are, the year-end rows ('ye') or any
     ('all'), whatever the length of either list. `ye_section` puts the
     year-end rows under a Year End Summary heading that each switch closes.
+    `numbers_late_ms` draws the options' number parts that long after the
+    switcher opens, the names at once, as American Express does.
     Each Download's PDF is of the card whose rows it was drawn for, so a row
     kept from the card before brings that card's PDF."""
 
@@ -310,7 +319,7 @@ class FakeAmex:
                         switcher_copies=False, switcher_gone=False, list_ms_of={},
                         tip_over_switcher=False, dialog_left_open=False, option_copies="",
                         hidden_options=[], reuse_rows=False, stage_ms=0, keyed="",
-                        ye_section=False)
+                        ye_section=False, numbers_late_ms=0)
         self.cfg.update(cfg)
         self.pressed = []
         self.downloads = []
@@ -587,6 +596,21 @@ def test_a_first_list_drawn_late_is_read_as_its_own_cards(attached, serve, tmp_p
     holds_each_cards_own(tmp_path, out)
 
 
+@pytest.mark.parametrize("width", [WIDE, NARROW], ids=["wide", "narrow"])
+def test_card_numbers_drawn_after_the_options_are_waited_for(attached, serve, tmp_path, capsys,
+                                                             width):
+    """The options show with their names and draw their number parts a
+    moment later, each time the switcher opens. Read at once, every card read
+    as one without a number and none was read. Both cards are read, each
+    keeps its own, and none is passed over."""
+    amex = serve(numbers_late_ms=400)
+    their_tab(attached, amex, width)
+    code, out = run_all(config(tmp_path, attached), capsys)
+    assert "Cards skipped without a number: 0" in (
+        tmp_path / "out" / "run-summary.txt").read_text(encoding="utf-8")
+    holds_each_cards_own(tmp_path, out)
+
+
 def test_a_first_list_that_comes_after_the_press_is_never_taken_for_the_next_card(
         attached, serve, tmp_path, capsys):
     """With nothing drawn there is nothing to hold, so a list drawing after
@@ -692,7 +716,7 @@ def test_a_card_without_a_number_costs_nothing_but_itself(tmp_path, capsys, capl
              for i, c in enumerate(entries)]
     options = SimpleNamespace(count=lambda: len(cards), nth=lambda i: i)
     page = SimpleNamespace(url="https://global.americanexpress.com/activity/statements",
-                           locator=lambda css: options)
+                           locator=lambda css: options, wait_for_timeout=lambda ms: None)
     switcher = SimpleNamespace(get_attribute=lambda name: "true")
     monkeypatch.setattr(site, "_wait_to_show", lambda page, css: switcher)
     monkeypatch.setattr(site, "_close_switcher", lambda page, cb: None)
