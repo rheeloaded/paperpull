@@ -353,7 +353,19 @@ The `.gitignore` already blocks all of the following. Do not override it.
     requests, which is noted as possible future work. Scalable Capital's
     reload of a Transaktionen page does it for that one tab's page loads
     while the reload lasts, and refuses a redirect off the tab's host before
-    it is followed.
+    it is followed. ING normally reads its default period. To read ten years,
+    PaperPull observes the account holder's own maximum-period filter request.
+    It checks that the matched main-frame response finishes and replaces the
+    table on the same account and browser document with the expected filter
+    fields. For later links in the same account and view, the holder
+    confirms a reload that preserves the full ten-year list. PaperPull
+    repeats only the exact bodyless GET to the ING banking host and refuses
+    redirects before they are followed. While reading the replayed list, the
+    guard blocks requests for scripts and style sheets as well as XHR. It
+    verifies the same account, filter, list metadata and order before taking
+    a link. If downloading marks a row read, only the change to the row just
+    saved is accepted.
+    PaperPull never presses or submits the filter or saves its request body.
 - **Every browser starts inside its sandbox.** A browser an app starts
   itself goes through the core, which always asks for Chromium's sandbox,
   refuses any setting that would turn it off, takes no switch it has not

@@ -39,22 +39,21 @@ matches wins.
 | Mitteilung, Information, Schreiben, Brief | `Mitteilungen` | `Message` |
 | anything else | `Sonstige Dokumente` | `Other Document` |
 
-The app never clicks, types or submits anything in the Postbox (an account
-tab is followed by its link, see below). Each time it lists, it opens the
-two list addresses itself, even when the Postbox is
-already on screen, so a search or filter you left set in the window is not
-read as the whole list. It waits for the rows to settle, scrolls the list
-so rows that load on scrolling appear, and reads them. Each PDF is fetched
-with a GET from inside the signed-in page, so the session cookies never
-leave the browser. ING's download links carry the page they were read from,
-and may name a row by its place in the list, so a document's link is read
-again from its list, opened afresh by its address, just before the PDF is
-fetched. A document arriving during a run cannot then move a later link
-onto its neighbor. When ING answers with a page instead of the PDF, as it
-may for a link that has expired, the list is opened again and the fresh
-link fetched once more. When that fails too, the document is marked failed and the next
-run tries it again. A ZIP holding one PDF is unpacked, and anything else in
-a ZIP is kept for manual review.
+The app never clicks, types or submits anything in the Postbox. It opens
+each list by its own address and follows verified account tab links. It
+waits for rows to settle, scrolls the list so rows that load on scrolling
+appear, and reads them. You can apply ING's maximum-period filter yourself
+when prompted. The app checks the response and reads the table it puts on
+screen. The filter stays confirmed while the same account's Postbox or
+archive remains open. If a second link is needed, reload that view once
+when prompted. PaperPull verifies that the reload is a GET of the same
+ten-year list, then uses that exact GET to refresh the links. It checks
+that the list's metadata and row order remain the same. A successful
+fetch may mark that row as read.
+When unread documents are included, only that change is accepted in the
+next response. Each PDF is fetched with a GET from inside the signed-in
+page, so the session cookies stay in the browser. A ZIP holding one PDF is
+unpacked, and anything else in a ZIP is kept for manual review.
 
 A list is read whole or not at all. A run stops, and says which list and
 why, when a list is still loading, has a further page or a "show more"
@@ -69,13 +68,13 @@ ING's notice that nothing matches, "Zu Ihrer Suche können keine Dokumente
 angezeigt werden", in the list's own box. ING shows the same notice for a
 search or filter that finds nothing. It keeps a search or filter only while
 the address carries the session id ING adds to it, and a list opened by its
-own address, as the app opens each one, is under the default filter, the
-widest ING has (the longest period it offers, ten years back, every account
-and every document type), with no search. @MelleD checked both on their
-account (#203). So the notice right after the app opened the list shows it
-empty, and the list is read whole with nothing in it. Read as it stands, as
-Diagnose reads it, the notice is not taken for an empty list. The same words
-anywhere else on the page, a count, or "keine neuen Nachrichten" (no new
+own address, as the app normally opens each one, is under the default
+filter, with no search. @MelleD saw the widest period on their account
+(#203), but another account showed a shorter period. The default read
+cannot establish that older documents outside that default are absent.
+A matched maximum-period response can also establish an empty list.
+Diagnose reads the page as it stands, where the notice alone is
+insufficient. The same words anywhere else on the page, a count, or "keine neuen Nachrichten" (no new
 messages, which is not no messages) are not taken for the notice.
 
 **Several accounts (#169).** When one sign-in holds several accounts, your
@@ -91,12 +90,10 @@ stops that list, saving nothing, when it is not or when a tab's link is not
 ING's own list page. An unread count in brackets after a tab's name, such
 as "(2)", is not part of the name.
 
-Until the tabs have once been read, tabs that cannot be read as one row of
-accounts (which tab is selected cannot be told, two tabs carry one name, a
-tab offers to add or open an account, or there are more than 20) leave
-your own account read as it always was, since the list's own address opens
-it. Discover then says that only that account was read and why, and leaves
-a failure file for mapping the page. The app remembers which tab the
+If the account tabs cannot be read as one row of accounts (which tab is
+selected cannot be told, two tabs carry one name, or a tab offers to add
+or open an account), the supervised full-list run stops rather than
+claim the full list was read. The app remembers which tab the
 Postbox opened on, as a salted fingerprint in `ing-accounts.json` rather
 than the name. From then on, tabs that cannot be read stop the list rather
 than read a page that may show another account, and so does a Postbox that
@@ -144,10 +141,26 @@ card, never the whole number and never the subject.
   the ones you do not want, for example keep only `"Statement"` and
   `"Tax Document"`.
 - `include_unread`, `true` by default, so rows the Postbox marks unread are
-  downloaded too. One contributor reports that a download leaves the
-  document unread in ING, which has not been checked again after a reload.
+  downloaded too. A contributor observed that downloading a newly unread
+  document can mark it as read on ING. The app accepts this one expected
+  change only for the row it just saved, in the next filtered response.
   Set this to `false` to leave unread rows alone.
 - `read_archive`, `true` by default. `false` reads the Postbox only.
+- For ten years of documents, use the CLI so you can see the prompts.
+  When prompted during discovery, clear search, choose all accounts and
+  document types, select the maximum period and press Filter anwenden
+  yourself within fifteen seconds. Leave it alone to use ING's default range.
+  Apply the filter again when a download group opens another account or
+  view. When asked to confirm a reload, press Ctrl+F5 yourself in the same
+  view and cancel any form resubmission prompt. You have up to two minutes
+  for each download prompt. Leave the bank tab alone between prompts.
+  PaperPull stops if the reload loses the filter or the list cannot be
+  verified. A child account's list may not be safe to reload, so it can
+  give only one document per run. PaperPull says how many are left in that
+  list, goes on with the other lists and then ends the run as stopped. Run
+  it again and apply the filter for the next one. Your existing date settings
+  (`--year`, `--start-date`, `--end-date`, `default_start_date`) still
+  determine which documents are recorded and downloaded.
 - `read_marked_account_row`, `false` by default. Turn it on only if your
   Post-Box shows more than one row of links above the documents and you
   have checked that the row with your selected account is the account
@@ -155,11 +168,13 @@ card, never the whole number and never the subject.
   rows are not read. With it on, the app reads the accounts of that row and passes
   the other rows over. It still refuses when no row, or more than one row,
   shows a selected account, when a row was not read whole, or when a row
-  only filters the list. Anything but `true` counts as `false`. Once a run
-  with it on has read your accounts, turning it off again stops the
-  Post-Box list rather than read one account alone, since the app then
-  knows the page shows more than one account. Turn it on again, or ask on
-  the ING issue.
+  only filters the list. Anything but `true` counts as `false`. With
+  ambiguous account rows on the first run, PaperPull reads the default
+  range for the account the Postbox opens on, if no home folder is set.
+  If you have verified the marked row is your account switcher, turn the
+  setting on. Once a run with it on has read your accounts, turning it off
+  again stops the Postbox list. Turn it on again, or use Diagnose and ask
+  on the ING issue.
 - `home_account_folder`, an optional single, safe local folder name (empty
   by default), for example `"Alex Muster"`. It must not be another account's
   folder, including an earlier home account folder still holding documents
@@ -222,27 +237,26 @@ session stops the run rather than reporting an empty success.
 
 ## Limits
 
-The single-account test does not cover every case.
+The supervised flow has been exercised on an ING session with three account
+tabs and populated and empty archives, with a limited sample of downloads.
+It does not cover every account, document type or layout.
 
-- The row, cell and link structures and ING's document-type words have been
-  checked on one account only, and not all document types have been seen.
-- Whether downloading an unread document marks it read (hence
-  `include_unread`). One contributor reports that it stays unread (#169),
-  not yet checked after a reload.
-- A populated archive. An empty archive has been seen, and when its layout
-  differs, the run stops there. `read_archive: false` leaves it out.
+- A document download can change its read status; the run accepts only
+  that expected change in the confirmed view (see `include_unread`).
+- If the archive's layout differs and cannot be verified, the run stops.
+  `read_archive: false` leaves it out.
 - Account tabs (#169) were mapped from one account's recordings, which do
   not show how ING marks the selected tab. The app reads a mark in aria or
   a class word such as active or selected, or the one tab whose classes are
-  the others' and more. When none of these tells, only your own account is
-  read, and once the tabs have been read, the list stops. Diagnose counts
-  the tab bars, tabs and marked tabs it finds, and boxes of links it did
-  not read as tabs, numbers only.
+  the others' and more. When none of these tells on the first run,
+  PaperPull reads the default range for the account the Postbox opens on.
+  Diagnose counts the tab bars, tabs and marked tabs it finds, and boxes
+  of links it did not read as tabs, numbers only.
 - A tab renamed in ING is a new folder, and its documents are downloaded
   again into it. When the tab the Postbox opens on is renamed, the run
   stops. Take `ing-accounts.json` out of the output folder to go on.
-- ING's default filter reaches back ten years, its longest period. A
-  document older than that is not shown, so it is not read.
+- ING's default period can be shorter than ten years. Use the maximum
+  period filter to include the older documents ING offers.
 - A list with paging or a "show more" button stops the run, since nothing is
   pressed. A download link inside a menu is not followed.
 - A link that ING sends on to another host fails.
