@@ -20,9 +20,9 @@ server image install, that a run where one ran on another, newer or
 older, is refused, and that a suite's counts come from pytest's own last
 line, whatever a test's thread printed after it.
 
-And that the core's tests, run as four suites from one folder, run each
-file in exactly one of them, the canary in core, and that a half of the
-censuses or a core-browsers that collects nothing fails.
+And that the core's tests, run as five suites from one folder, run each
+file in exactly one of them, the canary in core, and that core-more, a half
+of the censuses or core-browsers fails when it collects nothing.
 """
 import dataclasses
 import fnmatch
@@ -1530,7 +1530,7 @@ def test_named_suites_take_no_shard_and_keep_no_times(one_suite, capsys, tmp_pat
         "a part run's times are not the times of a full run"
 
 
-# -- the core's four suites ------------------------------------------------------
+# -- the core's five suites ------------------------------------------------------
 #
 # Whole, core ran alone in CI's part 1 and took 36 to 45 minutes of the job's
 # 45, and two runs of 12 were stopped at the limit with nothing failed. So
@@ -1539,10 +1539,12 @@ def test_named_suites_take_no_shard_and_keep_no_times(one_suite, capsys, tmp_pat
 # core took 27 to 38 minutes of its part again and part 1 of the 0.56.0 tag
 # was canceled at the limit, so the censuses left it for core-censuses. By
 # 0.73.0 core-censuses took 2,113 s on CI, past an average part of ten, and
-# two parts were cancelled at the limit, so it runs as two halves by name.
+# two parts were cancelled at the limit, so it runs as two halves by name. By
+# 2026-12-26 what stayed in core took up to 1,980 s on CI, so it runs as
+# core and core-more, by name too.
 
 CENSUSES_1, CENSUSES_2 = "core-censuses-1", "core-censuses-2"
-FOUR = ("core", CENSUSES_1, CENSUSES_2, "core-browsers")
+FIVE = ("core", "core-more", CENSUSES_1, CENSUSES_2, "core-browsers")
 
 
 def _core_part():
@@ -1573,19 +1575,19 @@ def _kept_by(cp, monkeypatch, path, config=None) -> list:
     return kept
 
 
-def test_the_core_runs_as_four_suites_from_its_one_folder():
-    """The plugin and the runner name the four the same, the canary's
-    suite is the first, and a quick run holds all four."""
+def test_the_core_runs_as_five_suites_from_its_one_folder():
+    """The plugin and the runner name the five the same, the canary's
+    suite is the first, and a quick run holds all five."""
     cp = _core_part()
-    assert rat.CORE_PARTS == cp.PARTS == FOUR
-    assert (cp.CORE, cp.CENSUSES_1, cp.CENSUSES_2, cp.BROWSERS) == FOUR
+    assert rat.CORE_PARTS == cp.PARTS == FIVE
+    assert (cp.CORE, cp.CORE_MORE, cp.CENSUSES_1, cp.CENSUSES_2, cp.BROWSERS) == FIVE
     assert rat.CANARY_SUITE == cp.CORE == rat.CORE_PARTS[0]
     for quick in (False, True):
         core = [(name, d, kind) for name, d, kind in rat.suites(quick) if d == REPO / "core"]
         assert core == [(name, REPO / "core", "core") for name in rat.CORE_PARTS], quick
 
 
-def test_every_core_test_file_runs_in_exactly_one_of_the_four(monkeypatch):
+def test_every_core_test_file_runs_in_exactly_one_of_the_five(monkeypatch):
     """By the plugin's own hook, as pytest asks it, over every file the core
     has. The canary stays in core though it starts a browser, a census that
     drives a browser runs with the browsers, the two halves of the censuses
@@ -1604,7 +1606,7 @@ def test_every_core_test_file_runs_in_exactly_one_of_the_four(monkeypatch):
         assert not kept[one] & kept[other], (one, other)
     assert sum(len(names) for names in kept.values()) == len(files)
     # The censuses as the one core-censuses held them, so no file moved
-    # between core, core-browsers and the censuses.
+    # between core's two halves, core-browsers and the censuses.
     censuses = {f.name for f in files
                 if cp.is_census(f) and not cp.drives_a_browser(f) and f.name not in cp.KEPT_IN_CORE}
     assert kept[CENSUSES_1] | kept[CENSUSES_2] == censuses
@@ -1614,10 +1616,14 @@ def test_every_core_test_file_runs_in_exactly_one_of_the_four(monkeypatch):
     assert "test_every_app_guard.py" in kept[CENSUSES_1]
     assert "test_no_app_forces_a_press.py" in kept[CENSUSES_2]
     assert "test_every_fallback_press_in_a_browser.py" in kept["core-browsers"]
-    assert not any(cp.is_census(tests / name) for name in kept["core"] - cp.KEPT_IN_CORE)
+    rest = kept["core"] | kept["core-more"]
+    assert not any(cp.is_census(tests / name) for name in rest - cp.KEPT_IN_CORE)
+    assert all(name.lower() < cp.CORE_MORE_FROM for name in kept["core"] - cp.KEPT_IN_CORE)
+    assert all(name.lower() >= cp.CORE_MORE_FROM for name in kept["core-more"])
     for pattern in cp.CENSUS_NAMES:
         assert any(fnmatch.fnmatch(name, pattern) for name in kept[CENSUSES_1] | kept[CENSUSES_2]), pattern
-    assert 20 <= len(kept["core-browsers"]) < len(kept["core"])
+    assert 20 <= len(kept["core-browsers"]) < len(rest)
+    assert len(kept["core"]) >= 30 and len(kept["core-more"]) >= 30, {p: len(kept[p]) for p in kept}
     # Neither half is empty, so a half that collects nothing still means the
     # split went wrong.
     assert len(kept[CENSUSES_1]) >= 15 and len(kept[CENSUSES_2]) >= 15, {p: len(kept[p]) for p in kept}
@@ -1644,9 +1650,9 @@ def test_a_census_is_known_by_its_name_and_the_canary_by_its_own(tmp_path):
             ("test_no_app_does_it.py", CENSUSES_2),
             ("test_no_zeta_left.py", CENSUSES_2),
             ("test_no_dead_things.py", CENSUSES_2),
-            ("test_not_every_app.py", "core"),
+            ("test_not_every_app.py", "core-more"),
             ("test_a_file_for_every_app.py", "core"),
-            ("test_nothing_left.py", "core"),
+            ("test_nothing_left.py", "core-more"),
             ("every_app_test.py", "core")]:
         for i, text in enumerate((plain, other)):
             folder = tmp_path / str(i)
@@ -1701,6 +1707,21 @@ def test_no_census_changes_half_when_others_join(tmp_path):
     assert after == before
 
 
+def test_the_rest_divides_between_core_and_core_more_by_name_alone(tmp_path, monkeypatch):
+    """A new file that is neither a census nor drives a browser needs no list:
+    its own name, in any case, puts it in exactly one of core and core-more."""
+    cp = _core_part()
+    for name, part in [("test_a.py", "core"), ("test_Alpha.py", "core"), ("test_9.py", "core"),
+                       ("test_dispatcher.py", "core"), ("test_download.py", "core-more"),
+                       ("test_DOWNLOAD_x.py", "core-more"), ("test_zeta.py", "core-more"),
+                       ("test_\u00e4.py", "core-more"), ("z_test.py", "core-more"),
+                       ("a_test.py", "core")]:
+        folder = tmp_path / str(len(list(tmp_path.iterdir())))
+        folder.mkdir()
+        (folder / name).write_text("def test_it():\n    assert True\n", encoding="utf-8")
+        assert _kept_by(cp, monkeypatch, folder / name) == [part], name
+
+
 def test_a_browser_named_only_in_words_does_not_move_a_file(tmp_path):
     cp = _core_part()
     for name, text, drives in [
@@ -1713,7 +1734,7 @@ def test_a_browser_named_only_in_words_does_not_move_a_file(tmp_path):
             ("test_a_helper.py", "def test_it():\n    drawn_browser()\n", True)]:
         (tmp_path / name).write_text(text, encoding="utf-8")
         assert cp.drives_a_browser(tmp_path / name) is drives, name
-        assert cp.part_of(tmp_path / name) == ("core-browsers" if drives else "core"), name
+        assert cp.part_of(tmp_path / name) == ("core-browsers" if drives else cp.rest_half(tmp_path / name)), name
     canary = tmp_path / "test_failure_canary.py"
     canary.write_text("def test_it():\n    launch()\n", encoding="utf-8")
     assert cp.drives_a_browser(canary) and cp.part_of(canary) == "core"
@@ -1774,8 +1795,10 @@ def test_no_part_or_an_unknown_one_ignores_nothing(monkeypatch, value):
 
 
 SPLIT_FILES = {
-    "tests/test_plain.py": "import os, pathlib\n\ndef test_plain():\n"
+    "tests/test_alpha.py": "import os, pathlib\n\ndef test_plain():\n"
                            "    pathlib.Path(os.environ['RAN_IN'], 'plain').touch()\n",
+    "tests/test_zeta.py": "import os, pathlib\n\ndef test_zeta():\n"
+                          "    pathlib.Path(os.environ['RAN_IN'], 'more').touch()\n",
     "tests/test_drives.py": "import os, pathlib\n\ndef test_drives():\n"
                             "    pathlib.Path(os.environ['RAN_IN'], 'drives').touch()\n"
                             "    if False:\n        sync_playwright()\n",
@@ -1787,7 +1810,7 @@ SPLIT_FILES = {
                                     "    pathlib.Path(os.environ['RAN_IN'], 'canary').touch()\n"
                                     "    if False:\n        launch()\n",
 }
-MARKS = ("canary", "census-1", "census-2", "drives", "plain")
+MARKS = ("canary", "census-1", "census-2", "drives", "more", "plain")
 
 
 def test_each_of_the_cores_suites_runs_only_its_own_files(tmp_path, monkeypatch):
@@ -1806,8 +1829,8 @@ def test_each_of_the_cores_suites_runs_only_its_own_files(tmp_path, monkeypatch)
                                                **({"part": part} if part else {}))
         assert code == 0, output
         ran[part] = sorted(p.name for p in marks.iterdir())
-    assert ran == {"": list(MARKS), "core": ["canary", "plain"], CENSUSES_1: ["census-1"],
-                   CENSUSES_2: ["census-2"], "core-browsers": ["drives"]}
+    assert ran == {"": list(MARKS), "core": ["canary", "plain"], "core-more": ["more"],
+                   CENSUSES_1: ["census-1"], CENSUSES_2: ["census-2"], "core-browsers": ["drives"]}
 
 
 def _the_core_suites(one_suite, monkeypatch, files):
@@ -1820,27 +1843,29 @@ def _marks(tmp_path) -> list:
     return sorted(p.name for p in tmp_path.iterdir() if p.name in MARKS)
 
 
-def test_a_run_of_the_four_core_suites_counts_each_test_once(one_suite, monkeypatch, tmp_path, capsys):
+def test_a_run_of_the_five_core_suites_counts_each_test_once(one_suite, monkeypatch, tmp_path, capsys):
     _the_core_suites(one_suite, monkeypatch, SPLIT_FILES)
     monkeypatch.setenv("RAN_IN", str(tmp_path))
     assert rat.main(["--jobs", "1"]) == 0
     out = capsys.readouterr().out
     lines = {ln.split()[1]: ln for ln in out.splitlines() if ln.split()[:1] == ["ok"]}
-    assert sorted(lines) == sorted(FOUR), out
+    assert sorted(lines) == sorted(FIVE), out
     assert "2 passed" in lines["core"] and "1 passed" in lines[CENSUSES_1], out
     assert "1 passed" in lines[CENSUSES_2] and "1 passed" in lines["core-browsers"], out
-    assert "\n5 passed, 0 failed, 0 skipped" in out, out
+    assert "1 passed" in lines["core-more"], out
+    assert "\n6 passed, 0 failed, 0 skipped" in out, out
     assert out.rstrip().endswith("all suites passed, privacy canary included"), out
     assert not [ln for ln in lines.values() if str(Path.home()) in ln or str(tmp_path) in ln], out
 
 
-@pytest.mark.parametrize("suite, gone", [(CENSUSES_1, "tests/test_every_alpha_is_counted.py"),
+@pytest.mark.parametrize("suite, gone", [("core-more", "tests/test_zeta.py"),
+                                         (CENSUSES_1, "tests/test_every_alpha_is_counted.py"),
                                          (CENSUSES_2, "tests/test_no_zeta_is_left.py"),
                                          ("core-browsers", "tests/test_drives.py")])
 def test_a_core_suite_beside_the_canarys_that_collects_nothing_fails(one_suite, monkeypatch, tmp_path,
                                                                    capsys, suite, gone):
-    """Then the rule placing the core's files found no census of that half
-    or no browser file, so the split has gone wrong, and a run is not to
+    """Then the rule placing the core's files found no file for that suite,
+    so the split has gone wrong, and a run is not to
     pass on it."""
     files = {k: v for k, v in SPLIT_FILES.items() if k != gone}
     _the_core_suites(one_suite, monkeypatch, files)
@@ -1857,8 +1882,8 @@ def test_a_core_suite_beside_the_canarys_that_collects_nothing_fails(one_suite, 
                 (str(Path.home()) in ln or str(tmp_path) in ln)], out
 
 
-def test_a_run_of_the_four_without_the_canary_is_refused(one_suite, monkeypatch, tmp_path, capsys):
-    """The other three pass beside a core that ran no canary, and the run is
+def test_a_run_of_the_five_without_the_canary_is_refused(one_suite, monkeypatch, tmp_path, capsys):
+    """The other four pass beside a core that ran no canary, and the run is
     still refused. A run that holds neither core nor the canary is not, and
     says the canary was not among its suites."""
     files = {k: v for k, v in SPLIT_FILES.items() if k != "tests/test_failure_canary.py"}
@@ -1867,24 +1892,24 @@ def test_a_run_of_the_four_without_the_canary_is_refused(one_suite, monkeypatch,
     assert rat.main(["--jobs", "1"]) == 1
     out = capsys.readouterr().out
     assert "\nTHE PRIVACY CANARY DID NOT RUN.\ncore/tests/test_failure_canary.py is missing" in out, out
-    for name in FOUR[1:]:
+    for name in FIVE[1:]:
         assert any(ln.split()[:2] == ["ok", name] for ln in out.splitlines()), out
     assert "all suites passed" not in out, out
-    assert rat.main(["--suites", ",".join(FOUR[1:]), "--jobs", "1"]) == 0
+    assert rat.main(["--suites", ",".join(FIVE[1:]), "--jobs", "1"]) == 0
     out = capsys.readouterr().out
-    assert out.rstrip().endswith("\nthe 3 suites named passed, and the privacy canary was not "
+    assert out.rstrip().endswith("\nthe 4 suites named passed, and the privacy canary was not "
                                  "among them"), out
 
 
 def test_naming_core_alone_runs_only_its_part_and_says_so(one_suite, monkeypatch, tmp_path, capsys):
     """core names the suite that holds the canary, never the core's whole
-    folder, so a run of fewer than all four says which it holds."""
+    folder, so a run of fewer than all five says which it holds."""
     _the_core_suites(one_suite, monkeypatch, SPLIT_FILES)
     monkeypatch.setenv("RAN_IN", str(tmp_path))
     assert rat.main(["--suites", "core", "--jobs", "1"]) == 0
     out = capsys.readouterr().out
     assert _marks(tmp_path) == ["canary", "plain"]
-    assert ("\nthe core's tests run as 4 suites, core, core-censuses-1, core-censuses-2 and core-browsers, "
+    assert ("\nthe core's tests run as 5 suites, core, core-more, core-censuses-1, core-censuses-2 and core-browsers, "
             "and this run holds only core\n") in out, out
     assert out.rstrip().endswith("privacy canary included, which is not a full run"), out
     assert rat.main(["--suites", "core,core-browsers", "--jobs", "1"]) == 0
@@ -1892,7 +1917,7 @@ def test_naming_core_alone_runs_only_its_part_and_says_so(one_suite, monkeypatch
     assert rat.main(["--suites", ",".join(rat.CORE_PARTS), "--jobs", "1"]) == 0
     out = capsys.readouterr().out
     assert "this run holds only" not in out, out
-    assert "\n5 passed, 0 failed, 0 skipped" in out, out
+    assert "\n6 passed, 0 failed, 0 skipped" in out, out
 
 
 def test_the_old_name_core_censuses_runs_both_halves_once(one_suite, monkeypatch, tmp_path, capsys):
@@ -1907,7 +1932,7 @@ def test_the_old_name_core_censuses_runs_both_halves_once(one_suite, monkeypatch
         assert rat.main(["--suites", asked, "--jobs", "1"]) == 0, asked
         out = capsys.readouterr().out
         assert _marks(tmp_path) == ["census-1", "census-2"], (asked, out)
-        assert "\n2 of the 4 suites, core-censuses-1, core-censuses-2, which is not a full run\n" in out, out
+        assert "\n2 of the 5 suites, core-censuses-1, core-censuses-2, which is not a full run\n" in out, out
         assert "core-censuses is now core-censuses-1 and core-censuses-2\n" in out, out
         assert "\n2 passed, 0 failed, 0 skipped" in out, out
     assert rat.main(["--suites", "nosuch", "--jobs", "1"]) == 2
@@ -1920,7 +1945,7 @@ def test_suites_named_with_spaces_and_empty_items_are_the_ones_named(one_suite, 
     assert rat.main(["--suites", " core , %s,,%s " % (CENSUSES_1, CENSUSES_2), "--jobs", "1"]) == 0
     out = capsys.readouterr().out
     assert _marks(tmp_path) == ["canary", "census-1", "census-2", "plain"], out
-    assert out.startswith("3 of the 4 suites, core, core-censuses-1, core-censuses-2, which is not a full run\n"), out
+    assert out.startswith("3 of the 5 suites, core, core-censuses-1, core-censuses-2, which is not a full run\n"), out
     with pytest.raises(SystemExit):
         rat.main(["--suites", CENSUSES_1, "--shard", "1/10"])
 

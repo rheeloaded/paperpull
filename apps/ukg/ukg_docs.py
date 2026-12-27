@@ -866,6 +866,7 @@ class App:
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal,
             requests=self._requests,
+            is_safe_url=site.is_on_site,
             provider='UKG')
 
     def cmd_diagnose(self):

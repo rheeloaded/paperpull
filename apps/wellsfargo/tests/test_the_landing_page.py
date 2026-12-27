@@ -307,7 +307,9 @@ def test_diagnose_on_a_page_it_cannot_leave_writes_both_files(open_site, tmp_pat
         "pages": [site._page_summary(page)], "responses": [], "followed": max_follow})
 
     def page(self):
+        # As the app's own page() does, so Diagnose's survey has its check.
         self._work_page = pg
+        self.requests
         return pg
     monkeypatch.setattr(app_mod.App, "page", page)
     monkeypatch.setattr(app_mod.App, "close", lambda self: None)

@@ -192,6 +192,12 @@ def is_safe_url(url: str) -> bool:
     return True
 
 
+def is_on_site(url: str) -> bool:
+    """Is this tab on Poppins at all, its sign-in page included? For what
+    Diagnose's survey may count (#431). Nothing is requested on its say."""
+    return _host_allows(url or "", {HOST}, subdomains=False)
+
+
 def looks_like_login_url(url: str) -> bool:
     low = (url or "").lower()
     try:

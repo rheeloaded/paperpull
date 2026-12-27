@@ -214,6 +214,16 @@ def fake_kroger(server, monkeypatch):
     waits = site.wait_for_receipt
     monkeypatch.setattr(site, "wait_for_receipt",
                         lambda page, timeout_ms=30000: waits(page, min(timeout_ms, 2000)))
+    # Every page here comes whole from the server and has no script, so what
+    # is not on it when it is read never comes. The app reads a receipt's text
+    # twice, with eight seconds each for one that is not there, and it settles
+    # for 800 ms after one that is.
+    from playwright.sync_api import Locator, Page
+    read, pause = Locator.inner_text, Page.wait_for_timeout
+    monkeypatch.setattr(Locator, "inner_text",
+                        lambda found, *, timeout=None: read(found, timeout=timeout if found.count() else 200))
+    monkeypatch.setattr(Page, "wait_for_timeout",
+                        lambda page, ms: pause(page, ms if ms <= 500 else 100))
     return SITE
 
 

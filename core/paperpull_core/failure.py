@@ -941,9 +941,19 @@ SURVEY_NOTE = (
     "is and stays on this machine.")
 
 
+def _on_provider(page, allowed) -> bool:
+    """Whether a tab is on the provider's site. One that cannot be told is
+    not."""
+    try:
+        return bool(allowed(page.url or ""))
+    except Exception:
+        return False
+
+
 def write_survey(diagnostics_dir, page=None, selectors=None, provider="",
                  journal=None, requests=None, identity=None, extra=None,
-                 say=print, stopped=None, **ignored) -> Optional[str]:
+                 say=print, stopped=None, is_safe_url=None,
+                 **ignored) -> Optional[str]:
     """The same survey as a failure file, asked for on purpose.
 
     Diagnose already wrote a second file next to this one, the detailed
@@ -962,7 +972,33 @@ def write_survey(diagnostics_dir, page=None, selectors=None, provider="",
     not open say, and the survey is then of the page the window showed,
     with the stop's own step, reason and facts under "stopped", words the
     app wrote in its source and counts (#27).
+
+    A tab at an address the check refuses is not read by the survey (#431),
+    which says so instead. The check is `is_safe_url`, or the one its
+    `requests` was made with, and with neither the page is not read. An app
+    whose `requests` check covers only some of its pages, as a list of the
+    addresses it may ask for does, passes `is_safe_url`.
+
+    This covers the survey only. An app's detailed file and screenshot are
+    taken by its own Diagnose, with no address check here.
     """
+    facts = None
+    if page is not None:
+        allowed = is_safe_url or getattr(requests, "_is_safe", None)
+        if _on_provider(page, allowed):
+            try:
+                facts = page_facts(page, selectors)
+            except Exception:
+                pass
+        # Asked again afterwards, since a tab can leave while it is read.
+        if not _on_provider(page, allowed):
+            facts = None
+            extra = dict(extra or {})
+            extra[Fixed("tab_off_the_providers_site")] = True
+            say("")
+            say("  Diagnose's survey did not read the open tab, because it is not")
+            say("  at an address this app reads. If it shows a sign-in page, sign")
+            say("  in, then go to the provider's page and run Diagnose again.")
     if stopped is not None:
         extra = dict(extra or {})
         extra.pop("stopped", None)
@@ -980,7 +1016,7 @@ def write_survey(diagnostics_dir, page=None, selectors=None, provider="",
 
     out = write_failure(
         diagnostics_dir, command="diagnose", step="survey the page",
-        reason="", page=page, selectors=selectors, provider=provider,
+        reason="", page_facts=facts, provider=provider,
         journal=journal, requests=requests, extra=extra, say=say,
         kind="paperpull-survey", stem="survey", note=SURVEY_NOTE, told=told)
     from .words import read_nothing_in

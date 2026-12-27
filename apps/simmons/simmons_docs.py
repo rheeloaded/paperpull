@@ -1053,6 +1053,7 @@ class App:
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal,
             requests=self._requests,
+            is_safe_url=site.is_safe_url,
             provider='Simmons Bank',
             stopped=stopped or getattr(self, "_diagnose_stopped", None))
 
