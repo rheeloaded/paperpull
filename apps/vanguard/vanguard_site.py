@@ -52,7 +52,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from paperpull_core import delivery, identity, intake, pdf_reader, pressing, shared_folder
+from paperpull_core import delivery, identity, intake, pdf_reader, pressing, session_prompt, shared_folder
 from paperpull_core.words import words_for as _words_for
 from paperpull_core.urls import is_safe_url as _host_allows, join as _join_link
 from paperpull_core.dates import checked as _checked_date
@@ -191,20 +191,9 @@ def detect_security_challenge(page) -> Optional[str]:
     return None
 
 
-def dismiss_timeout(page) -> None:
-    for pattern in (r"continue session", r"i'?m still here",
-                    r"stay (signed|logged) in", r"keep me (signed|logged) in",
-                    r"extend (my )?session", r"still (there|here)\?"):
-        try:
-            c = page.get_by_role("button", name=re.compile(pattern, re.I))
-            if c.count() and c.first.is_visible():
-                pressing.click(page, c.first, css=pressing.BUTTONS,
-                               what="the button that keeps the session going",
-                               words=_words(), step="continue the session")
-                page.wait_for_timeout(1000)
-                return
-        except Exception:
-            pass
+def _stop_for_session_prompt(page) -> None:
+    """Stop, pressing nothing, while Vanguard asks whether anybody is still there."""
+    session_prompt.stop_if_shown(page, "Vanguard")
 
 
 # ---------------------------------------------------------------- dates
@@ -256,7 +245,7 @@ def goto_documents(page) -> bool:
         try:
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
             page.wait_for_timeout(4000)
-            dismiss_timeout(page)
+            _stop_for_session_prompt(page)
             if looks_signed_out(page):
                 return False
             if on_documents_page(page):
@@ -267,6 +256,7 @@ def goto_documents(page) -> bool:
 
 
 def ensure_statements(page) -> bool:
+    _stop_for_session_prompt(page)
     if on_documents_page(page):
         return True
     return goto_documents(page)

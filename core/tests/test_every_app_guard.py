@@ -418,8 +418,8 @@ _ALLOWLIST_NAMES = {"is_safe_control", "SAFE_DOC_CONTROL_RE", "SAFE_DOC_CONTROL_
 CLICK_NOTHING = {
     "welcomelink",
     "municipalonlinepayments",
-    "affirm", "amazonvisa", "amexbanking", "anthem", "aok", "apple", "bbva", "cetera", "check24", "cibc", "citi", "cloudflare", "consorsbank",
-    "direkt1822", "dkb", "ezpassva", "fedex", "fidelity", "fidelitydirect", "gap", "github", "homedepot", "huntington", "ing", "invest529",
+    "affirm", "amazonvisa", "amexbanking", "anthem", "aok", "apple", "bbva", "capitalone", "cetera", "check24", "cibc", "citi", "cloudflare", "consorsbank",
+    "direkt1822", "discoverbank", "dkb", "ezpassva", "fedex", "fidelity", "fidelitydirect", "gap", "github", "homedepot", "huntington", "ing", "invest529",
     "irs", "kroger", "lowes", "marinwater", "mbna", "myecp", "mypay", "netbenefits", "nwnatural", "officedepot", "oneandone", "optum", "ottonova",
     "paylocity", "poppins", "portlandgeneral", "progressive", "raisin", "renaultbank", "rocketmortgage", "samsclub", "scalable", "schwab", "sdge", "sonic", "strike", "stripe", "traderepublic", "tsp", "tualatin", "uber", "ubiquiti",
     "ukg", "ups", "verizonmobile", "ziply",
@@ -429,7 +429,7 @@ CLICK_NOTHING = {
 # list. Target and Walmart define no guard. This list may only shrink, which
 # test_the_diagnose_only_list_only_shrinks holds it to.
 GUARD_FOR_DIAGNOSE_ONLY = {
-    "amex", "capitalone", "navyfederal", "robinhood", "usaa", "verizon",
+    "amex", "navyfederal", "robinhood", "usaa", "verizon",
     "wealthfront",
 }
 # The list as it stood when the census came in, for 0.55.0. Never added to.

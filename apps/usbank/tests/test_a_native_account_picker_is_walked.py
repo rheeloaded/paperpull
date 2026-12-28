@@ -68,7 +68,7 @@ def browser():
 @pytest.fixture
 def page(browser, monkeypatch):
     # The page answers at once, so the waits made for the real site are not.
-    monkeypatch.setattr(site, "dismiss_timeout", lambda page: None)
+    monkeypatch.setattr(site, "_stop_for_session_prompt", lambda page: None)
     pg = browser.new_page()
     pg.set_content(_page())
     yield pg

@@ -1406,7 +1406,7 @@
       "business_category": "banks",
       "maturity": "supported",
       "test_count": 96,
-      "live_validation": {"value": "limited", "evidence": [{"path": "PROVIDERS.md", "contains": "| [`discoverbank`](apps/discoverbank) | Discover Bank (deposits) | United States | Checking and savings statements, every statement the statements page's own list call names for each account its account menu holds, read from inside the page with nothing clicked but the inactivity dialog's keep-alive. Contributed by @appchamp. Built and run on a contributor's own accounts, 100 checking and 100"}]},
+      "live_validation": {"value": "limited", "evidence": [{"path": "PROVIDERS.md", "contains": "| [`discoverbank`](apps/discoverbank) | Discover Bank (deposits) | United States | Checking and savings statements, every statement the statements page's own list call names for each account its account menu holds, read from inside the page with nothing clicked. Contributed by @appchamp. Built and run on a contributor's own accounts, 100 checking and 100"}]},
       "sources": {"display_name": {"path": "PROVIDERS.md", "contains": "[`discoverbank`](apps/discoverbank) | Discover Bank (deposits) |"}, "business_category": {"path": "gui/providers.json", "contains": "\"discoverbank\": {\"gets\": \"Checking and savings statements\", \"group\": \"banks\""}, "maturity": {"path": "PROVIDERS.md", "contains": "[`discoverbank`](apps/discoverbank) | Discover Bank (deposits) |"}, "test_count": {"path": "apps/discoverbank/tests/test_a_part_passed_over_is_not_a_whole_list.py", "contains": "def test_every_account_read_is_a_whole_list"}},
       "configured_kinds": ["Statement"],
       "dimensions": {
