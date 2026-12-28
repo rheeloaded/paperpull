@@ -896,7 +896,8 @@ class App:
         make before the first failure."""
         if self._journal is None:
             self._journal = Journal(getattr(self, "_work_page", None),
-                                    getattr(site, "FALLBACK", None))
+                                    getattr(site, "FALLBACK", None),
+                                    is_safe_url=site.is_safe_url)
         return self._journal
 
     def write_failure(self, step: str, reason: str, text: str = "",
@@ -935,6 +936,7 @@ class App:
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal,
             requests=self._requests,
+            is_safe_url=site.is_safe_url,
             provider='Shelby County Trustee', text=text, extra=extra)
         if not path:
             return
@@ -964,12 +966,10 @@ class App:
         So this is written beside it, on the same list of what may leave
         that the failure file uses, and it is the one to send.
         """
+        # A tab off the lookup's host is surveyed by nobody. The shared
+        # check asks, before the read and after it, and the survey says
+        # when the tab was not read and why (#453).
         page = getattr(self, "_work_page", None)
-        try:
-            if page is not None and not site.is_safe_url(page.url or ""):
-                page = None   # a tab off the lookup's host is surveyed by nobody
-        except Exception:
-            page = None
         failure.write_survey(
             self.paths.diagnostics,
             page=page,
@@ -977,7 +977,8 @@ class App:
             journal=self._journal,
             requests=self._requests,
             provider='Shelby County Trustee',
-            stopped=stopped or getattr(self, "_diagnose_stopped", None))
+            stopped=stopped or getattr(self, "_diagnose_stopped", None),
+            is_safe_url=site.is_safe_url)
 
     def cmd_diagnose(self):
         """Survey the statements area and write a file a tester can attach to
@@ -987,6 +988,7 @@ class App:
         self.stats["mode"] = "diagnose"
         words = words_for('Shelby County Trustee', site)
         page = self.page()
+        tab = tabs.TabReads(page, site.is_safe_url)
         info = {"timestamp": now_iso(),
                 "note": Fixed("A survey of the Shelby County Trustee documents pages. It is what a "
                               "repair of the site layer is checked against.")}
@@ -1003,6 +1005,7 @@ class App:
                 info["stopped"] = {"step": stop.step, "reason": stop.reason, "facts": stop.facts}
             info["documents_page_found"] = found
             info["documents_page_opened"] = bool(found)
+            tab.sure()
             info["landed_on"] = site.redact(page.url)
             if not site.is_safe_url(page.url or ""):
                 # Off the lookup's host nothing is read, surveyed or sent.
@@ -1047,6 +1050,7 @@ class App:
             info["error"] = str(e)[:300]
         self._diagnose_stopped = stopped
         out = self.paths.diagnostics / "diagnose-documents.json"
+        tab.keep(info)
         write_shaped(out, info, words)
         if stopped is not None:
             # The stop's own words, as a run says them (pressing.say).

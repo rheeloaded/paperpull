@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from paperpull_core import shared_folder
 from paperpull_core import failure
+from paperpull_core import tabs
 from paperpull_core import listing
 from paperpull_core import renaming
 from paperpull_core import saved_copy
@@ -803,7 +804,8 @@ class App:
         make before the first failure."""
         if self._journal is None:
             self._journal = Journal(getattr(self, "_work_page", None),
-                                    getattr(site, "FALLBACK", None))
+                                    getattr(site, "FALLBACK", None),
+                                    is_safe_url=site.is_safe_url)
         return self._journal
 
     def write_failure(self, step: str, reason: str, text: str = "",
@@ -836,6 +838,7 @@ class App:
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal,
             requests=self._requests,
+            is_safe_url=site.is_safe_url,
             provider='USAA', text=text, extra=extra)
         if not path:
             return
@@ -877,10 +880,12 @@ class App:
         self.stats["mode"] = "diagnose"
         words = words_for('USAA', site)
         page = self.page()
+        tab = tabs.TabReads(page, site.is_safe_url)
         info = {"timestamp": now_iso()}
         try:
             found = site.goto_documents(page)
             info["documents_page_found"] = found
+            tab.sure()
             info["url"] = page.url
             info["title"] = page.title()
             info["signed_out"] = site.looks_signed_out(page)
@@ -918,18 +923,20 @@ class App:
                         controls.append({"role": role, "text": t,
                                          "safe": site.is_safe_control(t)})
             info["controls"] = controls
-            shared_folder.write_bytes(str(self.paths.diagnostics / "diagnose-documents.png"), page.screenshot(full_page=True))
+            tab.screenshot(self.paths.diagnostics / "diagnose-documents.png")
         except Exception as e:
             info["error"] = str(e)
         out = self.paths.diagnostics / "diagnose-documents.json"
+        tab.keep(info)
         write_shaped(out, info, words)
         print(f"Wrote {out}")
         print("  That is the detailed file, for repairing this provider. Any word")
         print("  in it that is not on PaperPull's fixed list is written as its")
         print("  shape, a for a letter and 9 for a digit, so it can be attached")
         print("  too. Read it through first.")
-        print("  The screenshot beside it shows the page as it is, so it stays")
-        print("  on this machine.")
+        if tab.shot:
+            print("  The screenshot beside it shows the page as it is, so it stays")
+            print("  on this machine.")
         print(f"Rows collected: {shape_tree(info.get('collected', '?'), words)}")
         for s in info.get("samples", [])[:5]:
             print(shape_label(f"  [{s['category']}] {s['date']}  {s['summary']}  <- {s['title'][:50]}",

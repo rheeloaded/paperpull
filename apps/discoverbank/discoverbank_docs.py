@@ -903,7 +903,8 @@ class App:
         make before the first failure."""
         if self._journal is None:
             self._journal = Journal(getattr(self, "_work_page", None),
-                                    getattr(site, "FALLBACK", None))
+                                    getattr(site, "FALLBACK", None),
+                                    is_safe_url=site.is_safe_url)
         return self._journal
 
     def write_failure(self, step: str, reason: str, text: str = "",
@@ -936,6 +937,7 @@ class App:
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal,
             requests=self._requests,
+            is_safe_url=site.is_safe_url,
             provider='Discover Bank', text=text, extra=extra)
         if not path:
             return
@@ -977,10 +979,12 @@ class App:
         self.stats["mode"] = "diagnose"
         words = words_for('Discover Bank', site)
         page = self.page()
+        tab = tabs.TabReads(page, site.is_safe_url)
         info = {"timestamp": now_iso()}
         try:
             found = site.goto_documents(page)
             info["documents_page_found"] = found
+            tab.sure()
             info["url"] = page.url
             info["title"] = page.title()
             info["signed_out"] = site.looks_signed_out(page)
@@ -1046,7 +1050,7 @@ class App:
                 info["year_options"] = years
             except Exception as e:
                 info["selectors_error"] = str(e)
-            shared_folder.write_bytes(str(self.paths.diagnostics / "diagnose-documents.png"), page.screenshot(full_page=True))
+            tab.screenshot(self.paths.diagnostics / "diagnose-documents.png")
             # The JSON the page fetches while it loads. Listen only.
             try:
                 info["api_candidates"] = site.probe_api(page)
@@ -1064,14 +1068,16 @@ class App:
         except Exception as e:
             info["error"] = str(e)
         out = self.paths.diagnostics / "diagnose-documents.json"
+        tab.keep(info)
         write_shaped(out, info, words)
         print(f"Wrote {out}")
         print("  That is the detailed file, for repairing this provider. Any word")
         print("  in it that is not on PaperPull's fixed list is written as its")
         print("  shape, a for a letter and 9 for a digit, so it can be attached")
         print("  too. Read it through first.")
-        print("  The screenshot beside it shows the page as it is, so it stays")
-        print("  on this machine.")
+        if tab.shot:
+            print("  The screenshot beside it shows the page as it is, so it stays")
+            print("  on this machine.")
         print(f"Rows collected (generic scraper): {shape_tree(info.get('collected', '?'), words)}")
         refused = [s for s in info.get("selects", [])
                    if s.get("refused")]

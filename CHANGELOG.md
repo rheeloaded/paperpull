@@ -9,7 +9,40 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Poppins Payroll saves the setup forms (SS-4, 2848, IL-2848 and the Illinois
+  unemployment insurance power of attorney). Poppins stores them under names
+  with no .pdf at the end, which the app refused, so each one failed on every
+  run.
+
+## [0.83.0] - 2026-12-27
+
+PaperPull adds two providers built and run by their contributor, WelcomeLink
+for HOA statements and Municipal Online Payments for city utility bills, and
+ottonova for German private health insurance, with Huntington Bank and 1&1 as
+first shells for testers. ING can read ten years of Postbox documents.
+Spectrum reads its Mobile statements again and keeps going when its Internet
+statements cannot load. American Express waits for its card switcher to draw
+card numbers, and Rename and Move agree on the folder a document was filed in.
+Diagnose, failure files and run notes read a tab only at an address the app
+reads, apart from the detailed Diagnose file of CHECK24, Fairfax Water and
+United, which reads the tab as before. A Windows copy installed with the
+installer before 0.78.0 takes this version once manually, with
+`PaperPull-0.83.0-setup.exe` from the release page, and one on 0.78.0 or later
+updates from the panel.
+
 ### Added
+
+- **Municipal Online Payments, city utility bills, untested (#462, thanks
+  @chmsant).** Tyler Technologies' Municipal Online Services hosts Utility
+  Billing portals for many cities and utility districts, each at its own
+  address on municipalonlinepayments.com, which is set as the account's
+  base_url. The app reads the bill rows of the Transactions page the person
+  left open and saves each bill's PDF, fetched inside the page from the
+  bill's own page on the agency's site. It presses nothing, leaves payments
+  out, stops on a list it cannot read whole, and reads the last 365 days that
+  Transactions shows. Run on one account at one city's portal.
 
 - **WelcomeLink, HOA account e-Statements, untested (#456, thanks
   @chmsant).** WelcomeLink's e-Statements portal
@@ -38,10 +71,18 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
-- Poppins Payroll saves the setup forms (SS-4, 2848, IL-2848 and the Illinois
-  unemployment insurance power of attorney). Poppins stores them under names
-  with no .pdf at the end, which the app refused, so each one failed on every
-  run.
+- **Spectrum finds its Mobile statements again after the site moved them
+  (#446, thanks @chasedeluca).** The Mobile pages have new addresses and a
+  heading spelled a little differently. The addresses before them still work,
+  for an account Spectrum has not moved yet.
+- **Spectrum goes on to Mobile when Spectrum cannot load its Internet
+  statements (#446).** That used to read as a sign-out and stopped the run
+  before Mobile. The run now lists the Mobile statements, says what Spectrum
+  could not load and never calls the list whole. A real sign-out still stops
+  it.
+- **Spectrum's failure file and Diagnose say why a list stopped (#452).** The
+  reason is in fixed words, and Diagnose reads the Mobile list too.
+
 - American Express waits for the card switcher to draw its card numbers
   before reading it. The switcher draws each card's name first and its number
   a moment later, so a run read every card as one without a number and
@@ -146,8 +187,16 @@ All notable changes to PaperPull are recorded here. Versioning follows
   next Move write the list without the documents it already held (#450).
 - Record steps no longer reads an answer from the provider's own host on
   another port, and Diagnose's survey reads nothing from a tab at an address
-  the app does not read, and says so instead. The detailed file and the
-  screenshot Diagnose writes beside the survey are not covered yet (#431).
+  the app does not read, and says so instead (#431).
+- Diagnose's detailed file and screenshot, the file written when a run fails
+  and the notes a run keeps of its steps read nothing from a tab at an
+  address the app does not read, such as a separate sign-on page or another
+  site the tab has landed on. Each says that the tab was not read and why,
+  no screenshot is taken, and a Diagnose that read nothing ends as Nothing
+  was read. On the provider's own pages they read what they read before
+  (#453). The Diagnose of CHECK24, Fairfax Water and United opens the
+  provider's page from a new blank tab in the middle of its look, so its
+  detailed file still reads the tab as before, for a change of its own.
 - CHECK24 reads travel documents when the deep contract page redirects to
   the same contract on the same host (#290).
 - CHECK24 refuses approval words in redirects and document routes, and does

@@ -892,7 +892,8 @@ class App:
         make before the first failure."""
         if self._journal is None:
             self._journal = Journal(getattr(self, "_work_page", None),
-                                    getattr(site, "FALLBACK", None))
+                                    getattr(site, "FALLBACK", None),
+                                    is_safe_url=site.is_safe_url)
         return self._journal
 
     def write_failure(self, step: str, reason: str, text: str = "",
@@ -925,6 +926,7 @@ class App:
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal,
             requests=self._requests,
+            is_safe_url=site.is_safe_url,
             provider='Raisin', text=text, extra=extra)
         if not path:
             return
@@ -972,13 +974,18 @@ class App:
         self.stats["mode"] = "diagnose"
         words = words_for("Raisin", site)
         page = self.page()
+        tab = tabs.TabReads(page, site.is_safe_url)
         url = page.url or ""
+        # What its address alone says, then the tab itself, read only at an
+        # address this app reads (tabs.TabReads).
         info = {"timestamp": now_iso(),
                 "tab_on_raisin": site.is_page_url(url),
                 "customer_id_in_address": bool(site.customer_of(url)),
-                "signed_out": site.looks_signed_out(page),
                 "documents_page_found": site.is_dashboard_url(url)}
-        if info["documents_page_found"]:
+        reads = tab.reads()
+        if reads:
+            info["signed_out"] = site.looks_signed_out(page)
+        if reads and info["documents_page_found"]:
             try:
                 docs = site.collect_documents(page)
                 info["documents_total"] = len(docs)
@@ -994,6 +1001,7 @@ class App:
             info.update(deposits=listed["deposits"], answers=listed["statuses"],
                         token_present=listed["token_present"], shapes=listed["shapes"])
         out = self.paths.diagnostics / "diagnose-documents.json"
+        tab.keep(info)
         write_shaped(out, info, words)
         print(f"Wrote {out}")
         print("Text that is not on PaperPull's fixed list is shown as its shape.")

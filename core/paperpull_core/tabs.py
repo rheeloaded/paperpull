@@ -28,6 +28,10 @@ So every app answers two questions the same way, here.
     at that document and says so, leaving it and the rest for the next run.
     Any other provider's documents page is opened in a tab of the run's own,
     the way discovery opens it.
+
+Diagnose asks a third, of the tab it already has. Whether it shows an
+address the app reads, before its detailed file and its screenshot are made
+of it and again after (TabReads, #453).
 """
 from __future__ import annotations
 
@@ -35,6 +39,8 @@ import json
 import time
 import weakref
 from .closing_tabs import close_tab, close_target
+from .failure import NOT_READ_KEY, TAB_NOT_READ, _on_provider
+from .words import Fixed
 
 # The tabs this run opened. Only these may be loaded somewhere new when they
 # are not on the provider's site. Weak, so a closed tab is not kept alive.
@@ -309,3 +315,136 @@ def _close_if_blank(tab) -> None:
             close_tab(tab)
     except Exception:
         pass
+
+
+class TabNotRead(Exception):
+    """Raised by TabReads to end Diagnose's look at a tab that is not at an
+    address the app reads. An Exception, so the `except Exception` every
+    Diagnose ends its look with catches it."""
+
+    def __init__(self):
+        super().__init__(str(TAB_NOT_READ))
+
+
+class TabReads:
+    """Diagnose's own look at a tab, for its detailed file and screenshot,
+    made only while the tab shows an address the app reads (#453).
+
+    The detailed file holds the tab's address, its title, its rows and the
+    labels of its controls, and a screenshot is a picture of it. A tab that
+    has landed somewhere else, a separate sign-on page say, was read all
+    the same. So an app's Diagnose asks here, where every app's survey
+    already does (#431).
+
+        tab = tabs.TabReads(page, site.is_safe_url)
+        ...
+        tab.sure()              once the page is opened, before it is read
+        if tab.reads(): ...     the same, where nothing catches an exception
+        ...
+        tab.screenshot(path)    in place of page.screenshot
+        tab.keep(info)          before write_shaped(out, info, words)
+
+    sure() raises TabNotRead for a tab at an address the check refuses, so
+    nothing after it in the look is asked of that tab. screenshot() asks
+    before and after the picture and keeps none of a tab that was not there
+    both times. `shot` says whether it kept one. keep() asks again, since a tab can leave while it is read,
+    and for a tab that was not at such an address, then or now, it leaves
+    `info` saying that the tab was not read and why. What Diagnose gathered
+    before its first check, which is nothing of the tab, stays. Once a
+    check has passed, what was gathered may be of the tab that left, so
+    only the time and the stop Diagnose made are kept.
+
+    One of these is one look and one file. A Diagnose that writes a file
+    for each of several pages makes one for each.
+
+    The check is `is_safe_url`, or the one `requests` was made with, and
+    with neither no tab is read, as in write_survey. A tab that leaves and
+    comes back between two checks is not noticed.
+    """
+
+    def __init__(self, page=None, is_safe_url=None, requests=None, say=print):
+        self._page = page
+        self._allowed = is_safe_url or getattr(requests, "_is_safe", None)
+        self._say = say
+        # Whether a check has let this look read the tab, and whether the
+        # look has found the tab somewhere the app does not read.
+        self._passed = False
+        self.skipped = False
+        # Whether this look kept a picture, so nothing says there is one,
+        # or none, when that is not so.
+        self.shot = False
+
+    def on_site(self, page=None) -> bool:
+        """Whether the tab shows an address the app reads, now."""
+        return _on_provider(self._page if page is None else page, self._allowed)
+
+    def sure(self, page=None) -> None:
+        """Asked before the tab is read. `page` is another tab this look
+        reads, where an app's Diagnose reads more than one."""
+        if not self.skipped and self.on_site(page):
+            self._passed = True
+            return
+        self.skipped = True
+        raise TabNotRead()
+
+    def reads(self, page=None) -> bool:
+        """sure(), as an answer, for a look with nothing around it to
+        catch what sure() raises."""
+        try:
+            self.sure(page)
+        except TabNotRead:
+            return False
+        return True
+
+    def screenshot(self, path, page=None, **how) -> None:
+        """A picture of the whole page at `path`, taken and kept only while
+        the tab shows an address the app reads. `how` goes to the page's own
+        screenshot in place of full_page=True."""
+        self.sure(page)
+        shot = (self._page if page is None else page).screenshot(**(how or {"full_page": True}))
+        self.sure(page)
+        from .shared_folder import write_bytes
+        write_bytes(str(path), shot)
+        self.shot = True
+
+    def keep(self, found, page=None):
+        """Asked of what a look gathered, before it is written. For a tab
+        that was read and is still at an address the app reads, `found` is
+        left as it is. For any other, `found` is left holding that the tab
+        was not read and why, as described above, and that is said. Returns
+        `found`, so one tab's part of a file made from two can be kept as
+        it is made. write_shaped then ends such a Diagnose as one that read
+        nothing useful (words.read_nothing_in)."""
+        # With no tab at all there was nothing to read, and nothing to say
+        # of one.
+        none = self._page is None and page is None
+        if not self.skipped and (none or self.on_site(page)):
+            return found
+        self.skipped = True
+        kept = dict(found) if isinstance(found, dict) else {}
+        if self._passed:
+            kept = {k: kept[k] for k in ("timestamp", "stopped") if k in kept}
+        elif "TabNotRead" in str(kept.get("error")) or str(TAB_NOT_READ) in str(kept.get("error")):
+            # What the app's own handler made of sure()'s exception.
+            del kept["error"]
+        kept[Fixed(NOT_READ_KEY)] = True
+        kept[Fixed("why")] = TAB_NOT_READ
+        if isinstance(found, dict):
+            found.clear()
+            found.update(kept)
+            kept = found
+        try:
+            self._say("")
+            if self.shot:
+                # The picture was taken between two checks that passed, so
+                # it is of the provider's page, and it is still there.
+                self._say("  Diagnose did not read the open tab for its detailed file,")
+                self._say("  because the tab is not at an address this app reads. The")
+                self._say("  screenshot beside it was taken while the tab still was.")
+            else:
+                self._say("  Diagnose did not read the open tab for its detailed file, and")
+                self._say("  took no screenshot of it, because the tab is not at an address")
+                self._say("  this app reads.")
+        except Exception:
+            pass
+        return kept

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from paperpull_core import shared_folder
 from paperpull_core import failure
+from paperpull_core import tabs
 from paperpull_core import listing
 from paperpull_core import not_shown
 from paperpull_core import pressing
@@ -1200,7 +1201,8 @@ class App:
         make before the first failure."""
         if self._journal is None:
             self._journal = Journal(getattr(self, "_work_page", None),
-                                    getattr(site, "FALLBACK", None))
+                                    getattr(site, "FALLBACK", None),
+                                    is_safe_url=site.is_safe_url)
         return self._journal
 
     def write_failure(self, step: str, reason: str, text: str = "",
@@ -1236,6 +1238,7 @@ class App:
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal,
             requests=self._requests,
+            is_safe_url=site.is_safe_url,
             provider='Best Buy', text=text, extra=extra or None)
         if not path:
             return
@@ -1279,6 +1282,7 @@ class App:
         self.stats["mode"] = "diagnose"
         words = words_for('Best Buy', site)
         page = self.page()
+        tab = tabs.TabReads(page, site.is_safe_url)
         stopped = None
         if not self.discovery.data:
             # A survey goes on whatever the history does, since a history
@@ -1296,6 +1300,7 @@ class App:
             from datetime import date as _date
             if stopped is None:
                 opened = site.goto_orders(page)
+                tab.sure()
                 try:
                     offered = site.year_choices(page)
                     query = site.capture_history_query(
@@ -1307,10 +1312,15 @@ class App:
             this_year = _date.today().year
             # With no query no year is asked for, so after a stop the survey
             # is of the page as it shows.
+            tab.sure()
             history = site.history_survey(page, query, range(this_year, this_year - 8, -1))
             history["years_offered"] = offered
         except pressing.Stop as stop:
             stopped = stop
+        except tabs.TabNotRead:
+            # The tab is somewhere this app does not read, and the file says
+            # so (tabs.TabReads).
+            history = history or {}
         except Exception as e:
             print(f"  Could not survey the purchase history: {type(e).__name__}")
         if stopped is not None:
@@ -1324,17 +1334,20 @@ class App:
             after = {"cards_collected": sum(h.get("entries", 0) for h in counted),
                      "became_purchases": sum(h.get("entries", 0) for h in counted)}
             out = self.paths.diagnostics / "diagnose-history.json"
+            tab.keep(history)
             write_shaped(out, history, words)
             print(f"  Wrote {out}")
             print("  That is the detailed file, for repairing this provider. Any word")
             print("  in it that is not on PaperPull's fixed list is written as its")
             print("  shape, a for a letter and 9 for a digit, so it can be attached")
             print("  too. Read it through first.")
-            print("  The screenshot beside it shows the page as it is, so it stays")
-            print("  on this machine.")
-            print(f"  Purchase history: {shape_tree(after.get('cards_collected'), words)} "
-                  f"card(s) collected, {shape_tree(after.get('became_purchases'), words)} "
-                  f"became purchases.")
+            if tab.shot:
+                print("  The screenshot beside it shows the page as it is, so it stays")
+                print("  on this machine.")
+            if not tab.skipped:
+                print(f"  Purchase history: {shape_tree(after.get('cards_collected'), words)} "
+                      f"card(s) collected, {shape_tree(after.get('became_purchases'), words)} "
+                      f"became purchases.")
         if stopped is not None:
             # Nothing past the stop is pressed, so no purchase is opened, and
             # the survey main() writes next carries the stop.
@@ -1353,9 +1366,12 @@ class App:
                 continue
             p = candidates[0]
             print(f"\nDiagnosing {ptype} purchase #{shape_label(p.order_number, words)} ...")
+            # Each file is a look of its own (tabs.TabReads).
+            tab = tabs.TabReads(page, site.is_safe_url)
             info = {"purchase": p.key, "timestamp": now_iso()}
             try:
                 site.goto_details(page, p)
+                tab.sure()
                 info["url"] = page.url
                 info["title"] = page.title()
                 info["signed_out"] = site.looks_signed_out(page)
@@ -1380,16 +1396,18 @@ class App:
                     page.locator("body").inner_text(timeout=8000))][:20]
                 info["number_matches"] = site.details_number(page) == p.order_number
                 shot = self.paths.diagnostics / f"diagnose-{ptype}.png"
-                shared_folder.write_bytes(str(shot), page.screenshot(full_page=True))
+                tab.screenshot(shot)
                 info["screenshot"] = str(shot)
             except Exception as e:
                 info["error"] = str(e)
             out = self.paths.diagnostics / f"diagnose-{ptype}.json"
+            tab.keep(info)
             write_shaped(out, info, words)
             print(f"  Wrote {out}")
-            print(f"  Print-receipt controls found: "
-                  f"{shape_tree(info.get('print_receipt_controls', '?'), words)}; "
-                  f"receipt section: {shape_tree(info.get('receipt_section_found', '?'), words)}")
+            if not tab.skipped:
+                print(f"  Print-receipt controls found: "
+                      f"{shape_tree(info.get('print_receipt_controls', '?'), words)}; "
+                      f"receipt section: {shape_tree(info.get('receipt_section_found', '?'), words)}")
 
     # -- run summary --------------------------------------------------------
 
