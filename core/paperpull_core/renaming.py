@@ -762,6 +762,19 @@ def _names_there(folder: Path) -> Optional[set]:
         raise
 
 
+def pattern_folder(row: dict, record: Optional[dict] = None) -> str:
+    """The first folder today's naming pattern files a row's document in,
+    without the account's own ahead of it, "" for a pattern that names no
+    folder. ING asks it, to tell a pattern's folder from an account's (#410)."""
+    record = dict(record or {}, account_folder="")
+    if not record.get("category"):
+        record["category"] = _text(row.get("Category"))
+    name = build_pdf_filename(_first(row, _DATE_KEYS),
+                              _text(record.get("summary")) or _first(row, _SUMMARY_KEYS),
+                              _first(row, _TYPE_KEYS), record=record)
+    return getattr(name, "folder", "").split("/")[0]
+
+
 def describe(changes: Iterable[Change], say=print, limit: int = 0,
              documents: bool = False) -> None:
     """The plan, in the order a person would read it, and how many rows

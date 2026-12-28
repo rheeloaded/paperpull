@@ -1317,12 +1317,17 @@ class App:
             if not record:
                 # An index-only copy cannot safely be assigned to an account,
                 # unless its row carries the key of a home account document,
-                # as the older copy Download again leaves does (#410).
+                # as the older copy Download again leaves does. That one is
+                # filed as the newer one is, in the home account's folder
+                # when the setting names one (#410).
                 path = Path(row["PDF Full Path"])
+                if self._row_owners(row) == {""}:
+                    if not self.home_account_folder:
+                        return record
+                    required_folders[id(row)] = self.home_account_folder
+                    return {"account_folder": self.home_account_folder}
                 if self.home_account_folder:
                     return None
-                if self._row_owners(row) == {""}:
-                    return record
                 # Preserve the old behaviour for a flat file without this option.
                 if self._reserved_home_names:
                     return None
@@ -1343,6 +1348,14 @@ class App:
                 if root in path.parents and self.paths.filed_here(path):
                     return root
             return home
+
+        def pattern_folder(row):
+            """The first folder today's naming pattern files a home account
+            document in, "" for a pattern without folders."""
+            record = next((rec for key, rec in self.progress.data.items()
+                           if isinstance(rec, dict)
+                           and document_digest(key) == row.get(DOCUMENT_KEY_COLUMN)), {})
+            return site.folder_key(renaming.pattern_folder(row, record))
 
         def rename_folder_ok(home, name, where, row):
             if Path(home) == self.paths.manual_review:
@@ -1368,9 +1381,13 @@ class App:
                 # For the home account that is a folder only when it is a
                 # named home folder. A naming pattern's own, {year} say, may
                 # be left out where it has no room, and may hold files saved
-                # there by hand (#410).
-                if owner == "" and site.folder_key(account_folder) not in (
-                        self._named_home_folders | {site.folder_key(self.home_account_folder)}):
+                # there by hand (#410). With the setting on, a folder that is
+                # neither may be a home folder an earlier version's Rename
+                # used and wrote down nowhere, so it is checked like one.
+                if (owner == "" and site.folder_key(account_folder) not in (
+                        self._named_home_folders | {site.folder_key(self.home_account_folder)})
+                        and (not self.home_account_folder
+                             or site.folder_key(account_folder) == pattern_folder(row))):
                     account_folder = ""
             if owner and site.folder_key(account_folder) != owner:
                 return False

@@ -26,9 +26,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   setups (#410).** ING remembers the `home_account_folder` a Rename filed
   documents in, so after the setting is cleared a Move still stops before a
   folder of that name holding another account's PDF. An ING Move files a
-  statement in the folder of its kind when its year folder has no room, and a
-  PDF saved by hand in a year folder no longer blocks it when the setting is
-  on. An ING Rename takes the older copy Download Again left in a year folder
+  statement in the folder of its kind when the year folder its naming pattern
+  gives it has no room, and a PDF saved by hand in that year folder no longer
+  blocks it when the setting is on. An ING Rename takes the older copy
+  Download Again left in a year folder, or in the home account's own folder,
   along with the newer one. In every app, a Move works into a folder that can be
   written to and not listed, takes documents out of an archive filed with kind
   folders when the documents folder becomes its parent with kind folders off,

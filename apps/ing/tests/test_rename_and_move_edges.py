@@ -155,6 +155,33 @@ def test_a_hand_saved_pdf_in_a_year_folder_does_not_block_a_move_with_the_settin
     assert sorted(held_in(target).values()) == ["O1", "manual"]
 
 
+@pytest.mark.parametrize("pattern", ["", YEARLY])
+def test_a_home_folder_no_record_names_is_checked_after_the_setting_names_another(
+        home, monkeypatch, pattern):
+    """As an earlier version's Rename left it, with the name written nowhere."""
+    config = {"filename_pattern": pattern} if pattern else {}
+    one_statement(home, **config)
+    home.configure(home_account_folder="Family")
+    assert home.run("--rename", "--apply")[0] == 0
+    for name in ("progress.json", "discovery.json"):
+        records = home.store(name)
+        for record in records.values():
+            record["account_folder"] = ""
+        (home.out / name).write_text(json.dumps(records), encoding="utf-8")
+    before = home.files()
+    assert before and all("/Family/" in p for p in before)
+    target = home.out.parent / "Documents"
+    manual = hand_saved(target / "Kontoauszuege" / "Family")
+    home.configure(home_account_folder="Other", documents_dir=str(target))
+    code, said = move(home, monkeypatch)
+    assert code != 0 and "destination folder could not be used" in said, said
+    assert home.files() == before
+    assert held_in(target) == {"Kontoauszuege/Family/manual.pdf": "manual"}
+    manual.rename(home.out.parent / "elsewhere.pdf")
+    assert move(home, monkeypatch)[0] == 0
+    assert not home.files() and list(held_in(target).values()) == ["O1"]
+
+
 # -- 4, an older copy the index alone names -----------------------------------------------------
 
 def older_copy(home, **config):
@@ -176,8 +203,26 @@ def test_an_older_copy_in_a_year_folder_is_renamed_with_the_newer_one(home):
     assert "Every file is already named" in home.run("--rename")[1]
 
 
-def test_an_older_copy_whose_account_the_index_does_not_say_is_left(home):
-    older_copy(home)
+@pytest.mark.parametrize("before, after", [("Family", "Family"), ("", "Family"),
+                                           ("Family", "Other")])
+def test_an_older_copy_is_renamed_with_the_newer_one_with_the_setting_on(
+        home, before, after):
+    older_copy(home, home_account_folder=before)
+    held = home.held()
+    home.configure(home_account_folder=after,
+                   filename_pattern="{year}/{month}/{date} {summary}")
+    code, said = home.run("--rename", "--apply")
+    assert code == 0 and "Renamed 2 file(s)" in said, said
+    assert len(home.files()) == 2
+    assert all(p.startswith("Kontoauszuege/%s/2026/01/" % after) for p in home.files())
+    index_names_every_file(home, home.out)
+    assert home.held() == held
+    assert "Every file is already named" in home.run("--rename")[1]
+
+
+@pytest.mark.parametrize("setting", ["", "Family"])
+def test_an_older_copy_whose_account_the_index_does_not_say_is_left(home, setting):
+    older_copy(home, home_account_folder=setting)
     index = home.out / "ING Document Index.csv"
     with index.open(encoding="utf-8-sig", newline="") as f:
         rows = list(csv.DictReader(f))
