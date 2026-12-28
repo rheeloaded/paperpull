@@ -1,7 +1,9 @@
 # Connected Care (claim EOBs and claim details)
 
-**Untested.** Built on one member account. The supervised pilot has not
-been run yet.
+**Untested beyond one account.** Built and run on one member account,
+with the member picker on All, over about three years of claims. It saved every
+claim's details and each original EOB the portal had, and a second run
+saved nothing twice.
 
 Saves your **health claim documents** from the Connected Care member portal,
 `www.connectedcarehealth.com`. Read-only, part of [PaperPull](../../README.md).
