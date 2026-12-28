@@ -15,6 +15,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
   unemployment insurance power of attorney). Poppins stores them under names
   with no .pdf at the end, which the app refused, so each one failed on every
   run.
+- Ally, Capital One, Chase, Discover, Discover Bank, Navy Federal, U.S. Bank
+  and Vanguard stop and ask you to sign in again when the provider asks whether
+  you are still there, as Schwab does. They used to press its "Continue session"
+  or "I'm still here" button themselves. Nothing on that prompt is pressed now,
+  and Resume picks up where the run stopped. The panel says the provider needed
+  you and offers the sign-in, for Schwab too (#474).
 
 ## [0.83.0] - 2026-12-27
 

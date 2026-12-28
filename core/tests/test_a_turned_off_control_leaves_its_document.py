@@ -171,8 +171,6 @@ STOPS = {
         "period raises out of this function and its caller counts that period as not read "
         "and goes on, so the opening view is still downloaded and the list is not called "
         "whole"),
-    ("vanguard", "dismiss_timeout", "click", "continue the session"): (1,
-        "keeps the session open for every document"),
     ("vanguard", "show_more", "click", "show more of the list"): (1,
         "a control of the whole list, read as turned on before it is pressed, and a "
         "list shown in full leaves only the statement not shown"),

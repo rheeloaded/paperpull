@@ -31,6 +31,7 @@ from pathlib import Path
 
 from paperpull_core import shared_folder
 from paperpull_core import intake
+from paperpull_core import session_prompt
 from paperpull_core.delivery import TAB, DocumentRequest
 from paperpull_core.identity import Identity
 from typing import List, Optional, Tuple
@@ -458,20 +459,14 @@ def download_by_id(page, document_id: str, document_date: str, out_path) -> bool
 GROUP_SEL = "[class*='product-kind-description-row']"
 
 
-def dismiss_timeout(page) -> None:
-    """Click the 'Continue Session' keep-alive if the inactivity modal is up."""
-    try:
-        c = page.get_by_role("button", name=re.compile(r"continue session", re.I))
-        if c.count() and c.first.is_visible():
-            c.first.click()
-            page.wait_for_timeout(1000)
-    except Exception:
-        pass
+def _stop_for_session_prompt(page) -> None:
+    """Stop, pressing nothing, while Navy Federal asks whether anybody is still there."""
+    session_prompt.stop_if_shown(page, "Navy Federal")
 
 
 def ensure_statements(page) -> bool:
     """Reuse the signed-in tab and make sure the Statements page is showing."""
-    dismiss_timeout(page)
+    _stop_for_session_prompt(page)
     try:
         if "statement" not in (page.url or "").lower():
             lk = page.get_by_role("link", name=re.compile(r"^\s*statements\s*$", re.I))
@@ -482,7 +477,7 @@ def ensure_statements(page) -> bool:
             page.wait_for_selector(GROUP_SEL, timeout=15000)
         except Exception:
             pass
-        dismiss_timeout(page)
+        _stop_for_session_prompt(page)
     except Exception as e:
         log.info("ensure_statements failed (%s)", type(e).__name__)
     return page.locator(GROUP_SEL).count() > 0
@@ -514,7 +509,7 @@ def expand_only(page, name_needle: str) -> Optional[bool]:
     every group is read again in one call. The selector can also match an
     element inside a header that has no words to read, so the groups are
     judged as they stand rather than by the reads that failed."""
-    dismiss_timeout(page)
+    _stop_for_session_prompt(page)
     loc = page.locator(GROUP_SEL)
     n = loc.count()
     opened = False
@@ -538,7 +533,7 @@ def expand_only(page, name_needle: str) -> Optional[bool]:
                 g.click(); page.wait_for_timeout(700)
             except Exception:
                 pass
-    dismiss_timeout(page)
+    _stop_for_session_prompt(page)
     if _another_group_open(page, name_needle):
         log.info("an account group other than this one is still open")
         return None
@@ -664,7 +659,7 @@ def nfcu_collect(page) -> Listed:
                 try:
                     sel.select_option(label=y)
                     page.wait_for_timeout(2500)
-                    dismiss_timeout(page)
+                    _stop_for_session_prompt(page)
                 except Exception:
                     passed_over.add("year picker")
                     continue
@@ -690,7 +685,7 @@ def identity_for(doc) -> Identity:
 def statement_request(page, account: str, date: str):
     """Everything up to the View click, for the statement dated `date`.
 
-    Expand the account group, dismiss the inactivity modal, pick the
+    Expand the account group, stop if the inactivity modal shows, pick the
     year if the archive hides rows behind one, and find that row's View
     button. Then stop.
 
@@ -701,8 +696,8 @@ def statement_request(page, account: str, date: str):
     or an inline tab needs no round here.
 
     Two things this provider needs that a plain click does not. The
-    inactivity modal reappears while the blob tab is opening and delays
-    it, so it is dismissed on every poll. And the blob tab is closed
+    inactivity modal can appear while the blob tab is opening and delay
+    it, so every poll looks for it and stops the run while it shows. And the blob tab is closed
     once read, because a full archive is hundreds of statements and
     each one used to leave a tab behind.
 
@@ -714,7 +709,7 @@ def statement_request(page, account: str, date: str):
     if opened is None:
         log.info("statement row not taken for %s, a group could not be read", date)
         return None
-    dismiss_timeout(page)
+    _stop_for_session_prompt(page)
 
     # In the 'Previous Statements' archive, the rows for a given year only show
     # once that year is picked, so select the target year first.
@@ -723,7 +718,7 @@ def statement_request(page, account: str, date: str):
         try:
             sel.select_option(label=date[:4])
             page.wait_for_timeout(2500)
-            dismiss_timeout(page)
+            _stop_for_session_prompt(page)
         except Exception:
             pass
 
@@ -756,7 +751,7 @@ def statement_request(page, account: str, date: str):
         trigger=btn.click,
         expect=Identity(date=str(date or "")[:10],
                         label=str(account or "")),
-        while_waiting=lambda: dismiss_timeout(page),
+        while_waiting=lambda: _stop_for_session_prompt(page),
         close_new_tabs=True,
         hints=(TAB,))
 
