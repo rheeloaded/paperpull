@@ -14,7 +14,7 @@ import sys
 from typing import List, NamedTuple, Optional
 from urllib.parse import urlsplit
 
-from paperpull_core import pressing, redirects
+from paperpull_core import pressing, redirects, tabs
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE, control_labels
 from paperpull_core.delivery import DocumentRequest
 # Everything on its way into a diagnostic file goes through here.
@@ -408,6 +408,13 @@ def goto_statements(page) -> None:
         goto_tab(page, TABS[0])
     except Exception as e:
         log.info("the statements page would not open: %s", type(e).__name__)
+
+
+def open_in_own_tab(page) -> None:
+    """Take a tab this run opened to the Statements page, for Diagnose to look
+    at. A tab of the person's is never moved, wherever it is."""
+    if not is_safe_url(page.url or "") and tabs.is_own(page):
+        goto_statements(page)
 
 
 def _choose_year(page, tab: Tab, year: str) -> dict:

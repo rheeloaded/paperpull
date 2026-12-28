@@ -821,7 +821,8 @@ class App:
         differently because of this."""
         if self._journal is None:
             self._journal = Journal(getattr(self, "_work_page", None),
-                                    getattr(site, "FALLBACK", None))
+                                    getattr(site, "FALLBACK", None),
+                                    is_safe_url=site.is_safe_url)
         return self._journal
 
     def write_failure(self, step: str, reason: str, text: str = "",
@@ -850,6 +851,7 @@ class App:
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal,
             requests=self._requests,
+            is_safe_url=site.is_safe_url,
             provider='comdirect', text=text, extra=extra)
         if not path:
             return
@@ -893,9 +895,11 @@ class App:
             page = None
             stopped = pressing.Stop("find the postbox tab", error.guard, [str(error)],
                                     facts={error.guard: True})
+        tab = tabs.TabReads(page, site.is_safe_url)
         try:
             if stopped is not None:
                 raise stopped
+            tab.sure()
             blocked = site.dialog_block(page)
             if blocked:
                 # A dialog on a page with no document row is not the PostBox.
@@ -956,6 +960,7 @@ class App:
             info["error"] = type(e).__name__
         self._diagnose_stopped = stopped
         out = self.paths.diagnostics / "diagnose-documents.json"
+        tab.keep(info)
         write_shaped(out, info, words)
         if stopped is not None:
             pressing.say(stopped)

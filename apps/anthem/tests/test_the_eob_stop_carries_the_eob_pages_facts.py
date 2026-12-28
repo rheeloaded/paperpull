@@ -46,7 +46,8 @@ class Tab:
 
     def __init__(self, shared):
         self.shared = shared
-        self.url = "https://member.example.invalid/?who=" + CANARY.replace(" ", "+")
+        # On Anthem's own host, where a failure file reads the page (#453).
+        self.url = site.BASE + "/?who=" + CANARY.replace(" ", "+")
         self.closed = False
 
     def is_closed(self):

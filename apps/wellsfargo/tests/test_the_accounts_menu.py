@@ -352,7 +352,8 @@ def test_the_failure_file_keeps_what_the_accounts_menu_showed(open_site, tmp_pat
     pg = open_site(fake)
     stop = _stops(pg)
     out = failure.write_failure(tmp_path, "run", stop.step, stop.reason, page=pg,
-                                provider="Wells Fargo", extra=stop.facts, say=lambda *a: None)
+                                provider="Wells Fargo", extra=stop.facts, say=lambda *a: None,
+                                is_safe_url=site.is_safe_url)
     report = json.loads(Path(out).read_text(encoding="utf-8"))
     assert report["reason"] == "the accounts menu has no statements and documents link"
     # Every fact of the stop is one the file keeps, none dropped as a word
@@ -699,7 +700,8 @@ def test_the_failure_file_says_how_the_links_words_read(open_site, tmp_path):
     pg = open_site(fake)
     stop = _stops(pg)
     out = failure.write_failure(tmp_path, "run", stop.step, stop.reason, page=pg,
-                                provider="Wells Fargo", extra=stop.facts, say=lambda *a: None)
+                                provider="Wells Fargo", extra=stop.facts, say=lambda *a: None,
+                                is_safe_url=site.is_safe_url)
     report = json.loads(Path(out).read_text(encoding="utf-8"))
     # Every fact is kept, the file keeps twenty of them at most.
     assert len(stop.facts) <= 20 and report["extra"] == stop.facts, (report["extra"], stop.facts)
@@ -972,7 +974,8 @@ def test_the_failure_file_keeps_every_fact_of_a_cover_that_stayed(open_site, wai
     pg = open_site(fake)
     stop = _covered(pg)
     out = failure.write_failure(tmp_path, "run", stop.step, stop.reason, page=pg,
-                                provider="Wells Fargo", extra=stop.facts, say=lambda *a: None)
+                                provider="Wells Fargo", extra=stop.facts, say=lambda *a: None,
+                                is_safe_url=site.is_safe_url)
     report = json.loads(Path(out).read_text(encoding="utf-8"))
     # Every fact is kept, the file keeps twenty of them at most, and each
     # new one is a word on the list.

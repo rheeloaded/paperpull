@@ -41,7 +41,14 @@ class Page:
         return 0
 
 
+def reads_it(url):
+    """The address check a journal or a failure file is made with (#453).
+    Every page here is made up and at its provider's own address."""
+    return True
+
+
 def write(tmp_path, **kw):
+    kw.setdefault("is_safe_url", reads_it)
     path = failure.write_failure(tmp_path, command="all", step="open the eob list",
                                  reason="the eob list would not open", provider="Anthem",
                                  say=lambda *_a: None, **kw)

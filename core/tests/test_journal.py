@@ -45,7 +45,14 @@ class FakePage:
 SELECTORS = {"order_row": ".row", "receipt_area": "[role=dialog]"}
 
 
+def reads_it(url):
+    """The address check a journal or a failure file is made with (#453).
+    Every page here is made up and at its provider's own address."""
+    return True
+
+
 def a_journal(page=None, **kw):
+    kw.setdefault("is_safe_url", reads_it)
     return Journal(page or FakePage(), SELECTORS,
                    watch=("order_row", "receipt_area"), **kw)
 
@@ -209,7 +216,7 @@ def test_an_exception_in_a_result_becomes_one_word():
 def test_a_selector_in_the_wrong_dialect_is_never_sent_to_the_page():
     page = FakePage()
     j = Journal(page, {"bad": "button:has-text('x')", "good": ".row"},
-                watch=("bad", "good"))
+                watch=("bad", "good"), is_safe_url=reads_it)
     j.checkpoint("the list is open")
     assert list(j.entries[0]["watching"]) == ["good"]
 
@@ -223,7 +230,7 @@ def test_a_page_that_raises_does_not_stop_the_journal():
         def evaluate(self, *a, **k):
             raise RuntimeError("Execution context was destroyed")
 
-    j = Journal(Hostile(), SELECTORS, watch=("order_row",))
+    j = Journal(Hostile(), SELECTORS, watch=("order_row",), is_safe_url=reads_it)
     entry = j.checkpoint("the list is open")
     assert entry["evaluation"] == "detached"
 

@@ -742,11 +742,17 @@ def test_diagnose_reads_no_postbox_once_the_tab_left_the_site(open_page, tmp_pat
         return {"pages": [{"on_site": False}], "mapped": True}
     monkeypatch.setattr(site, "survey", moved)
     monkeypatch.setattr(site, "_read_rows", lambda p: pytest.fail("read off the site"))
-    assert comdirect_docs.main(["--config", str(_config(tmp_path)), "--diagnose"]) == 0
+    # The tab left while Diagnose was reading it, so nothing it read is
+    # kept, the file says the tab was not read and why, and the report ends
+    # as one that read nothing (#453).
+    with pytest.raises(SystemExit) as ended:
+        comdirect_docs.main(["--config", str(_config(tmp_path)), "--diagnose"])
+    assert ended.value.code == run_reporting.NOTHING_READ
     info = json.loads((tmp_path / "out" / "Diagnostics" / "diagnose-documents.json")
                       .read_text(encoding="utf-8"))
-    assert "postbox" not in info and info["postbox_error"] == "ListStopped"
-    assert info["collected"] == 0
+    assert "postbox" not in info and "survey" not in info
+    assert info["tab_not_read"] is True
+    assert info["why"] == "the tab was not at an address this app reads"
 
 
 def test_documents_in_another_order_or_retitled_keep_their_one_record(servers, tmp_path,

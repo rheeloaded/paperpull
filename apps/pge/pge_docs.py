@@ -698,7 +698,8 @@ class App:
         make before the first failure."""
         if self._journal is None:
             self._journal = Journal(getattr(self, "_work_page", None),
-                                    getattr(site, "FALLBACK", None))
+                                    getattr(site, "FALLBACK", None),
+                                    is_safe_url=site.is_safe_url)
         return self._journal
 
     def write_failure(self, step: str, reason: str, text: str = "",
@@ -737,6 +738,7 @@ class App:
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal,
             requests=self._requests,
+            is_safe_url=site.is_safe_url,
             provider='PG&E', text=text, extra=extra)
         if not path:
             return
@@ -780,6 +782,7 @@ class App:
         words = words_for('PG&E', site)
         print("Dumping page structure...")
         page = self.page()
+        tab = tabs.TabReads(page, site.is_safe_url)
         stopped, said_stop = None, None
         try:
             found = site.goto_documents(page)
@@ -789,6 +792,21 @@ class App:
             stopped = stop
             said_stop = _fixed_fields(step=stop.step, reason=stop.reason, facts=stop.facts)
             found = False
+        if not tab.reads():
+            # The tab is somewhere this app does not read, so nothing is
+            # read of it and the file says so (tabs.TabReads).
+            info = {"timestamp": now_iso(), "documents_page_found": found,
+                    "documents_page_opened": bool(found)}
+            if said_stop is not None:
+                info["stopped"] = said_stop
+            self._diagnose_stopped = stopped
+            out = self.paths.diagnostics / "diagnose-documents.json"
+            info = tab.keep(_fixed_fields(**info))
+            write_shaped(out, info, words)
+            if stopped is not None:
+                pressing.say(stopped)
+            print(f"Wrote diagnostic report: {mask_owner(str(out))}")
+            return
         print(f"Current URL: {shape_url(page.url, words)}")
         title = page.title()
         print(f"Page title: {shape_tree({Fixed('title'): title}, words)['title']}")
@@ -851,7 +869,7 @@ class App:
         try:
             self.paths.diagnostics.mkdir(parents=True, exist_ok=True)
             shot_path = self.paths.diagnostics / "diagnose-documents.png"
-            shared_folder.write_bytes(str(shot_path), page.screenshot(full_page=True))
+            tab.screenshot(shot_path)
             info["screenshot"] = str(shot_path)
         except Exception as e:
             info["screenshot_error"] = str(e)
@@ -859,6 +877,7 @@ class App:
         self._diagnose_stopped = stopped
         out = self.paths.diagnostics / "diagnose-documents.json"
         info = _fixed_fields(**info)
+        tab.keep(info)
         write_shaped(out, info, words)
         if stopped is not None:
             # The stop's own words, as a run says them (pressing.say).
@@ -868,11 +887,12 @@ class App:
         print("  in it that is not on PaperPull's fixed list is written as its")
         print("  shape, a for a letter and 9 for a digit, so it can be attached")
         print("  too. Read it through first.")
-        print("  The screenshot beside it shows the page as it is, so it stays")
-        print("  on this machine.")
-        print(f"Counts: {shape_tree(info['row_counts'], words)}")
-        print(f"Statements collected: {shape_tree(info['collected'], words)}")
-        if controls:
+        if tab.shot:
+            print("  The screenshot beside it shows the page as it is, so it stays")
+            print("  on this machine.")
+        print(f"Counts: {shape_tree(info.get('row_counts', '?'), words)}")
+        print(f"Statements collected: {shape_tree(info.get('collected', '?'), words)}")
+        if controls and not tab.skipped:
             print("Found clickable controls:")
             for c in controls[:10]:
                 print(f"  [{'SAFE' if c['safe'] else 'BLOCK'}] {shape_label(c['role'], words)}: "

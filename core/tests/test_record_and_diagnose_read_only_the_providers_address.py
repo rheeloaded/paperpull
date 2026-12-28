@@ -147,6 +147,8 @@ def test_the_surveys_check_passes_the_apps_own_pages(app, monkeypatch):
     site = site_of(app, monkeypatch)
     if app == "ukg":  # its address is the customer's, given by the config
         site.configure("https://tenant.example.test")
+    if app == "municipalonlinepayments":  # and so is its agency's
+        site.configure("https://exampleville.municipalonlinepayments.com")
     named = set()
     for path in (APPS / app).glob("*.py"):
         for call in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):

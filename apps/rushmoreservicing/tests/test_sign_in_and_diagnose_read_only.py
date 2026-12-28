@@ -289,9 +289,9 @@ def test_the_sign_in_window_opens_the_request_address_and_says_to_try_the_newest
     monkeypatch.setattr(app_mod.browser_launcher, "open_signin_browser", open_signin_browser)
     monkeypatch.setenv(run_reporting.MARK_ENV, "0" * 32)
     app = _app(tmp_path, "--open-browser")
-    app.config["cdp_url"] = "http://127.0.0.1:9352"
+    app.config["cdp_url"] = "http://127.0.0.1:9354"
     app.cmd_open_browser()
-    assert opened == [("9352", "https://www.rushmoreservicing.com/", True)]
+    assert opened == [("9354", "https://www.rushmoreservicing.com/", True)]
     said = " ".join(capsys.readouterr().out.split())
     assert "open Statements in the menu" in said
     assert "press Try the newest few first" in said and "Record steps" not in said

@@ -1042,7 +1042,8 @@ class App:
         differently because of this."""
         if self._journal is None:
             self._journal = Journal(getattr(self, "_work_page", None),
-                                    getattr(site, "FALLBACK", None))
+                                    getattr(site, "FALLBACK", None),
+                                    is_safe_url=site.is_safe_url)
         return self._journal
 
     def _tab_to_read(self):
@@ -1078,10 +1079,13 @@ class App:
             self.paths.diagnostics,
             command=self.stats.get("mode") or "run",
             step=step, reason=reason,
-            page=self._tab_to_read(),
+            # The work tab as it is. The shared check reads it only on
+            # ottonova's site, and the file says when it was not read (#453).
+            page=getattr(self, "_work_page", None),
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal if self._tab_to_read() is not None else None,
             requests=self._requests,
+            is_safe_url=site.is_safe_url,
             provider='ottonova', text=text, extra=extra)
         if not path:
             return
@@ -1105,19 +1109,24 @@ class App:
         press stopped it."""
         failure.write_survey(
             self.paths.diagnostics,
-            page=self._tab_to_read(),
+            # As the failure file is handed it, so the survey says when the
+            # tab was not read and why (#453).
+            page=getattr(self, "_work_page", None),
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal if self._tab_to_read() is not None else None,
             requests=self._requests,
             provider='ottonova',
-            stopped=stopped or getattr(self, "_diagnose_stopped", None))
+            stopped=stopped or getattr(self, "_diagnose_stopped", None),
+            is_safe_url=site.is_safe_url)
 
     def cmd_diagnose(self):
         self.stats["mode"] = "diagnose"
         words = words_for('ottonova', site)
         page = self.page()
+        tab = tabs.TabReads(page, site.is_safe_url)
         info = {"timestamp": now_iso()}
         try:
+            tab.sure()
             info["on_site"] = site.is_safe_url(page.url or "")
             info["signed_out"] = site.looks_signed_out(page)
             # The account holder's name is never written, even where its
@@ -1155,6 +1164,7 @@ class App:
         except Exception as e:
             info["error"] = type(e).__name__
         out = self.paths.diagnostics / "diagnose-documents.json"
+        tab.keep(info)
         write_shaped(out, info, words)
         print("Wrote the detailed file to this account's Diagnostics folder.")
         print("  That is the detailed file, for repairing this provider. Any word")

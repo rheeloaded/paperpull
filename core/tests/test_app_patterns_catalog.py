@@ -15,6 +15,7 @@ DOCS = REPO / "docs"
 AFTER_AUDIT = [
     "rushmoreservicing",
     "welcomelink",
+    "municipalonlinepayments",
     "huntington",
     "oneandone",
     "ottonova",

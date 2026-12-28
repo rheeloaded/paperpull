@@ -684,7 +684,8 @@ class App:
         differently because of this."""
         if self._journal is None:
             self._journal = Journal(getattr(self, "_work_page", None),
-                                    getattr(site, "FALLBACK", None))
+                                    getattr(site, "FALLBACK", None),
+                                    is_safe_url=site.is_safe_url)
         return self._journal
 
     def write_failure(self, step: str, reason: str, text: str = "",
@@ -713,6 +714,7 @@ class App:
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal,
             requests=self._requests,
+            is_safe_url=site.is_safe_url,
             provider="Huntington Bank", text=text, extra=extra)
         if not path:
             return
@@ -751,8 +753,10 @@ class App:
         api_census.pause(True)
         try:
             page = self.page()
+            tab = tabs.TabReads(page, site.is_safe_url)
             info = {"timestamp": now_iso()}
             try:
+                tab.sure()
                 info["on_site"] = site.is_safe_url(page.url or "")
                 info["signed_out"] = site.looks_signed_out(page)
                 # The account holder's name is never written, even where its
@@ -781,6 +785,7 @@ class App:
                 self._requests.stop()
             api_census.pause(False)
         out = self.paths.diagnostics / "diagnose-documents.json"
+        tab.keep(info)
         write_shaped(out, info, words)
         print(f"Wrote {out}")
         print("  That is the detailed file, for repairing this provider. Any word")

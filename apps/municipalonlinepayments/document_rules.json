@@ -1,0 +1,9 @@
+{
+  "_comment": "Rules mapping Municipal Online Payments titles to filename summaries. The Transactions page lists each bill as 'Bill'; payments have no PDF and are never listed.",
+  "tax_rules": [],
+  "insurance_rules": [],
+  "statement_rules": [
+    {"pattern": "\\bbill\\b", "summary": "Utility Bill"}
+  ],
+  "skip_patterns": []
+}
