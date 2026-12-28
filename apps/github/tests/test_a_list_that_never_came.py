@@ -178,6 +178,12 @@ def fake_github(server, monkeypatch):
     is short, the frame's twenty seconds included. BASE stays GitHub's, so
     a receipt link reads as GitHub's own, and nothing here opens one."""
     SITE.reset()
+    # Login's redirect guard asks this of every address the tab is sent to.
+    # The made-up site is let through beside the provider's own hosts, and
+    # anywhere else is still refused.
+    own_hosts = site.is_safe_url
+    monkeypatch.setattr(site, "is_safe_url", lambda url: (
+        (url or "").startswith(server + "/") or own_hosts(url)))
     monkeypatch.setattr(site, "ORDERS_URL", server + HISTORY)
     monkeypatch.setitem(site.URLS, "orders", server + HISTORY)
     monkeypatch.setitem(site.URLS, "home", server + "/")
