@@ -3,12 +3,13 @@
 This provider reads documents from a browser where you sign in yourself.
 Passwords and verification codes are never handled by the downloader.
 
-It clicks nothing except the "continue session" dialog. Documents are found
-by calling Capital One's own document search, which takes its parameters as
-a POST body holding only document categories, a date range and an account
-reference. That is a query, not a change to anything. The PDF itself is
-fetched with a plain GET, and every request is checked inside the browser
-against Capital One's own hosts before it is sent.
+It clicks nothing. If Capital One asks whether to continue your session, the
+run stops and asks you to sign in again, and Resume picks up where it stopped.
+Documents are found by calling Capital One's own document search, which takes
+its parameters as a POST body holding only document categories, a date range
+and an account reference. That is a query, not a change to anything. The PDF
+itself is fetched with a plain GET, and every request is checked inside the
+browser against Capital One's own hosts before it is sent.
 
 ## Setup and use
 

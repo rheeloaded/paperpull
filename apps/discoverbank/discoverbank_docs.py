@@ -1057,8 +1057,7 @@ class App:
             except Exception as e:
                 info["api_candidates"] = f"ERR {e}"
             # The account menu and each account's list, read the way
-            # discovery reads them. Nothing but the inactivity dialog's
-            # keep-alive is pressed.
+            # discovery reads them. Nothing is pressed.
             try:
                 info["statements_api"] = site.probe_statements_api(page)
             except Exception as e:

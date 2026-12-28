@@ -340,7 +340,7 @@ def test_a_session_prompt_stops_without_pressing_it(
     def get_by_role(role, *, name):
         assert role == "button"
         visible = bool(name.search("Continue session")) and (not after_navigation or bool(went))
-        return SimpleNamespace(count=lambda: int(visible), first=button)
+        return SimpleNamespace(count=lambda: int(visible), nth=lambda _i: button)
 
     page = SimpleNamespace(url=site.URLS["home"], get_by_role=get_by_role,
                            goto=lambda url, **_kw: went.append(url),

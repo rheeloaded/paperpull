@@ -194,6 +194,7 @@ def stop_reason() -> str:
     from .browser import nobody_answered
     from .not_shown import NothingShown
     from .pressing import Stop
+    from .session_prompt import StillThere
     exc = sys.exc_info()[1]
     if exc is None:
         return ""
@@ -201,6 +202,10 @@ def stop_reason() -> str:
     # same run may have noted while the run went on.
     if isinstance(exc, NothingShown):
         return "not_shown"
+    # The provider asking whether anybody is still there, whatever the run
+    # was in the middle of when it asked.
+    if isinstance(exc, StillThere):
+        return "needs_you"
     seen, link = set(), exc
     while link is not None and id(link) not in seen:
         # A list that stopped partway is its provider's page not reading as

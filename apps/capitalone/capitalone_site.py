@@ -17,6 +17,7 @@ from typing import Dict, List, Optional, Tuple
 
 from paperpull_core import shared_folder
 from paperpull_core import intake
+from paperpull_core import session_prompt
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 from paperpull_core.urls import is_safe_url as _host_allows
 from paperpull_core.dates import checked as _checked_date
@@ -107,13 +108,12 @@ FORBIDDEN_CONTROL_RE = re.compile(
     r"contact\s+info|\baddress\b|password|username|"
     r"paperless|delivery\s+(preference|option)|alerts?\b|nicknames?|"
 
-    r"send\b|submit|\bconfirm\b|continue(?!\s+session)|next|agree|accept|"
+    r"send\b|submit|\bconfirm\b|continue|next|agree|accept|"
     r"\bsign\b(?!\s*ed)|authorize|i\s+agree|\bdecline\b|log\s*out|logout)", re.I)
 
 SAFE_DOC_CONTROL_RE = re.compile(
     r"(download|\bview\b|\bopen\b|save|print|pdf|statement|document|"
-    r"1099|1098|tax\s+form|letter|notice|search|filter|date\s+range|year\b|"
-    r"still\s+here|continue\s+session)", re.I)
+    r"1099|1098|tax\s+form|letter|notice|search|filter|date\s+range|year\b)", re.I)
 
 
 MONEY_CONTROL_RE = re.compile(
@@ -238,18 +238,9 @@ def is_money_control(identity: str) -> bool:
     return bool(MONEY_CONTROL_RE.search(identity))
 
 
-def dismiss_timeout(page) -> None:
-    for pattern in (r"continue session", r"i'?m still here",
-                    r"stay (signed|logged) in", r"keep me (signed|logged) in",
-                    r"extend (my )?session", r"still (there|here)\?"):
-        try:
-            c = page.get_by_role("button", name=re.compile(pattern, re.I))
-            if c.count() and c.first.is_visible():
-                c.first.click()
-                page.wait_for_timeout(1000)
-                return
-        except Exception:
-            pass
+def _stop_for_session_prompt(page) -> None:
+    """Stop, pressing nothing, while Capital One asks whether anybody is still there."""
+    session_prompt.stop_if_shown(page, "Capital One")
 
 
 def on_documents_page(page) -> bool:
@@ -263,14 +254,14 @@ def on_documents_page(page) -> bool:
 
 
 def goto_documents(page) -> bool:
-    dismiss_timeout(page)
+    _stop_for_session_prompt(page)
     for url in DOCUMENT_URL_CANDIDATES:
         try:
             if not is_safe_url(url):
                 continue
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
             page.wait_for_timeout(2500)
-            dismiss_timeout(page)
+            _stop_for_session_prompt(page)
             if looks_signed_out(page):
                 return False
             if on_documents_page(page):
@@ -282,7 +273,7 @@ def goto_documents(page) -> bool:
 
 
 def ensure_documents(page) -> bool:
-    dismiss_timeout(page)
+    _stop_for_session_prompt(page)
     if on_documents_page(page):
         return True
     return goto_documents(page)

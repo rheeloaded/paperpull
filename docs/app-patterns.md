@@ -372,6 +372,7 @@ through another module.
 | `urls`, `redirects` | Parse and check destinations and check each redirect before following it. |
 | `controls`, `pressing` | Read control labels and context, filter selectors, identify overlays and pagers, check what is on top and stop on an unsafe or unanswered press. |
 | `ready`, `restore` | Wait for a page condition under a time budget. Save and restore page changes around printing. |
+| `session_prompt` | Stop the run, pressing nothing, while a provider asks whether anybody is still there. |
 | `scope`, `dates` | Limit periods to the requested window and interpret dates, years and period text. |
 | `listing`, `refused`, `run_reporting` | Track incomplete listings, resume, check a refusal against a new list and report counts and stops to the panel. |
 | `intake`, `characters` | Bound incoming data, downloads and waits. Keep JSON and text valid across character boundaries. |

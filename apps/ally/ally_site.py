@@ -84,6 +84,7 @@ from urllib.parse import urlsplit
 from paperpull_core import shared_folder
 from paperpull_core import pdf_reader
 from paperpull_core import intake
+from paperpull_core import session_prompt
 from paperpull_core import controls as _controls
 from paperpull_core.urls import is_safe_url as _host_allows, where_it_leads
 from paperpull_core.dates import last_day as _last_day
@@ -343,20 +344,9 @@ def is_safe_control(name: str) -> bool:
     return bool(SAFE_DOC_CONTROL_RE.search(name))
 
 
-def dismiss_timeout(page) -> None:
-    """Ally shows an inactivity modal with a keep-alive button. Clicking it
-    only extends the session - it moves no money and changes no setting.
-    Anything else in that modal (including 'Log out') is left alone."""
-    for pattern in (r"i'?m still here", r"stay (signed|logged) in",
-                    r"continue session", r"keep me (signed|logged) in"):
-        try:
-            c = page.get_by_role("button", name=re.compile(pattern, re.I))
-            if c.count() and c.first.is_visible():
-                c.first.click()
-                page.wait_for_timeout(1000)
-                return
-        except Exception:
-            pass
+def _stop_for_session_prompt(page) -> None:
+    """Stop, pressing nothing, while Ally asks whether anybody is still there."""
+    session_prompt.stop_if_shown(page, "Ally")
 
 
 # ---------------------------------------------------------------------------
@@ -425,7 +415,7 @@ def click_documents_nav(page) -> bool:
                     continue
                 c.click()
                 page.wait_for_timeout(3500)
-                dismiss_timeout(page)
+                _stop_for_session_prompt(page)
                 log.info("clicked %s %r -> %s", role, shape_label(label), where_it_leads(page.url))
                 if on_documents_page(page):
                     return True
@@ -436,7 +426,7 @@ def click_documents_nav(page) -> bool:
                         if s.count() and s.first.is_visible():
                             s.first.click()
                             page.wait_for_timeout(3000)
-                            dismiss_timeout(page)
+                            _stop_for_session_prompt(page)
                             log.info("clicked submenu %r -> %s", sub, where_it_leads(page.url))
                             if on_documents_page(page):
                                 return True
@@ -456,7 +446,7 @@ def goto_documents(page) -> bool:
     URLs tried, and failing everything we keep whatever page is open so you
     can navigate there by hand and the tool still reads it.
     """
-    dismiss_timeout(page)
+    _stop_for_session_prompt(page)
     if on_documents_page(page):
         return True
     if click_documents_nav(page):
@@ -466,7 +456,7 @@ def goto_documents(page) -> bool:
         try:
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
             page.wait_for_timeout(3500)
-            dismiss_timeout(page)
+            _stop_for_session_prompt(page)
             if looks_signed_out(page):
                 return False
             try:
@@ -488,7 +478,7 @@ def ensure_statements(page) -> bool:
     hard goto can bounce you out, so try the current page FIRST and only
     navigate when nothing statement-like is rendered.
     """
-    dismiss_timeout(page)
+    _stop_for_session_prompt(page)
     if on_documents_page(page):
         return True
     return goto_documents(page)
@@ -739,7 +729,7 @@ def _select_option(page, sel, label: str) -> bool:
     try:
         sel.select_option(label=label, timeout=8000)
         page.wait_for_timeout(2500)
-        dismiss_timeout(page)
+        _stop_for_session_prompt(page)
         return True
     except Exception as e:
         log.info("could not select %r: %s", shape_label(label), error_kind(e))
@@ -945,7 +935,7 @@ def _draw_list_again(page, heard: list, asking: set) -> None:
         page.goto(URLS["documents"], wait_until="domcontentloaded", timeout=60000)
     except Exception as e:
         log.info("the statements address did not load: %s", error_kind(e))
-    dismiss_timeout(page)
+    _stop_for_session_prompt(page)
     if not _drawn_or_heard(page, heard) and not looks_signed_out(page):
         ensure_statements(page)
 
@@ -1271,7 +1261,7 @@ def ally_download(page, ctx, account: str, date: str, out_path,
     """
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    dismiss_timeout(page)
+    _stop_for_session_prompt(page)
     if not ensure_statements(page):
         log.info("statements page not available for %r %s", shape_label(account), date)
         return False
@@ -1428,7 +1418,7 @@ def _download_via_row(page, ctx, account: str, date: str, out_path: Path,
         new_page = None
         for _ in range(24):                                   # up to ~12s
             page.wait_for_timeout(500)
-            dismiss_timeout(page)
+            _stop_for_session_prompt(page)
             for p in ctx.pages:
                 if id(p) not in before and not p.is_closed():
                     new_page = p
@@ -1800,7 +1790,7 @@ def click_tax_tab(page) -> Optional[bool]:
             try:
                 c.click()
                 page.wait_for_timeout(3000)
-                dismiss_timeout(page)
+                _stop_for_session_prompt(page)
                 if role == "tab" and c.count() and c.get_attribute("aria-selected", timeout=1000) == "false":
                     failed = True
                     continue

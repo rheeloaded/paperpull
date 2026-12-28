@@ -653,7 +653,7 @@ def _robinhood(site, pg, out_path, dl_dir, provider):
 
 
 NAVIGATION = ("goto_documents", "ensure_statements", "ensure_documents", "expand_all",
-              "scroll_full_page", "dismiss_timeout", "dismiss_overlay")
+              "scroll_full_page", "_stop_for_session_prompt", "dismiss_overlay")
 
 DRIVES = {
     "verizon": Drive(page=VERIZON_PAGE),
