@@ -21,7 +21,8 @@ DOCUMENT_INDEX_COLUMNS = [
     "Downloaded At", "Verified At", "Processing Status", "Notes",
 ]
 
-# The shell lists and files nothing. Document kinds wait on the recording.
+STATEMENT = "Statement"
+TAX = "Tax Document"
 OTHER = "Other Document"
 
 SPEC = AppSpec(
@@ -30,18 +31,22 @@ SPEC = AppSpec(
     project_dir=Path(__file__).resolve().parent,
     kind=DOCUMENT,
     folders=[
-        Folder("mortgage_documents", "Documents"),
+        Folder("statements", "Statements"),
+        Folder("tax_documents", "Tax Documents"),
+        # Made only when a notice or another document is asked for.
+        Folder("other_documents", "Other Documents", precreate=False),
         *INFRASTRUCTURE_FOLDERS,
     ],
-    routes={},
-    default_route="mortgage_documents",
+    routes={STATEMENT: "statements", TAX: "tax_documents"},
+    default_route="other_documents",
     csv_files=[
         CsvSpec("document_index_csv", "Rocket Mortgage Document Index.csv", DOCUMENT_INDEX_COLUMNS),
     ],
     config_defaults={
         "pilot_count": 5,
-        # Which kinds a run downloads, once it can download anything.
-        "document_types": [OTHER],
+        # Which kinds a run downloads. Privacy notices and the like are
+        # Other Document, left out unless added here.
+        "document_types": [STATEMENT, TAX],
     },
     base_url="https://www.rocket.com/",
     rules_filename="document_rules.json",

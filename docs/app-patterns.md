@@ -19,17 +19,17 @@ here. No providers were contacted.
 
 There are **125 apps** across seven panel groups. The two provider tables
 and `gui/providers.json` agree on the set. There are 102 supported apps,
-17 waiting for a tester and six shells. The comparisons exclude the
+18 waiting for a tester and five shells. The comparisons exclude the
 shells because they have no document route. Each app counts once,
 with the full set of alternatives on each axis. A fallback adds a tag
 even when another way usually works. Two apps match only when all their
 tags match.
 
-| Comparison across 119 built routes | Distinct combinations | Seen once | Apps in recurring combinations |
+| Comparison across 120 built routes | Distinct combinations | Seen once | Apps in recurring combinations |
 | --- | ---: | ---: | ---: |
-| List sources and delivery methods | 60 | 41 | 78 |
-| Also include session recovery, navigation and history | 111 | 105 | 14 |
-| All 28 dimensions including dependencies and test support | 119 | 119 | 0 |
+| List sources and delivery methods | 60 | 41 | 79 |
+| Also include session recovery, navigation and history | 112 | 106 | 14 |
+| All 28 dimensions including dependencies and test support | 120 | 120 | 0 |
 
 Eight source and delivery combinations occur at least four times each.
 They account for 54 apps. There are 19 recurring combinations altogether
@@ -149,11 +149,11 @@ or provider entry where the question remains open.
 | Pattern | Apps | Core or local | Interpretation |
 | --- | --- | --- | --- |
 | Attach and keep a profile | 125/125 | `browser.open_signin_browser` | Open the configured profile, then attach to the signed-in window. |
-| Watch for sign-in | 108/125 | `signin_watch.plan_for` | Panel only. The application still checks the page. |
-| Reopen on the provider | 69/125 | `tabs.on_its_site` | Supply a provider-specific way back. |
+| Watch for sign-in | 109/125 | `signin_watch.plan_for` | Panel only. The application still checks the page. |
+| Reopen on the provider | 70/125 | `tabs.on_its_site` | Supply a provider-specific way back. |
 | Require an existing tab | 33/125 | `tabs.on_its_site` | Stop without the required session. |
 | Local tab handling | 17/125 | Local | Check page ownership in the app. |
-| Address navigation | 100/125 | Local | Includes direct fallbacks and routes followed by a press. |
+| Address navigation | 101/125 | Local | Includes direct fallbacks and routes followed by a press. |
 | Control navigation | 26/125 | Local | The site supplies the labels, order and page checks. |
 | Start on the open page | 15/125 | Local | The person or a prior step has reached the right page. |
 
@@ -161,13 +161,13 @@ or provider entry where the question remains open.
 
 | Pattern | Apps | Core or local | Interpretation |
 | --- | --- | --- | --- |
-| HTML list | 72/125 | Local | Read rows, links or choices. A virtualized table may show only part of a list. |
+| HTML list | 73/125 | Local | Read rows, links or choices. A virtualized table may show only part of a list. |
 | JSON list | 51/125 | Local | Hear a list answer or ask for it from a known endpoint. |
 | GraphQL | 9/125 | Local | Check the operation and response shape, including continuation signals. |
 | Embedded page data | 2/125 | Local | Apple Store order data and Venmo layout evidence have different jobs. |
 | Calculated periods | 2/125 | Local | Enumerate possible statements by period and verify what exists. |
 | Multiple list sources | 15/125 | Local | Consult the individual source tags before choosing an example. |
-| Next page or offset | 40/125 | Local | Follow the pager or page number and check for repeated or missing rows. |
+| Next page or offset | 41/125 | Local | Follow the pager or page number and check for repeated or missing rows. |
 | Continuation token | 8/125 | Local | Use the returned cursor. Detect loops or incomplete replies. |
 | Year or date bounds | 39/125 | Local | Include each applicable period. A date in a title alone does not count. |
 | Expand history | 23/125 | Local | Press a control for additional rows. |
@@ -182,9 +182,9 @@ or provider entry where the question remains open.
 
 | Pattern | Apps | Core or local | Interpretation |
 | --- | --- | --- | --- |
-| File URL | 43/125 | Local | Use a file address from a row, response or validated route. |
+| File URL | 44/125 | Local | Use a file address from a row, response or validated route. |
 | Inside the page | 57/125 | Local | Use a page request or its own client. |
-| Separate request | 41/125 | Local | Request the bytes outside the page. Check destination and redirects. |
+| Separate request | 42/125 | Local | Request the bytes outside the page. Check destination and redirects. |
 | Capture an answer | 20/125 | Local | Keep document data from an answer associated with the action. |
 | Blob | 21/125 | Local | Take bytes from an in-memory object or a blob download. |
 | New tab or popup | 25/125 | Local | Correlate the tab with the action. Opening an ordinary navigation tab does not count. |
@@ -198,19 +198,19 @@ or provider entry where the question remains open.
 | Call deliver | 6/125 | `delivery.deliver` | Arm and run a trigger. |
 | Call place | 14/125 | `delivery.place` | Check and file bytes supplied by a route. |
 | Call render | 2/125 | `delivery.render` | Check the result of a drawing function. |
-| Local delivery | 98/125 | Local | A built route without these three calls may use capture or receipt_pdf. |
+| Local delivery | 99/125 | Local | A built route without these three calls may use capture or receipt_pdf. |
 
 ### Filing and identity
 
 | Pattern | Apps | Core or local | Interpretation |
 | --- | --- | --- | --- |
-| Progress and index | 119/125 | `storage` | JsonStore and CsvFile hold the records. The app decides when a key is done. |
+| Progress and index | 120/125 | `storage` | JsonStore and CsvFile hold the records. The app decides when a key is done. |
 | Purchase record | 14/125 | `models.Purchase` | Classify purchases and file receipts. |
 | Document record | 111/125 | `doc_types` | Read document rules and configured kinds, including shell declarations. |
 | Record-based name | 125/125 | `storage.build_pdf_filename` | Set the record fields before rendering a name. |
 | Occurrence key | 26/125 | Local | A position among alike documents is part of the key. |
 | Shared occurrence numbering | 26/125 | `keys` | Use stable_occurrences or told_apart. |
-| Validate a PDF | 119/125 | `receipt_pdf.validate_pdf` | An engine call is independent of which identity facts are checked. |
+| Validate a PDF | 120/125 | `receipt_pdf.validate_pdf` | An engine call is independent of which identity facts are checked. |
 | Declare expected facts | 20/125 | `identity.Identity` | Supply the facts that should identify this row. |
 | Compare rivals | 13/125 | `identity` | Build rivals or compare candidate rows explicitly. |
 | Check a receipt page | 6/125 | `page_check` | Check the address or page text before rendering. |
@@ -219,14 +219,14 @@ or provider entry where the question remains open.
 
 | Pattern | Apps | Core or local | Interpretation |
 | --- | --- | --- | --- |
-| List checkpoints | 119/125 | `listing.read_whole` | Record the start first. A stopped list stays distinct from a whole one. |
+| List checkpoints | 120/125 | `listing.read_whole` | Record the start first. A stopped list stays distinct from a whole one. |
 | Recheck before resuming | 23/125 | `listing.read_again_first` | A partial history may need a fresh listing. |
-| Resume saved work | 96/125 | `listing` | Honor an incomplete listing even after finishing known documents. |
-| Stop on a failed reread | 61/125 | `listing.read_again_stopped` | A list failure while taking a document can stop the run. |
+| Resume saved work | 97/125 | `listing` | Honor an incomplete listing even after finishing known documents. |
+| Stop on a failed reread | 62/125 | `listing.read_again_stopped` | A list failure while taking a document can stop the run. |
 | Stop after known rows | 21/125 | Local | The app has its own _stop_if_cut_short check. |
 | Raise ListNotRead directly | 2/125 | `run_reporting.ListNotRead` | Other apps can reach the same signal in core. |
-| Explicit expiry exception | 65/125 | Local | Provider-specific detection can distinguish a session failure from one refused document. |
-| No provider presses | 59/125 | Local | No run presses in the census or the documented no-press route. |
+| Explicit expiry exception | 66/125 | Local | Provider-specific detection can distinguish a session failure from one refused document. |
+| No provider presses | 58/125 | Local | No run presses in the census or the documented no-press route. |
 | Shared press checks | 41/125 | `pressing` | Direct calls only. The provider still defines acceptable actions. |
 | Defer unread messages | 6/125 | Local | Require evidence of prior reading or leave an unread item for the person. |
 | Avoid a marking call | 4/125 | Local | Keep away from a separate action that changes read status. |
@@ -237,7 +237,7 @@ or provider entry where the question remains open.
 | Documented read effect | 2/125 | Local | The provider can count a downloaded message as read. |
 | Unresolved read effect | 6/125 | Local | Check the provider notes before including unread entries. |
 | Positive empty result | 29/125 | Local | An empty answer or explicit empty state can finish discovery. |
-| Empty list stops | 16/125 | Local | An empty or absent list can stop this run. |
+| Empty list stops | 17/125 | Local | An empty or absent list can stop this run. |
 | Conditional empty result | 41/125 | Local | The evidence applies to a particular account, period, answer or screen. |
 | Warn and finish empty | 2/125 | Local | A warning can accompany a whole list with nothing to save. |
 | Signed-out check | 54/125 | Local | Signed-out detection without an explicit SessionExpired raise in app code. |
@@ -250,19 +250,19 @@ or provider entry where the question remains open.
 | Use blob_capture | 3/125 | `blob_capture` | Arm the page to keep bytes from an object URL. |
 | Use capture | 26/125 | `capture` | Take a download, tab, folder file or response, or fetch a file. |
 | Use failure | 125/125 | `failure` | Write a failure report at a stop. |
-| Use intake | 95/125 | `intake` | Read an answer or file under size or time limits. |
+| Use intake | 96/125 | `intake` | Read an answer or file under size or time limits. |
 | Use journal | 125/125 | `journal` | Create a journal for run steps and selector counts. |
 | Use not_shown | 15/125 | `not_shown` | Remember missing receipts across separate days. |
 | Use ready | 2/125 | `ready` | Wait until a page condition holds. |
 | Use recorder | 125/125 | `recorder` | Record steps after sign-in. |
 | Use redact | 73/125 | `redact` | Set private words or mask text directly. |
-| Use redirects | 17/125 | `redirects` | Check the destination on each redirect. |
-| Use refused | 32/125 | `refused` | Check a refused document against a new list. |
+| Use redirects | 18/125 | `redirects` | Check the destination on each redirect. |
+| Use refused | 33/125 | `refused` | Check a refused document against a new list. |
 | Use renaming | 125/125 | `renaming` | Review names or apply a rename. |
 | Use restore | 1/125 | `restore` | Preserve the page across a print operation. |
 | Use run_reporting | 125/125 | `run_reporting` | Report the run result to the panel. |
 | Use saved_copy | 125/125 | `saved_copy` | Protect a saved record when trying again. |
-| Use scope | 39/125 | `scope` | Pass a period filter to listing. |
+| Use scope | 38/125 | `scope` | Pass a period filter to listing. |
 | Use tabs | 108/125 | `tabs` | Check the tab with on_its_site before taking a file. |
 | Use urls | 119/125 | `urls` | Check a destination through is_safe_url. |
 | Use words | 125/125 | `words` | Get the provider vocabulary for shaped diagnostics. |
@@ -277,7 +277,7 @@ through `goto_documents`, while Citi can read a JSON list. “Address”
 covers reaching the page by URL even if the history then needs controls.
 A browser that can attach to a profile may still need the original tab.
 A sign-in plan uses address and title evidence only. Eleven built routes
-lack a plan. The six shells suppress it with `NOT_MAPPED`.
+lack a plan. The five shells suppress it with `NOT_MAPPED`.
 Check the actual list input. Costco's `fetch_history` reads HTML rows.
 Apple's `read_init_data` and Venmo's `window.__NEXT_DATA__` contribute
 different evidence. In Venmo the layout helps interpret the page.
@@ -599,7 +599,7 @@ independent of the technical columns.
 | `renaultbank` | 244 | Renault Bank direkt | banks | supported | reported | json | cursor, folders, multiple-accounts | page-fetch | local |
 | `republicservices` | 544 | Republic Services (trash and recycling) | bills | waiting | untested | html | selected-account, stop-if-more | direct-url, new-tab, request | place |
 | `robinhood` | 269 | Robinhood | investing | supported | limited | html | load-more, multiple-accounts | direct-url, download-event, request | local |
-| `rocketmortgage` | 189 | Rocket Mortgage | loans | shell | untested | shell | shell | shell | shell |
+| `rocketmortgage` | 271 | Rocket Mortgage | loans | waiting | limited | html | pages | direct-url, request | local |
 | `samsclub` | 162 | Sam's Club | shopping | shell | untested | shell | shell | shell | shell |
 | `santander` | 115 | Santander 1Plus Visa Card (Openbank Postbox) | banks | waiting | limited | html | stop-if-more | blob, download-event | local |
 | `santanderus` | 549 | Santander Bank | banks | supported | reported | html | multiple-accounts, pages | blob, download-event, new-tab, page-fetch, request | place |

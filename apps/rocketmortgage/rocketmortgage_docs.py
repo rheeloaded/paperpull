@@ -1,20 +1,22 @@
-"""Rocket Mortgage document downloader, a first shell for a tester (#387).
+"""Rocket Mortgage document downloader (#387).
 
 Usage:
     python rocketmortgage_docs.py --open-browser  open a sign-in window of its own
     python rocketmortgage_docs.py --login         check the connection to that browser
+    python rocketmortgage_docs.py --discover      list the documents, downloads nothing
+    python rocketmortgage_docs.py --pilot         download the newest few
+    python rocketmortgage_docs.py --all           download everything in scope
+    python rocketmortgage_docs.py --resume        carry on after a stop
     python rocketmortgage_docs.py --record        record your own path to a document
     python rocketmortgage_docs.py --diagnose      survey the open page (no downloads)
 
-NOT BUILT YET. This first build opens Rocket Mortgage's site for you to sign
-in, and lets Record and Diagnose watch the page you leave open. Discover,
-Pilot and Run All say it is not built yet and stop, Resume says nothing has
-been listed yet, and nothing is listed or downloaded. A recording of one
-trip to a document is what the real app is built from
-(docs/testing-a-provider.md).
+Sign in yourself and leave that tab open. The run opens Documents in a tab of
+its own, by the address of the site's own Documents link, reads its table
+page by page and asks for each PDF at the address its own link
+gives.
 
-READ-ONLY. This build presses nothing on Rocket Mortgage's pages. It never
-pays, transfers, submits a form or changes any account setting.
+READ-ONLY. It presses only that table's page arrows. It never pays,
+transfers, submits a form or changes any account setting.
 
 See the STATUS block in rocketmortgage_site.py for what is known.
 """
@@ -26,6 +28,7 @@ from paperpull_core import listing
 from paperpull_core import renaming
 from paperpull_core import saved_copy
 from paperpull_core import tabs
+from paperpull_core.closing_tabs import close_tab
 from paperpull_core.journal import Journal
 from paperpull_core.api_census import Requests
 from paperpull_core.run_reporting import (NEW_LIST_NOTE, NOTHING_OPENED, NOTHING_RECORDED,
@@ -37,19 +40,18 @@ import logging
 import random
 import re
 import sys
-import textwrap
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
 
-from paperpull_core import doc_types, receipt_pdf, scope
+from paperpull_core import doc_types, receipt_pdf
 from paperpull_core import browser as browser_launcher
 import rocketmortgage_site as site
 from paperpull_core.models import State
 from paperpull_core.keys import account_component as _account_component
 from paperpull_core.words import shape_tree, words_for, write_shaped
-from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, JsonStore, Paths,
+from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, JsonStore, OTHER, Paths,
                      atomic_write_text, build_pdf_filename, load_config,
                      now_iso, sanitize_component, unique_path)
 
@@ -68,12 +70,21 @@ def ask(prompt: str) -> str:
         raise SystemExit(3)
 
 
+def ask(prompt: str) -> str:
+    try:
+        return input(prompt)
+    except EOFError:
+        print("\nNo interactive console available to answer a required prompt.")
+        print("Run this from a real console window (use the .bat files).")
+        raise SystemExit(3)
+
+
 class Document:
     """One Rocket Mortgage document."""
 
     def __init__(self, title="", category="", summary="", date="", period="",
                  href="", row_index=-1, confidence="", account="",
-                 date_text="", document_id="", occurrence=0, **kw):
+                 date_text="", document_id="", **kw):
         self.title = title
         self.account = account
         self.category = category
@@ -82,7 +93,6 @@ class Document:
         self.period = period
         self.date_text = date_text  # the row's raw date string, for re-matching
         self.document_id = document_id
-        self.occurrence = occurrence    # nth document with this title, date and account
         # Sticky "was successfully downloaded at least once" marker. Once set,
         # the document is never re-downloaded even if you delete the PDF (e.g.
         # after importing it into paperless-ngx).
@@ -100,13 +110,10 @@ class Document:
 
     @property
     def key(self) -> str:
-        """Category, date, title and account. One Rocket Mortgage sign-in can
-        hold more than one loan, whose documents can share a day, so
-        the account is what tells one from another.
-        Which id, if any, a document carries, and how two of one account
-        and one day are told apart, wait on the recording, so neither is
-        keyed on yet. Nothing is listed in this first build, so no key
-        has been written."""
+        """The site's own id for it (rocketmortgage_site.collect_documents),
+        which keeps two of one name and day apart."""
+        if self.document_id:
+            return f"id:{self.document_id}"
         acct = _account_component(sanitize_component(self.account or ""))
         return f"{self.category}:{self.date}:{sanitize_component(self.title)[:60]}:{acct}"
 
@@ -144,11 +151,18 @@ class App:
         self.index_csv = CsvFile(self.paths.document_index_csv,
                                  DOCUMENT_INDEX_COLUMNS, self.paths.backups, once=True)
         self.rules = doc_types.load_rules()
+        if self.config.get("document_types") == [OTHER]:
+            # The first shell wrote only this kind in every config, before
+            # any kind was known, so it is no choice of the person's.
+            self.config["document_types"] = [doc_types.STATEMENT, doc_types.TAX]
 
+        self._listed = None     # ids of the list this run read
         self._pw = None
         self._browser = None
         self._context = None
         self._work_page = None
+        self._documents_tab = None      # one this run opened, closed at its end
+        self._documents_at = ""         # kept in memory only, it names the loan
         self._cdp_mode = False
         self.stats = {
             "mode": "", "started": now_iso(), "ended": "",
@@ -214,7 +228,8 @@ class App:
             # "provider.com.phish.example".
             live = [p for p in ctx.pages if not p.is_closed()]
             mine = [p for p in live if site.is_safe_url(p.url or "")]
-            self._work_page = tabs.pick(ctx, mine,
+            documents = [p for p in mine if site.is_documents_url(p.url or "")]
+            self._work_page = tabs.pick(ctx, documents or mine,
                                         site.looks_signed_out, self.config.get("cdp_url"))
         else:
             self._work_page = ctx.pages[0] if ctx.pages else ctx.new_page()
@@ -225,7 +240,11 @@ class App:
     def close(self):
         try:
             if self._cdp_mode:
-                pass  # never close the user's own signed-in tab
+                # Never the person's own signed-in tab, only the one this
+                # run opened Documents in. Left open, a later run could read
+                # its old list.
+                if self._documents_tab is not None:
+                    close_tab(self._documents_tab)
             elif self._context:
                 self._context.close()
         except Exception:
@@ -236,6 +255,7 @@ class App:
         except Exception:
             pass
         self._pw = self._browser = self._context = self._work_page = None
+        self._documents_tab = None
 
     # -- session safety ----------------------------------------------------
 
@@ -264,15 +284,6 @@ class App:
                 print("Then press Resume here to carry on from where this stopped.")
                 raise SystemExit(0)
 
-    def not_built(self, e: Exception) -> None:
-        """Say that this first build reads nothing, and stop the run as one
-        that stopped, never as a clean run that found nothing. Nothing was
-        asked of Rocket Mortgage's pages (rocketmortgage_site.NotBuilt)."""
-        print()
-        for line in textwrap.wrap(str(e) or site.NOT_BUILT, width=72):
-            print(line)
-        raise SystemExit(0)
-
     # -- commands ----------------------------------------------------------
 
     def cmd_open_browser(self):
@@ -293,15 +304,12 @@ class App:
             raise SystemExit(NOTHING_OPENED)
         print(f"Opened a sign-in browser on port {port} ({name}).")
         print(f"Profile: {profile}")
-        # This first build downloads nothing, so the step after signing in
-        # is a recording of one trip to a document.
-        print("Sign in, keep the window OPEN, then")
-        print(f"{after_sign_in(record=True)}, and click your way to one document.")
+        print("Sign in and keep the window OPEN. The run finds Documents by")
+        print("itself. If it does not start once you are signed in,")
+        print(f"{after_sign_in()}.")
 
     def cmd_login(self):
-        """What the browser shows, and never a claim of a session. This first
-        build knows no shape of a signed-in Rocket Mortgage page, so it can
-        name a sign-in page or a check, and otherwise says it cannot tell."""
+        """What the browser shows, and whether the Documents list answers."""
         print("Checking the connection to your Rocket Mortgage browser...\n")
         page = self.page()
         if not site.is_safe_url(page.url or "") and tabs.is_own(page):
@@ -318,11 +326,15 @@ class App:
             print("Connected, and the tab shows a sign-in page. Sign in there")
             print("yourself, answer any code it sends, and keep the window OPEN.")
         else:
-            print("Connected to the browser, on Rocket Mortgage's site. This first build")
-            print("does not read your accounts yet, so it cannot tell whether you are")
-            print("signed in. If the window shows your accounts, open the page with")
-            print(f"your documents, then {after_sign_in(record=True)}, and click")
-            print("your way to one.")
+            ok = site.list_ready(page)
+            if ok:
+                print("Success, the Documents list answered. Keep the window open.")
+            elif site.documents_address(page):
+                print("Connected, and the page has a Documents link, which a run")
+                print("follows by itself. Keep the window open.")
+            else:
+                print("Connected, but the page has no Documents link. Sign in, wait")
+                print("for your mortgage to show, then run Login again.")
         self.close()
 
     def _in_scope(self, doc: Document) -> bool:
@@ -341,20 +353,21 @@ class App:
         return True
 
     def _record_document(self, d: dict) -> int:
-        """Record one listed document {title, date, account}. Returns 1 if new.
-        Nothing reaches here until collect_documents is built."""
-        title = re.sub(r"\s+", " ", (d.get("title") or "")).strip() or "Statement"
+        """Record one listed document. Returns 1 if new."""
+        title = d["title"]
         if doc_types.should_skip(title, self.rules):
             self.stats["skipped_out_of_scope"] += 1
             return 0
         category, summary, confidence = doc_types.classify_document(title, self.rules)
+        if category != doc_types.TAX and "tax" in d["group"].lower().split():
+            category, summary = doc_types.TAX, "Tax Document"
+        elif category not in (doc_types.STATEMENT, doc_types.TAX):
+            category = OTHER
         if not doc_types.wanted(category, self.config):
             self.stats["skipped_out_of_scope"] += 1
             return 0
-        doc = Document(title=title, category=category, summary=summary,
-                       date=(d.get("date") or "").strip(), confidence=confidence,
-                       account=re.sub(r"\s+", " ", (d.get("account") or "")).strip(),
-                       href=d.get("href", ""))
+        doc = Document(title=title, category=category, summary=summary, date=d["date"],
+                       confidence=confidence, account=d["account"], document_id=d["document_id"])
         if self.discovery.get(doc.key) is not None:
             return 0
         rec = doc.to_dict()
@@ -366,16 +379,18 @@ class App:
         # A listing that stops on the way, however it stops, is noted as one
         # that stopped, for Resume (paperpull_core.listing).
         listing.started(self)
-        # The browser is attached as every Discover attaches it, so a run
-        # with none open says to sign in first. No tab is opened, read or
-        # pressed. This first build cannot read the list, so it says so and
-        # stops here (rocketmortgage_site.NotBuilt), and the list is never noted whole.
-        self.browser()
+        page = self._on_its_site()
+        self.check_session(page)
         try:
-            raw = site.collect_documents(None, keep=scope.period_filter(self.args, self.config),
-                                         config=self.config)
-        except site.NotBuilt as e:
-            self.not_built(e)
+            raw = site.collect_documents(page)
+        except site.SessionExpired:
+            print("Rocket Mortgage signed out before the Documents list could be read.")
+            raise SystemExit(0)
+        except site.ListStopped:
+            self.write_failure("read the documents list", "the documents list could not be read whole")
+            print(f"Rocket Mortgage's list was not read. {site.last_stop()}")
+            raise SystemExit(0)
+        self._listed = {d["document_id"] for d in raw}
         n_new = 0
         for d in raw:
             n_new += self._record_document(d)
@@ -384,12 +399,24 @@ class App:
         # from it call the run finished (paperpull_core.listing).
         listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
+        if not quiet:
+            print(f"\nThe whole Documents list was read, {len(raw)} document(s).")
+            counts = {}
+            for v in self.discovery.data.values():
+                if v.get("document_id") in self._listed:
+                    counts[v["category"]] = counts.get(v["category"], 0) + 1
+            for kind, n in sorted(counts.items()):
+                print(f"  {kind}: {n}")
+            if self.stats["skipped_out_of_scope"]:
+                print(f"  Left out, of a kind not chosen: {self.stats['skipped_out_of_scope']}")
         return n_new
 
     def _select(self, limit: Optional[int] = None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]
         docs = [d for d in docs if self._in_scope(d)]
-        docs.sort(key=lambda d: d.date or "0000", reverse=True)
+        if self._listed is not None:
+            docs = [d for d in docs if d.document_id in self._listed]
+        docs.sort(key=lambda d: (d.date or "0000", d.document_id), reverse=True)
         limit = limit if limit is not None else self.args.max_docs
         return docs[:limit] if limit else docs
 
@@ -421,12 +448,35 @@ class App:
     # -- processing --------------------------------------------------------
 
     def _on_its_site(self):
-        """The tab the next document is taken in, on Rocket Mortgage's own
-        site and never a tab of another site. How the site keeps a session is
-        not known yet, so no page is opened by its address, and with no tab
-        of the person's on the site the run stops and says so
-        (tabs.on_its_site)."""
-        return tabs.on_its_site(self, site.is_safe_url, "Rocket Mortgage", None)
+        """A tab on Documents. The person's own when they left one there, and
+        otherwise one this run opens."""
+        self._leave_their_tab()
+        return tabs.on_its_site(self, site.is_documents_url, "Rocket Mortgage",
+                                open_documents=self._open_documents)
+
+    def _leave_their_tab(self) -> None:
+        """Where the person's tab is on another page of the site, a tab of the
+        run's own to work in, and the address of the Documents link on their
+        page. Their tab is read for that link and never moved."""
+        self._documents_at = ""
+        page = self.page()
+        if (tabs.is_own(page) or not tabs.on_site(page, site.is_safe_url)
+                or site.is_documents_url(page.url or "")):
+            return
+        self.check_session(page)
+        self._documents_at = site.documents_address(page)
+        if not self._documents_at:
+            tabs.stop(self, [
+                "No Documents link was found on your Rocket Mortgage page.",
+                "Sign in there if it asks, wait for your mortgage to show, and "
+                "run this again. If it stops here again, open Documents in "
+                "that tab first.",
+            ])
+        self._work_page = tabs.new_tab(self.browser())
+
+    def _open_documents(self, tab) -> None:
+        self._documents_tab = tab
+        site.open_documents(tab, self._documents_at)
 
     def process(self, docs: List[Document], dry_run: bool = False):
         for i, doc in enumerate(docs, 1):
@@ -453,9 +503,6 @@ class App:
             except KeyboardInterrupt:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
-            except site.NotBuilt as e:
-                # Every document would say the same, so the run stops here.
-                self.not_built(e)
             except site.SessionExpired:
                 # Already explained by download_one. Stop rather than grind
                 # through the rest producing empty "manual review" entries.
@@ -464,15 +511,34 @@ class App:
                 # reports as a run that stopped. A return here finished
                 # the run clean, with documents still to download.
                 raise SystemExit(0)
+            except site.ListStopped:
+                # Every document after it reads the same list, so the run
+                # stops, with nothing recorded against this one.
+                self.write_failure("read the documents list again",
+                                   "the documents list could not be read whole")
+                listing.read_again_stopped(self, f"Rocket Mortgage's list was not read. {site.last_stop()}")
             except Exception as e:
-                log.error("Document download failed (%s)", type(e).__name__)
-                self._record(doc, State.FAILED, notes=str(e))
+                kind = failure.error_kind(e)
+                log.error("Document download failed (%s)", kind)
+                self._record(doc, State.FAILED, notes=kind)
                 self.stats["failed"] += 1
             self._delay()
 
+    # What site.last_refusal() is recorded as, the failure file's step and
+    # its reason.
+    _REFUSED = {
+        "refused": ("Rocket Mortgage refused this document's PDF",
+                    "fetch the document pdf", "the document pdf was refused"),
+        "unreadable": ("What arrived was not a PDF",
+                       "read the document pdf", "what arrived was not a pdf"),
+        "wrong": ("The PDF was another document's",
+                  "check the document pdf", "the pdf was another document's"),
+        "": ("Could not capture the document PDF",
+             "capture the document", "the document would not render"),
+    }
+
     def download_one(self, page, doc: Document, filename: str):
-        """Download one document PDF straight to its final path. This first
-        build has no way to, and site.download_document says so."""
+        """Download one document PDF straight to its final path."""
         self.check_session(page)
         folder = self.paths.folder_for(doc.category)
         # The last of the document id, used only if the name is taken.
@@ -481,9 +547,7 @@ class App:
         if out_path.name != filename:
             self.stats["duplicate_filenames"] += 1
         try:
-            saved = site.download_document(page, doc.title, doc.date, out_path,
-                                           occurrence=doc.occurrence,
-                                           account=doc.account)
+            saved = site.download_document(page, doc.document_id, out_path)
         except site.SessionExpired:
             print("\n  !! Rocket Mortgage answered with a sign-in page instead of a document.")
             print("     Your session has expired. Sign in again in the open")
@@ -491,12 +555,15 @@ class App:
             self.stats["session_expired"] = 1
             raise
         if not saved:
-            self._record(doc, State.FAILED,
-                         notes="Could not capture the document PDF")
+            note, step, reason = self._REFUSED.get(site.last_refusal(), self._REFUSED[""])
+            if site.last_refusal() == "wrong":
+                # Which puts the run's other documents in doubt too (run_reporting).
+                self.stats["wrong_document"] = self.stats.get("wrong_document", 0) + 1
+            self._record(doc, State.FAILED, notes=note)
             self._write_row(doc, "Capture failed", State.FAILED.value)
-            self.write_failure('capture the document', 'the document would not render')
+            self.write_failure(step, reason)
             self.stats["failed"] += 1
-            print("  Could not capture this document. Nothing was saved, and the next run tries it again.")
+            print(f"  {note}. Nothing was saved, and the next run tries it again.")
             return
 
         doc.pdf_path, doc.pdf_filename = str(out_path), out_path.name
@@ -620,9 +687,14 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
+        if mode_name == "all" and not self.args.yes:
+            kinds = ", ".join(self.config.get("document_types", []))
+            print(f"This downloads ALL available Rocket Mortgage documents ({kinds}).")
+            print("Type YES to continue:")
+            if ask("> ").strip().upper() != "YES":
+                print("Aborted. (Run the pilot first if you haven't: --pilot)")
+                return
         self.stats["mode"] = mode_name
-        # Not built, so there is nothing to ask YES for. Discover says so
-        # and stops before anything is asked of the browser.
         self.cmd_discover()
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
@@ -630,9 +702,8 @@ class App:
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
-        # Resume reads no list of its own. This first build never lists, so
-        # with nothing listed it says so and stops as a run that stopped,
-        # and Pilot then says it is not built yet (paperpull_core.listing).
+        # Carries on from the saved list. A PDF's address is never saved, so
+        # the first document reads the list again (download_document).
         docs, waiting = listing.resume_batch(self)
         listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting)
 
@@ -763,13 +834,15 @@ class App:
                 # parts are ordinary words on the fixed list.
                 site.set_private_words([self.config.get("owner", "")])
                 info["challenge"] = site.detect_security_challenge(page)
-                info["mapped"] = not getattr(site, "NOT_MAPPED", "")
-                # The page the person left open, read and nothing else. Nothing
-                # is followed or pressed (rocketmortgage_site.survey).
+                # The page the person left open, read and nothing else
+                # (rocketmortgage_site.survey).
                 info["survey"] = site.survey(page)
                 try:
-                    info["collected"] = len(site.collect_documents(page))
-                except Exception as e:
+                    # Listed where a run lists, in a tab of its own when the
+                    # person's is not on Documents. One that cannot be opened
+                    # stops a run (SystemExit) and here is a count of none.
+                    info["collected"] = len(site.collect_documents(self._on_its_site()))
+                except (Exception, SystemExit) as e:
                     # A count of none, and the error under a key of its own, so a
                     # report made on a sign-in page reads as one that collected
                     # nothing (test_diagnose_counts_what_it_collected).
@@ -797,11 +870,6 @@ class App:
         print(f"Pages surveyed: {len(pages)}   "
               f"on the provider's site: {sum(1 for p in pages if p.get('on_site'))}")
         print(f"Documents listed: {shape_tree(info.get('collected', '?'), words)}")
-        # Fixed words, as the census of what Diagnose prints reads any
-        # answer of a core function as a page's.
-        print("This first build lists nothing yet. A recording of one trip to a")
-        print("document is what it needs, Record steps in the panel (More, then")
-        print("Get help), or the record command in a terminal.")
 
     def cmd_record(self):
         """Record the path a person takes to a document, so this app can be
@@ -867,17 +935,17 @@ class App:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         description="Local supervised Rocket Mortgage document downloader "
-                    "(read-only, not built yet)")
+                    "(read-only)")
     for name, help_text in [
             ("login", "check the connection to your browser"),
-            ("discover", "not built yet, says so and stops"),
-            ("pilot", "not built yet, says so and stops"),
-            ("all", "not built yet, says so and stops"),
-            ("resume", "nothing is listed yet, says so and stops"),
+            ("discover", "list the documents, downloads nothing"),
+            ("pilot", "download the newest few, for you to check"),
+            ("all", "download every document in scope"),
+            ("resume", "carry on with what is left"),
             ("verify", "re-validate every saved PDF"),
             ("rename", "rename downloaded files to this app's current naming"),
             ("diagnose", "survey the open page (no downloads, nothing pressed)"),
-            ("record", "record your own path to a document, so this app can be built (downloads nothing)"),
+            ("record", "record your own path to a document, so this app can be repaired (downloads nothing)"),
             ]:
         ap.add_argument(f"--{name}", action="store_true", help=help_text)
     ap.add_argument("--apply", action="store_true",

@@ -138,6 +138,15 @@ The `.gitignore` already blocks all of the following. Do not override it.
     together with that invoice and the tab went to (a trust placed in that
     service, since the storage is matched by shape), and
     closes the tab and deletes the file of any download the press began.
+    Rocket Mortgage presses only the next and previous arrows of its
+    Documents table, found in the one navigation strip beside that table.
+    Every label an arrow carries has to pass `is_safe_control()`, and one in
+    a form, or one that is a link to any other page, is refused. When your tab
+    is on another page of the site the run reads the address of that page's
+    own Documents link, never pressing it, and opens it in a tab of its own.
+    Each PDF is asked for with the window's cookies only at an address of one
+    of the two recorded forms, `https` on `rocket.com`, for the one loan the
+    list shows, following no redirect.
     Best Buy presses only its year menu and a year in it. Bank of America
     presses only the Statements heading of its statements page, a button
     whose whole name is Statements and which says it is shut, when the page
@@ -276,7 +285,7 @@ The `.gitignore` already blocks all of the following. Do not override it.
     Discover Bank, DKB, E-ZPass Virginia, FedEx, Fidelity, Fidelity Direct, Gap, GitHub,
     Home Depot, Huntington Bank, ING, Invest529, IRS, Kroger, Lowe's, Marin Water, MBNA, MILITARY STAR, myPay,
     NetBenefits, NW Natural, Office Depot, Optum Bank, ottonova, Paylocity, Poppins Payroll, Portland General Electric,
-    Progressive, Raisin, Renault Bank direkt, Rocket Mortgage,
+    Progressive, Raisin, Renault Bank direkt,
     Sam's Club, Scalable Capital, Schwab, SDG&E, Sonic, Stripe, Strike, Trade Republic, TSP, Tualatin Water, Uber, Ubiquiti Store, UKG, UPS,
     Verizon Mobile and Ziply Fiber) open the provider's
     pages by their address and read them, or ask for the same lists and

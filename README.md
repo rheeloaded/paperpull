@@ -88,8 +88,8 @@ signed installer and automatic updates. Or download it free from the
 is held back from the free build. See [Support](#support).
 
 One hundred three providers are supported today.
-Nineteen more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
-Hanseatic Bank, Republic Services, comdirect, AOK, CHECK24, BW-Bank, norisbank, WelcomeLink and Municipal Online Payments, are built and
+Twenty more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
+Hanseatic Bank, Republic Services, comdirect, AOK, CHECK24, BW-Bank, norisbank, WelcomeLink, Municipal Online Payments and Rocket Mortgage, are built and
 waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/28),
 [#45](https://github.com/rheeloaded/paperpull/issues/45),
 [#53](https://github.com/rheeloaded/paperpull/issues/53),
@@ -106,15 +106,15 @@ waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/2
 [#173](https://github.com/rheeloaded/paperpull/issues/173),
 [#294](https://github.com/rheeloaded/paperpull/issues/294),
 [#456](https://github.com/rheeloaded/paperpull/issues/456),
-[#462](https://github.com/rheeloaded/paperpull/issues/462), Trade Republic and Raisin have no issue yet), and CIBC,
-MBNA, Progressive, Office Depot, Sam's Club, Rocket Mortgage, Huntington Bank
+[#462](https://github.com/rheeloaded/paperpull/issues/462),
+[#387](https://github.com/rheeloaded/paperpull/issues/387), Trade Republic and Raisin have no issue yet), and CIBC,
+MBNA, Progressive, Office Depot, Sam's Club, Huntington Bank
 and 1&1 are first shells waiting for a tester to Record a trip to a document
 ([#204](https://github.com/rheeloaded/paperpull/issues/204),
 [#205](https://github.com/rheeloaded/paperpull/issues/205),
 [#369](https://github.com/rheeloaded/paperpull/issues/369),
 [#370](https://github.com/rheeloaded/paperpull/issues/370),
 [#371](https://github.com/rheeloaded/paperpull/issues/371),
-[#387](https://github.com/rheeloaded/paperpull/issues/387),
 [#421](https://github.com/rheeloaded/paperpull/issues/421),
 [#306](https://github.com/rheeloaded/paperpull/issues/306)):
 
@@ -212,7 +212,7 @@ and 1&1 are first shells waiting for a tester to Record a trip to a document
 | [`renaultbank`](apps/renaultbank) | Renault Bank direkt | Germany | Statements, tax documents, confirmations and other Postfach and archive documents, and the PDF attachments of messages | **Contributed by [@MelleD](https://github.com/MelleD), run on the contributor's own account** ([#212](https://github.com/rheeloaded/paperpull/pull/212)). The Postfach's own API from inside the page, nothing clicked. An archive document and a message attachment were saved, and a whole run has not been reported yet. Requested in [#172](https://github.com/rheeloaded/paperpull/issues/172) |
 | [`republicservices`](apps/republicservices) | Republic Services (trash and recycling) | United States | Monthly invoices | **Untested, built from [@crazyhorse90210](https://github.com/crazyhorse90210)'s recording without an account. Have one? [Help test it](apps/republicservices/README.md#help-test-it-no-programming-needed)** Reads the invoices the open invoices page shows, and presses only each invoice's own number link, taking the PDF from the tab it opens and checking it against every listed invoice. Requested in [#286](https://github.com/rheeloaded/paperpull/issues/286) |
 | [`robinhood`](apps/robinhood) | Robinhood | United States | Account statements, tax docs | "View More" pagination |
-| [`rocketmortgage`](apps/rocketmortgage) | Rocket Mortgage | United States | None yet | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/rocketmortgage/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in so Record can follow one trip to a document. Requested in [#387](https://github.com/rheeloaded/paperpull/issues/387) |
+| [`rocketmortgage`](apps/rocketmortgage) | Rocket Mortgage | United States | Statements, tax forms | **Untested beyond one account. Have a mortgage there? [Help test it](apps/rocketmortgage/README.md#help-test-it-no-programming-needed)** Monthly statements, escrow analyses and 1098s, one loan per sign-in. Requested in [#387](https://github.com/rheeloaded/paperpull/issues/387) |
 | [`samsclub`](apps/samsclub) | Sam's Club | United States | Receipts | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/samsclub/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in and nothing more, so Record can follow one trip to one receipt. Requested in [#371](https://github.com/rheeloaded/paperpull/issues/371) |
 | [`santander`](apps/santander) | Santander 1Plus Visa Card (Openbank) | Germany | Card statements and other Postbox PDFs | **Untested beyond the contributor's own account.** Contributed by [@MelleD](https://github.com/MelleD) ([#279](https://github.com/rheeloaded/paperpull/pull/279)). A download may mark an unread document read at the bank. Each row's own download button in Postbox, Alle Dokumente, taken once its date, title and card match the list. Requested in [#177](https://github.com/rheeloaded/paperpull/issues/177) |
 | [`santanderus`](apps/santanderus) | Santander Bank | United States | Mortgage statements and tax forms, checking and savings statements | **Run in full on the contributor's own account.** Opens both statements pages by address and presses only each statement's own ID or PDF icon and the list's page arrows. One account so far. For the German Santander card, use `santander` |
@@ -1127,9 +1127,9 @@ and [SECURITY.md](SECURITY.md).
 ## Status & roadmap
 
 - ✅ All **one hundred thirty** apps pass their tests, the one hundred three that are
-  supported, the nineteen still waiting for a tester and the CIBC, MBNA,
-  Progressive, Office Depot, Sam's Club, Rocket Mortgage, Huntington Bank and
-  1&1 shells, 71,253 of them
+  supported, the twenty still waiting for a tester and the CIBC, MBNA,
+  Progressive, Office Depot, Sam's Club, Huntington Bank and
+  1&1 shells, 71,334 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).

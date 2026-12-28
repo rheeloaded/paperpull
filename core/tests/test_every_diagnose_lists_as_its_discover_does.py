@@ -501,8 +501,6 @@ EXEMPT = {
     ("oneandone", "collect_documents", "config"): (SHELL, lambda: _shell_unbuilt("oneandone")),
     ("progressive", "collect_documents", "keep"): (SHELL, lambda: _shell_unbuilt("progressive")),
     ("progressive", "collect_documents", "config"): (SHELL, lambda: _shell_unbuilt("progressive")),
-    ("rocketmortgage", "collect_documents", "keep"): (SHELL, lambda: _shell_unbuilt("rocketmortgage")),
-    ("rocketmortgage", "collect_documents", "config"): (SHELL, lambda: _shell_unbuilt("rocketmortgage")),
     ("samsclub", "collect_documents", "keep"): (SHELL, lambda: _shell_unbuilt("samsclub")),
     ("samsclub", "collect_documents", "config"): (SHELL, lambda: _shell_unbuilt("samsclub")),
     ("venmo", "collect_download_docs", "floor"): (
@@ -518,7 +516,7 @@ EXEMPT = {
 NAMED = {"netbenefits", "invest529", "amazonvisa", "dkb", "direkt1822", "renaultbank",
          "affirm", "fairfaxwater", "consorsbank", "hanseatic", "fidelity", "fidelitydirect", "sparkassepc", "ing",
          "redcard", "irs", "venmo", "apple", "uber", "cibc", "mbna", "scalable",
-         "progressive", "officedepot", "rocketmortgage", "samsclub", "huntington", "oneandone",
+         "progressive", "officedepot", "samsclub", "huntington", "oneandone",
          "republicservices"}
 # The apps whose report lists through a function its run reaches only
 # inside the site module, read by the setting that function takes.

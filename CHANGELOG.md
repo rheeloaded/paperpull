@@ -9,6 +9,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- **Rocket Mortgage, monthly statements, escrow analyses and 1098s, untested
+  beyond one account (#387).** It was a first shell and downloads now. After
+  you sign in, the run finds Documents from the site's own menu and opens it in
+  a tab of its own. It reads every page of the list, checks it against the total
+  the page shows, and presses only that list's arrows. Notices and closing
+  packages are left out unless you choose Other Document. A list it cannot read
+  whole, or one with a second loan, stops the run. Run on one account with one
+  loan.
+
 ### Fixed
 
 - Poppins Payroll saves the setup forms (SS-4, 2848, IL-2848 and the Illinois

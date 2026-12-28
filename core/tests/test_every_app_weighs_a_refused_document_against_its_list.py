@@ -123,6 +123,7 @@ MENDED = {
     ("nwnatural", "download_bill"): "_fetch",
     ("poppins", "download_document"): "signed_out",
     ("portlandgeneral", "download_bill"): "_fetch",
+    ("rocketmortgage", "download_document"): "_fetch",
     ("scalable", "document_bytes"): "_ask_file",
     ("scalable", "trade_document_bytes"): "_ask_file",
     ("sdge", "download_bill"): "_fetch",

@@ -20,24 +20,30 @@ def test_the_folders_and_categories_are_what_the_index_expects():
     assert storage.SPEC.provider == "Rocket Mortgage"
     assert [f.name for f in storage.SPEC.folders
             if not f.name.startswith(("Backups", "Logs", "Diagnostics", "Manual"))] == \
-        ['Documents']
-    assert storage.SPEC.routes == {}
-    assert storage.SPEC.default_route == "mortgage_documents"
+        ['Statements', 'Tax Documents', 'Other Documents']
+    assert storage.SPEC.routes == {"Statement": "statements", "Tax Document": "tax_documents"}
+    assert storage.SPEC.default_route == "other_documents"
 
 
-def test_an_install_starts_with_the_shells_document_defaults():
-    every = [storage.OTHER]
+def test_an_install_starts_with_statements_and_tax_documents():
+    every = ["Statement", "Tax Document"]
     template = json.loads((APP / "config.example.json").read_text(encoding="utf-8"))
     assert template["document_types"] == every
     assert storage.SPEC.config_defaults["document_types"] == every
     assert template["cdp_url"] == "http://127.0.0.1:9347"
 
 
-@pytest.mark.parametrize("title", ["Document", "Account Correspondence"])
-def test_titles_classify(title):
+@pytest.mark.parametrize("title,kind,summary", [
+    ("December mortgage statement", "Statement", "Monthly Statement"),
+    ("Escrow analysis statement", "Statement", "Escrow Analysis"),
+    ("1098 (Rocket Mortgage)", "Tax Document", "1098 Tax Form"),
+    ("Federal privacy notice", "Other Document", "Document"),
+    ("Account Correspondence", "Other Document", "Document"),
+])
+def test_titles_classify(title, kind, summary):
     rules = doc_types.load_rules()
-    got = doc_types.classify_document(title, rules)
-    assert (got[0], got[1]) == ("Other Document", "Document")
+    assert doc_types.classify_document(title, rules)[:2] == (kind, summary)
+    assert not doc_types.should_skip(title, rules)
 
 
 @pytest.mark.parametrize("name", [
@@ -74,6 +80,18 @@ def test_a_control_that_names_no_document_is_refused(name):
     assert not site.is_safe_control(name)
 
 
+@pytest.mark.parametrize("name", ["Next", "Next page", "Go to next page", "Previous page",
+                                  "Go to previous page"])
+def test_the_lists_own_arrows_are_safe(name):
+    assert site.is_safe_control(name)
+
+
+@pytest.mark.parametrize("name", ["Next step", "Next payment", "Next: pay", "Go to payments page",
+                                  "Continue to next page and submit"])
+def test_no_other_next_is_safe(name):
+    assert not site.is_safe_control(name)
+
+
 def test_a_verb_stem_inside_another_word_is_not_a_refusal():
     assert site.is_safe_control("Credit documents")  # "edit" inside "Credit"
 
@@ -97,7 +115,7 @@ def test_only_the_two_rocket_domains_and_their_subdomains_are_allowed():
 
 def test_the_sign_in_opens_the_front_page_the_request_names():
     """The request names the provider's front page, and the person presses its
-    own Sign in link. Where that leads waits on a recording."""
+    own Sign in link."""
     assert site.URLS["login"] == "https://www.rocket.com/"
     assert "/login" in site.LOGIN_URL_MARKERS
     assert site.is_safe_url(site.URLS["login"]) and site.is_safe_url(site.URLS["home"])

@@ -55,7 +55,7 @@ def _rows():
 
 SHELLS = {
     "cibc", "huntington", "mbna", "officedepot", "oneandone", "progressive",
-    "rocketmortgage", "samsclub",
+    "samsclub",
 }
 
 
