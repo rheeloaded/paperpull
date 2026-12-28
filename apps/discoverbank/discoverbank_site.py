@@ -12,9 +12,8 @@ SAFETY (this is a banking deposit account):
   generated. It must NEVER activate any control that pays a bill, sets up
   autopay, moves money, transfers funds, deposits checks, orders checks,
   freezes or replaces a debit card, closes an account, or changes any setting.
-  The one control it presses is the keep-alive button of Discover's
-  inactivity dialog, by its whole name (is_keep_alive), and FORBIDDEN_CONTROL_RE
-  refuses anything more in that name. Dropdowns are controls too, and
+  A run presses nothing at all. While Discover's inactivity dialog shows, the
+  run stops (_stop_for_session_prompt). Dropdowns are controls too, and
   MONEY_CONTROL_RE and is_forbidden_control_context, which Diagnose uses to
   read Checking/Savings account options, refuse payment/transfer widgets.
   No dropdown is ever chosen.
@@ -33,6 +32,7 @@ from paperpull_core.urls import join as join_url
 
 from paperpull_core import shared_folder
 from paperpull_core import intake
+from paperpull_core import session_prompt
 from paperpull_core.urls import host_matches, host_of, where_it_leads
 from paperpull_core import controls as _controls
 from paperpull_core.controls import SETTINGS_CONTROL_RE
@@ -316,40 +316,9 @@ def detect_security_challenge(page) -> Optional[str]:
 
 
 
-# The keep-alive button of Discover's inactivity dialog, by its whole name.
-# It is the one control a run presses. A run asks only from inside the page,
-# which a page's inactivity timer need not count as anybody being there, and
-# a dialog nobody answers signs the tab out partway through a long run.
-KEEP_ALIVE_RE = re.compile(
-    r"^\s*(i['’]?m\s+still\s+here|stay\s+(signed|logged)\s+in|"
-    r"continue\s+session|keep\s+me\s+(signed|logged)\s+in)\s*[.!]?\s*$", re.I)
-
-
-def is_keep_alive(label: str) -> bool:
-    """Whether a button's whole name is the inactivity dialog's keep-alive,
-    and says nothing the blocklist refuses."""
-    label = re.sub(r"\s+", " ", label or "").strip()
-    return bool(KEEP_ALIVE_RE.fullmatch(label)) and not FORBIDDEN_CONTROL_RE.search(label)
-
-
-def dismiss_timeout(page) -> None:
-    """Discover shows an inactivity dialog with a keep-alive button. Pressing
-    it only keeps the session, and moves no money and changes no setting.
-    Only a visible button whose whole name is a keep-alive is pressed, and
-    anything else in that dialog, Log out among them, is left as it is."""
-    try:
-        c = page.get_by_role("button", name=KEEP_ALIVE_RE)
-        for i in range(min(c.count(), 4)):
-            button = c.nth(i)
-            if not button.is_visible():
-                continue
-            if not is_keep_alive(button.inner_text(timeout=1000) or ""):
-                continue
-            button.click()
-            page.wait_for_timeout(1000)
-            return
-    except Exception:
-        pass
+def _stop_for_session_prompt(page) -> None:
+    """Stop, pressing nothing, while Discover Bank asks whether anybody is still there."""
+    session_prompt.stop_if_shown(page, "Discover Bank")
 
 
 # ---------------------------------------------------------------------------
@@ -382,14 +351,14 @@ def goto_documents(page) -> bool:
     there. When the address does not land on Statements the run says so
     and stops, and the person opens it in the window themselves.
     """
-    dismiss_timeout(page)
+    _stop_for_session_prompt(page)
     if on_documents_page(page):
         return True
     for url in DOCUMENT_URL_CANDIDATES[:2]:
         try:
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
             page.wait_for_timeout(4000)
-            dismiss_timeout(page)
+            _stop_for_session_prompt(page)
             if looks_public_or_error(page) or looks_signed_out(page):
                 break
             if on_documents_page(page):
@@ -408,7 +377,7 @@ def goto_documents(page) -> bool:
         try:
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
             page.wait_for_timeout(3500)
-            dismiss_timeout(page)
+            _stop_for_session_prompt(page)
             if looks_public_or_error(page):
                 # A wrong guess. Go back to where the user left us rather than
                 # leaving them stranded on a 404 with the public site's login
@@ -442,7 +411,7 @@ def ensure_statements(page) -> bool:
     hard goto can bounce you out, so try the current page FIRST and only
     navigate when nothing statement-like is rendered.
     """
-    dismiss_timeout(page)
+    _stop_for_session_prompt(page)
     if on_documents_page(page):
         return True
     return goto_documents(page)
@@ -1133,8 +1102,8 @@ def probe_statements_api(page) -> dict:
     address, and what was passed over. Discovery reads the same lists and
     nothing more, so this is the thing to compare after a redesign.
 
-    Read-only. It presses nothing but the inactivity dialog's keep-alive
-    (dismiss_timeout) and never navigates past the statements page.
+    Read-only. It presses nothing and never navigates past the statements
+    page.
     """
     try:
         ensure_statements(page)
@@ -1166,8 +1135,7 @@ def probe_statements_api(page) -> dict:
 def probe_api(page, seconds: int = 25) -> List[dict]:
     """Watch the SPA's JSON traffic while the statements area loads, and
     report endpoints whose payload looks like a document list. Listen only,
-    nothing on the page is chosen, and nothing but the inactivity dialog's
-    keep-alive is pressed."""
+    nothing on the page is chosen or pressed."""
     hits: List[dict] = []
 
     def on_resp(r):

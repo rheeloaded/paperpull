@@ -21,6 +21,7 @@ from playwright.sync_api import Error as PlaywrightError
 
 from paperpull_core import shared_folder
 from paperpull_core import intake
+from paperpull_core import session_prompt
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 from paperpull_core.urls import is_safe_url as _host_allows
 from paperpull_core.dates import checked as _checked_date
@@ -274,18 +275,8 @@ def is_money_control(identity: str) -> bool:
 
 
 def _stop_for_session_prompt(page) -> None:
-    for pattern in (r"continue session", r"i'?m still here",
-                    r"stay (signed|logged) in", r"keep me (signed|logged) in",
-                    r"extend (my )?session", r"still (there|here)\?"):
-        try:
-            button = page.get_by_role("button", name=re.compile(pattern, re.I))
-            visible = button.count() and button.first.is_visible()
-        except Exception:
-            continue
-        if visible:
-            print("Schwab is asking whether to continue your session.")
-            print("Please sign in again in the open browser window, then try again.")
-            raise SystemExit(1)
+    """Stop, pressing nothing, while Schwab asks whether anybody is still there."""
+    session_prompt.stop_if_shown(page, "Schwab")
 
 
 def on_documents_page(page) -> bool:

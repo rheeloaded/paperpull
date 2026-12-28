@@ -25,9 +25,9 @@ the run stops with its list unread.
 
 The list call takes no paging anybody has seen, and both accounts it was
 first run on answered exactly 100 statements, so a list of 100, or an
-empty one, is not noted whole either. The one control a run presses is
-the inactivity dialog's keep-alive, by its whole name, and Login says
-signed in only once a statement list answers.
+empty one, is not noted whole either. A run presses nothing, stops while the
+inactivity dialog shows, and Login says signed in only once a statement
+list answers.
 
 Driven in a real browser on a made-up copy of the page, served for
 bank.discover.com by the test. Every account, id and date is invented.
@@ -571,25 +571,26 @@ document.addEventListener('click', e => window.pressed.push(e.target.textContent
 
 @pytest.mark.parametrize("label", ["I'm still here", "Stay signed in", "Continue session",
                                    "Keep me signed in"])
-def test_the_inactivity_dialogs_keep_alive_is_the_one_button_pressed(page, label):
+def test_the_inactivity_dialog_stops_the_run_and_nothing_on_it_is_pressed(page, capsys, label):
     page.set_content(KEEP_ALIVE_PAGE % ("<button>%s</button>" % label))
-    site.dismiss_timeout(page)
-    assert page.evaluate("window.pressed") == [label]
+    with pytest.raises(SystemExit):
+        site._stop_for_session_prompt(page)
+    assert page.evaluate("window.pressed") == []
+    assert "sign in again" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("label", ["Stay signed in and transfer funds",
                                    "Continue session to pay bills",
                                    "I'm still here, open an account"])
 def test_a_button_that_only_starts_like_a_keep_alive_is_never_pressed(page, label):
+    """Its name says the dialog may be up, so the run stops there too."""
     page.set_content(KEEP_ALIVE_PAGE % ("<button>%s</button>" % label))
-    site.dismiss_timeout(page)
+    with pytest.raises(SystemExit):
+        site._stop_for_session_prompt(page)
     assert page.evaluate("window.pressed") == []
-    assert not site.is_keep_alive(label)
 
 
-def test_a_keep_alive_name_over_other_words_is_never_pressed(page):
-    """A button is found by its accessible name, which an aria-label gives,
-    and what it shows is what a person would be pressing."""
-    page.set_content(KEEP_ALIVE_PAGE % '<button aria-label="Stay signed in">Transfer funds</button>')
-    site.dismiss_timeout(page)
+def test_a_dialog_the_page_keeps_hidden_does_not_stop_the_run(page):
+    page.set_content(KEEP_ALIVE_PAGE % '<button style="display:none">Stay signed in</button>')
+    site._stop_for_session_prompt(page)
     assert page.evaluate("window.pressed") == []

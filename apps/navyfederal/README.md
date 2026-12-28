@@ -29,9 +29,10 @@ and stamped on every document (the **Account Holder** index column).
   button, which opens the PDF as a `blob:` in a new tab, then fetches the blob
   bytes and saves them, closing the extra tab. Filenames include the account so
   same-dated statements from different accounts don't collide.
-- **Session timeouts.** Navy Federal shows an inactivity modal; the tool clicks
-  its **"Continue Session"** keep-alive automatically. On a real sign-out it
-  stops and hands control back to you.
+- **Session timeouts.** Navy Federal shows an inactivity modal. The app
+  never answers it. The run stops and asks you to sign in again, and Resume
+  picks up where it stopped. On a sign-out it stops and hands control back to
+  you.
 - **Read-only.** `FORBIDDEN_CONTROL_RE` blocks anything that transfers, pays,
   deposits, disputes, or changes the account; a control must also look like a
   document action before it's clicked.
