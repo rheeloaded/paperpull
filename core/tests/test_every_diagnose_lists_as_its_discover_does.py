@@ -735,12 +735,14 @@ def test_diagnose_hands_its_listing_what_discover_would(entry, scope_name, tmp_p
                 return []
             if name == "address_signed_out":
                 return False
-            if name == "is_safe_url":
+            # Municipal Online Payments reads only its own agency's portal
+            # (municipalonlinepayments_site.on_agency).
+            if name in ("is_safe_url", "on_agency"):
                 return True
             return _empty_answer(name)
         return answer
 
-    for name in called | {"is_safe_url", "address_signed_out"}:
+    for name in called | {"is_safe_url", "on_agency", "address_signed_out"}:
         real = getattr(site, name, None)
         if callable(real) and not isinstance(real, type):
             monkeypatch.setattr(site, name, stand_in(name, real))

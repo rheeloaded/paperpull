@@ -1333,7 +1333,24 @@ def _read_something(value: dict) -> bool:
             or any(type(value.get(key)) is list and len(value.get(key)) > 0 for key in LIST_KEYS))
 
 
+def _tab_not_read(value) -> bool:
+    """Whether a Diagnose's finding says its tab was not read
+    (tabs.TabReads), or, where it is made of one part a tab as Apple's and
+    Uber's are, every part says so."""
+    if not isinstance(value, dict):
+        return False
+    if value.get("tab_not_read") is True:
+        return True
+    parts = [part for part in value.values() if isinstance(part, dict)]
+    return bool(parts) and all(part.get("tab_not_read") is True for part in parts)
+
+
 def _note_what_was_read(path, value) -> None:
+    if _tab_not_read(value):
+        # The tab was not at an address the app reads, so Diagnose read
+        # nothing of it, which is nothing useful either.
+        _READ_NOTHING.add(str(Path(path).parent))
+        return
     if not (isinstance(value, dict) and "signed_out" in value):
         return
     folder = str(Path(path).parent)

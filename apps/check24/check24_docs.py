@@ -838,7 +838,8 @@ class App:
         differently because of this."""
         if self._journal is None:
             self._journal = Journal(getattr(self, "_work_page", None),
-                                    getattr(site, "FALLBACK", None))
+                                    getattr(site, "FALLBACK", None),
+                                    is_safe_url=site.is_safe_url)
         return self._journal
 
     def write_failure(self, step: str, reason: str, text: str = "",
@@ -869,6 +870,7 @@ class App:
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal,
             requests=self._requests,
+            is_safe_url=site.is_safe_url,
             provider='CHECK24', text=text, extra=extra)
         if not path:
             return

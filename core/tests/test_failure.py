@@ -26,8 +26,16 @@ from paperpull_core import api_census, failure, identity, storage
 from paperpull_core.words import Fixed
 
 
+def reads_it(url):
+    """The address check a journal or a failure file is made with (#453).
+    Every page here is made up and at its provider's own address."""
+    return True
+
+
 class FakePage:
     """A page that answers the three questions this module asks."""
+
+    url = "https://bank.example/list"
 
     def __init__(self, nodes=None, state=None, errors=0, bad_selectors=(),
                  kept=None):
@@ -315,7 +323,7 @@ def test_an_owner_word_is_shaped_in_report_text_and_kept_in_field_names(tmp_path
         request=SimpleNamespace(method="get"), json=lambda: {name.lower(): 1}))
     out = failure.write_failure(
         tmp_path, "run", "open the list", page=page, requests=requests,
-        extra={name.lower(): name, name.lower() + " turner": 1}, say=lambda *_: None)
+        extra={name.lower(): name, name.lower() + " turner": 1}, say=lambda *_: None, is_safe_url=reads_it)
     report = json.loads(Path(out).read_text(encoding="utf-8"))
     assert any("password field" in line and "session probably ended" in line
                for line in failure.summarize(report))
@@ -416,7 +424,7 @@ def test_a_modal_class_keeps_the_hidden_dialog_diagnosis(tmp_path):
     page = FakePage(nodes={".modal": [node(on_screen=False, **{"class": "modal Smith"})]})
 
     out = failure.write_failure(tmp_path, "run", "open the document", page=page,
-                                selectors={"document": ".modal"}, say=lambda *_: None)
+                                selectors={"document": ".modal"}, say=lambda *_: None, is_safe_url=reads_it)
 
     report = json.loads(Path(out).read_text(encoding="utf-8"))
     assert report["selectors"][0]["nodes"][0]["signal_classes"] == ["modal"]
@@ -430,7 +438,7 @@ def test_a_selector_count_stays_readable_when_the_owner_is_named_counted(tmp_pat
     selector = "button:has-text('View')"
     out = failure.write_failure(
         tmp_path, "run", "open the list", page=FakePage(nodes={selector: [node()]}),
-        selectors={"receipt_button": selector}, say=lambda *_: None)
+        selectors={"receipt_button": selector}, say=lambda *_: None, is_safe_url=reads_it)
     report = json.loads(Path(out).read_text(encoding="utf-8"))
     assert report["selectors"][0]["evaluation"] == "counted_by_playwright"
 
@@ -446,7 +454,7 @@ def test_a_report_value_masks_an_owner_word_that_the_shaper_could_keep(
     config.write_text(json.dumps({"owner": owner}), encoding="utf-8")
     storage.load_config(config)
     out = failure.write_failure(tmp_path, "run", "open the list", page=FakePage(),
-                                selectors={value: ".row"}, say=lambda *_: None)
+                                selectors={value: ".row"}, say=lambda *_: None, is_safe_url=reads_it)
     report = json.loads(Path(out).read_text(encoding="utf-8"))
     assert report["selectors"][0]["name"] == shaped
 
@@ -457,7 +465,7 @@ def test_a_locked_page_is_called_out_when_the_owner_is_named_hidden(tmp_path):
     storage.load_config(config)
     page = FakePage(state={"body_overflow": "hidden"})
     out = failure.write_failure(tmp_path, "run", "open the list", page=page,
-                                extra={"status": "hidden"}, say=lambda *_: None)
+                                extra={"status": "hidden"}, say=lambda *_: None, is_safe_url=reads_it)
     report = json.loads(Path(out).read_text(encoding="utf-8"))
     assert any("Scrolling is locked" in line for line in failure.summarize(report))
     assert report["page"]["body_overflow"] == "hidden"
@@ -523,7 +531,7 @@ def test_the_file_is_written_where_everything_else_is(tmp_path):
         tmp_path, command="pilot", step="save the receipt",
         reason="the document would not render", page=page,
         selectors={"receipt_area": "[role=dialog]"},
-        provider="Testco", version="0.30.2", say=lambda *a: None)
+        provider="Testco", version="0.30.2", say=lambda *a: None, is_safe_url=reads_it)
     got = json.loads(Path(out).read_text(encoding="utf-8"))
     assert got["kind"] == "paperpull-failure"
     assert got["schema"] == 2
@@ -578,12 +586,14 @@ def test_a_page_that_raises_on_everything_still_writes_a_file(tmp_path):
     fails in the middle of a failure costs the round it was meant to
     save."""
     class Hostile:
+        url = "https://bank.example/list"
+
         def evaluate(self, *a, **k):
             raise RuntimeError("execution context destroyed")
 
     out = failure.write_failure(tmp_path, command="pilot", step="x",
                                 reason="r", page=Hostile(),
-                                selectors={"a": ".x"}, say=lambda *a: None)
+                                selectors={"a": ".x"}, say=lambda *a: None, is_safe_url=reads_it)
     assert out, "it gave up rather than writing what it could"
     got = json.loads(Path(out).read_text(encoding="utf-8"))
     assert got["page"]["evaluation"] == "detached"
@@ -809,7 +819,7 @@ def _journal_summary(owner):
         ready, winner, elapsed_ms, attempts = False, "", 10, []
 
     page = Page()
-    j = journal.Journal(page, {"row": ".row"})
+    j = journal.Journal(page, {"row": ".row"}, is_safe_url=reads_it)
     j.op("load", "open the receipt", 1)
     j.chose("receipt button", "rows", 3, 5, "visible")
     j.checkpoint("first", page)
@@ -842,7 +852,7 @@ def test_an_owner_named_like_an_extra_key_keeps_its_summary_line(owner, tmp_path
         redact.set_private_words([name] if name else [])
         out = failure.write_failure(folder, "run", "open the list", page=page,
                                     selectors={"row": ".row"}, extra=extra,
-                                    say=lambda *_: None)
+                                    say=lambda *_: None, is_safe_url=reads_it)
         return failure.summarize(json.loads(Path(out).read_text()))
 
     (tmp_path / "a").mkdir()

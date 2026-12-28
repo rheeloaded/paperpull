@@ -9,6 +9,8 @@
     "insurance": "Insurance and health"
   },
   "providers": {
+    "welcomelink": {"gets": "HOA statements", "group": "bills", "tested": false, "note": "HOA e-Statements for FirstService Residential, Brown Community Management and others"},
+    "municipalonlinepayments": {"gets": "Utility bills", "group": "bills", "tested": false, "note": "Set base_url in config.json to your city's portal address, then open Transactions"},
     "connectedcare": {"gets": "Claim EOBs", "group": "insurance", "tested": false, "note": "Original EOBs and each claim's details, Arizona and California members"},
     "aafmaa": {"gets": "Annual statements, policy and insurance documents", "group": "insurance"},
     "adp": {"gets": "Pay statements and W-2s", "group": "pay"},

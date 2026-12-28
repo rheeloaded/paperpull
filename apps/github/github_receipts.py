@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from paperpull_core import shared_folder
 from paperpull_core import failure
+from paperpull_core import tabs
 from paperpull_core import listing
 from paperpull_core import not_shown
 from paperpull_core import renaming
@@ -1088,7 +1089,8 @@ class App:
         make before the first failure."""
         if self._journal is None:
             self._journal = Journal(getattr(self, "_work_page", None),
-                                    getattr(site, "FALLBACK", None))
+                                    getattr(site, "FALLBACK", None),
+                                    is_safe_url=site.is_safe_url)
         return self._journal
 
     def write_failure(self, step: str, reason: str, text: str = "",
@@ -1122,6 +1124,7 @@ class App:
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal,
             requests=self._requests,
+            is_safe_url=site.is_safe_url,
             provider='GitHub', text=text, extra=extra)
         if not path:
             return
@@ -1167,10 +1170,12 @@ class App:
         self.stats["mode"] = "diagnose"
         words = words_for('GitHub', site)
         page = self.page()
+        tab = tabs.TabReads(page, site.is_safe_url)
         site.set_private_words([self.config.get("owner", "")])
         info = {"timestamp": now_iso(), "app": "github", "history": {}, "receipt": {}}
         try:
             site.goto_orders(page)
+            tab.sure()
             info["signed_out"] = site.looks_signed_out(page)
             info["challenge"] = site.detect_security_challenge(page)
             info["history"] = site.survey_history_page(page)
@@ -1188,6 +1193,7 @@ class App:
         except Exception as e:
             info["error"] = site.mask_text(str(e))
         out = self.paths.diagnostics / "diagnose-github.json"
+        tab.keep(info)
         write_shaped(out, info, words)
         print(f"  Wrote {out}")
         print("  That is the detailed file, for repairing this provider. Any word")

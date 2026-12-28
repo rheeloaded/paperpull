@@ -63,10 +63,16 @@ def browser():
 def _counts(browser, tmp_path, html):
     page = browser.new_page()
     try:
-        page.set_content("<!doctype html><meta charset='utf-8'><main>%s</main>" % html)
+        # At the bank's own address, answered here, and with the app's own
+        # check, since a failure file reads no other tab (#453).
+        page.route("**/*", lambda route: route.fulfill(
+            status=200, content_type="text/html",
+            body="<!doctype html><meta charset='utf-8'><main>%s</main>" % html))
+        page.goto(site.BASE + "/")
         path = failure.write_failure(tmp_path, command="pilot", step="capture the document",
                                      reason="the document would not render", page=page,
-                                     selectors=site.FALLBACK, provider="U.S. Bank")
+                                     selectors=site.FALLBACK, provider="U.S. Bank",
+                                     is_safe_url=site.is_safe_url)
     finally:
         page.close()
     report = json.loads(Path(path).read_text(encoding="utf-8"))

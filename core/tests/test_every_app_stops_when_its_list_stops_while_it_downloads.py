@@ -133,6 +133,11 @@ ITS_OWN = {
     ("shelbycounty", "goto_documents", ("settled_here",)):
         "the opener's answer, which every caller in the download path turns into "
         "ListStopped itself (_back_to_parcel)",
+    ("spectrum", "download_bill", ("_note", "read_statement_list", "take_statement")):
+        "Spectrum failing to load its Internet statements while the session is good "
+        "(InternetUnavailable alone) is that statement's own failure, since the Mobile "
+        "statements after it read another list (#446). Any other list stop and a sign-out "
+        "reach the run",
     ("spectrum", "is_detail_url", ("decode_statement_id",)):
         "an address test that answers no for a statement id it cannot read",
     ("spectrum", "details_answered", ("answer_of",)):

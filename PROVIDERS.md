@@ -10,7 +10,7 @@ telecoms, payroll systems, and retailers real people actually use.
   [provider request](https://github.com/rheeloaded/paperpull/issues/new/choose)
   so someone with that account can pick it up.
 
-## Supported (102, plus seventeen built and waiting for a tester, and eight first shells)
+## Supported (103, plus nineteen built and waiting for a tester, and eight first shells)
 
 | App | Provider | Country | Documents | Category |
 |-----|----------|---------|-----------|----------|
@@ -78,6 +78,7 @@ telecoms, payroll systems, and retailers real people actually use.
 | [`mbna`](apps/mbna) | MBNA (Canada, credit cards) | Canada | Credit card statements. UNTESTED, built without an account. A first shell that opens the site for you to sign in and nothing more, and downloads nothing yet. Have an account? Sign in, record a trip to a document, then check the recording for private details and attach it to issue #205 | Card |
 | [`meijer`](apps/meijer) | Meijer | United States | Order receipts, and in-store digital receipts where mPerks lists them. Confirmed by @cmcculloh, whose Pilot on their own account saved five in-store receipts from Meijer's current orders page (#236). Requested by @jpfieber, whose reports on issue #42 shaped it. Not yet seen on a real account are online orders, the naming repairs released with it in 0.70.0, and a receipt saved from the old orders page kept under its new record rather than saved again | Retail |
 | [`mercury`](apps/mercury) | Mercury | United States, may work elsewhere | Monthly deposit statement PDFs for the selected organization. Contributed by @solkennedy. Run on the contributor's own account (#241), checking and savings statements saved and a repeat run skipped them | Banking platform |
+| [`municipalonlinepayments`](apps/municipalonlinepayments) | Municipal Online Payments (Tyler Technologies city utility billing) | United States | Utility bills from an agency's Utility Billing portal on municipalonlinepayments.com, the last 365 days of Transactions. Run on one account. UNTESTED for other agencies, one account per sign-in. | Bills and utilities |
 | [`myecp`](apps/myecp) | MILITARY STAR card (MyECP, Exchange Credit Program) | United States | Monthly card statements, the three and a half years MyECP keeps online. Built on the maintainer's own account, 25 statements | Card |
 | [`mypay`](apps/mypay) | DFAS myPay | United States | eRAS, CRSC, 1099-R, 1095 | Government pay system; JSON API, nothing clicked |
 | [`mtb`](apps/mtb) | M&T Bank | United States | Mortgage statements, escrow, 1098 | Mortgage servicing |
@@ -142,6 +143,7 @@ telecoms, payroll systems, and retailers real people actually use.
 | [`walmart`](apps/walmart) | Walmart | United States | Receipts | Retail |
 | [`wellsfargo`](apps/wellsfargo) | Wells Fargo | United States | Account statements, tax documents. Credit card statements confirmed on a real account by @appchamp (#27). Checking, savings, mortgage and tax documents are untested | Bank / card / mortgage |
 | [`wealthfront`](apps/wealthfront) | Wealthfront | United States | Statements, tax docs | Brokerage |
+| [`welcomelink`](apps/welcomelink) | WelcomeLink e-Statements (HOA managers: FirstService Residential, Brown Community Management) | United States | HOA account e-Statements from estatements.welcomelink.com, the portal several community association managers send homeowners to. Run on a FirstService Residential account. UNTESTED for other managers, one property per sign-in. | Bills and utilities |
 | [`ziply`](apps/ziply) | Ziply Fiber | United States | Monthly internet bills, the whole history My Account lists, from the page's own billStatements query asked from inside the signed-in page, nothing clicked. One account at a time. Built and run on a contributor's own account, 17 bills | Telecom |
 
 ## Requested / in progress

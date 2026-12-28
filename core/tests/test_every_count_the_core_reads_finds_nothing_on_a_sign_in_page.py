@@ -134,6 +134,9 @@ STAND_INS = {
     "self._reads_notices()": "True, the reader's own default, which opens the notices list too",
     "self._only_accounts()": "the last fours the config's only_accounts names, none in the "
                              "template, so every account, as an install starts (Wells Fargo, #221)",
+    "self._dl_dir": "a folder's name, only handed on, since these pages list nothing to save",
+    "self._staged": "True, the browser took the run's folder, so the reader reads all it can "
+                    "(Spectrum's Mobile list is left unread without it, #446)",
 }
 
 # Arguments a Diagnose hands one reader that are of its own walk, by name,
@@ -146,6 +149,7 @@ GIVEN = {
     # The label of the card the walk is on, read off the page before the
     # list. A sign-in page shows none, and the label only names the rows.
     ("amex", "collected"): {"account": ""},
+    ("spectrum", "documents_recognized"): {"why": []},
 }
 
 _KNOWN = ("a scrape of every row holding a date and a View, Open or PDF control, read as "
@@ -284,6 +288,10 @@ def _stand_in(text: str, app: str):
         return True
     if text == "self._only_accounts()":
         return list(config.get("only_accounts") or [])
+    if text == "self._dl_dir":
+        return Path("downloads")
+    if text == "self._staged":
+        return True
     raise KeyError(text)
 
 

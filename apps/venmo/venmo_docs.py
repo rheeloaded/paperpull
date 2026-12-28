@@ -968,7 +968,8 @@ class App:
         make before the first failure."""
         if self._journal is None:
             self._journal = Journal(getattr(self, "_work_page", None),
-                                    getattr(site, "FALLBACK", None))
+                                    getattr(site, "FALLBACK", None),
+                                    is_safe_url=site.is_safe_url)
         return self._journal
 
     def write_failure(self, step: str, reason: str, text: str = "",
@@ -1007,6 +1008,7 @@ class App:
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal,
             requests=self._requests,
+            is_safe_url=site.is_safe_url,
             provider='Venmo', text=text, extra=extra)
         if not path:
             return
@@ -1053,6 +1055,7 @@ class App:
         self.stats["mode"] = "diagnose"
         words = words_for('Venmo', site)
         page = self.page()
+        tab = tabs.TabReads(page, site.is_safe_url)
         info = {"timestamp": now_iso(),
                 "note": Fixed("A survey of the Venmo Statements page. It is what a "
                               "repair of the site layer is checked against.")}
@@ -1069,6 +1072,7 @@ class App:
                 info["stopped"] = {"step": stop.step, "reason": stop.reason, "facts": stop.facts}
             info["documents_page_found"] = found
             info["documents_page_opened"] = bool(found)
+            tab.sure()
             info["landed_on"] = site.redact(page.url)
             info["signed_out"] = site.looks_signed_out(page)
             info["challenge"] = site.detect_security_challenge(page)
@@ -1109,6 +1113,7 @@ class App:
             info["error"] = type(e).__name__
         self._diagnose_stopped = stopped
         out = self.paths.diagnostics / "diagnose-documents.json"
+        tab.keep(info)
         write_shaped(out, info, words)
         if stopped is not None:
             # The stop's own words, as a run says them (pressing.say).

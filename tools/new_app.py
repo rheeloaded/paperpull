@@ -29,7 +29,7 @@ from tools import make_unix_launchers
 FILES = ("progressive_docs.py", "progressive_site.py", "storage.py", "config.example.json",
          "requirements.txt", "login.bat", "setup.bat", "tests/test_spec.py",
          "tests/test_a_shell_reads_nothing.py")
-REVIEWED = "bb78eefc20876751e793bc3bfa37755d1e06ea268e827a54f288d3052d077bb0"
+REVIEWED = "ed0bf5ff4cadc4ea4fb1d9dccbe4207f5b37415d5bf9aa251967017126c42902"
 
 QUESTIONS = {
     "pdf": "Is there a Download PDF button?",
