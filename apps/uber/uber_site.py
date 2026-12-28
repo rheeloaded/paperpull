@@ -418,6 +418,12 @@ def dollars(cents) -> str:
 # Session / safety
 # ---------------------------------------------------------------------------
 
+def is_sign_in_load(url: str) -> bool:
+    """An address Login lets the tab be sent to while the trips page opens.
+    The sign-in is on hosts nothing is read from and is_safe_url refuses."""
+    return is_safe_url(url) or _host_allows(url, LOGIN_HOSTS, subdomains=False)
+
+
 def looks_signed_out(page) -> bool:
     """Uber's sign-in page by its address, or a password field on the page.
 

@@ -21,6 +21,13 @@ All notable changes to PaperPull are recorded here. Versioning follows
   or "I'm still here" button themselves. Nothing on that prompt is pressed now,
   and Resume picks up where the run stopped. The panel says the provider needed
   you and offers the sign-in, for Schwab too (#474).
+- More sign-in pages refuse a redirect off the provider's hosts before it is
+  followed, as comdirect's and others already did (#332). Bank of America's
+  is one, and so is the page a shop's app opens when it starts its own
+  browser, for Amazon, Apple, Best Buy, Costco, eBay, Gap, GitHub, Home Depot,
+  Kroger, Lowe's, Meijer, Target, Uber and Walmart. CHECK24 checked its
+  redirects already, and now also when the other site left a service worker in
+  the browser.
 
 ## [0.83.0] - 2026-12-27
 

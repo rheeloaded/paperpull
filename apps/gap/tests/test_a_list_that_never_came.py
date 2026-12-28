@@ -171,6 +171,12 @@ def fake_gap(server, monkeypatch):
     """Every address the app opens points at the made-up site, and every
     wait is short, the list's thirty seconds included."""
     SITE.reset()
+    # Login's redirect guard asks this of every address the tab is sent to.
+    # The made-up site is let through beside the provider's own hosts, and
+    # anywhere else is still refused.
+    own_hosts = site.is_safe_url
+    monkeypatch.setattr(site, "is_safe_url", lambda url: (
+        (url or "").startswith(server + "/") or own_hosts(url)))
     monkeypatch.setattr(site, "BASE", server)
     monkeypatch.setitem(site.URLS, "orders", server + HISTORY)
     monkeypatch.setitem(site.URLS, "home", server + "/")

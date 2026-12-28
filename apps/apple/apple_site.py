@@ -151,6 +151,9 @@ EXTRA_KEYS = ("dsid", "purchaser", "lines")
 
 LOGIN_URL_MARKERS = ["/shop/signin", "/signin", "/sign-in", "/auth/signin",
                      "idmsa.apple.com", "appleid.apple.com/sign-in"]
+# Apple's own account hosts, the same two and the newer name of the second,
+# GUESS.
+SIGN_IN_HOSTS = {"idmsa.apple.com", "appleid.apple.com", "account.apple.com"}
 
 FORBIDDEN_CONTROL_RE = re.compile(
     r"(report\s+a\s+problem|\breport\b|\bproblem\b|refund|\brequest\b|concern|"
@@ -297,6 +300,13 @@ def money_value(text) -> Optional[float]:
 # ---------------------------------------------------------------------------
 # Session / safety
 # ---------------------------------------------------------------------------
+
+def is_sign_in_load(url: str) -> bool:
+    """An address Login lets the tab be sent to while Report a Problem opens.
+    The sign-in is on Apple's own account hosts, which nothing is read from
+    and is_safe_url refuses."""
+    return is_safe_url(url) or _host_allows(url, SIGN_IN_HOSTS, subdomains=False)
+
 
 def looks_signed_out(page) -> bool:
     """A sign-in page by its address, or a password field on the page.

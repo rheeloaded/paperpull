@@ -171,6 +171,12 @@ def fake_costco(server, monkeypatch):
     Purchases is one page whose routes differ after the "#", which the
     browser never sends, so the server sees /myaccount/ for all of it."""
     SITE.reset()
+    # Login's redirect guard asks this of every address the tab is sent to.
+    # The made-up site is let through beside the provider's own hosts, and
+    # anywhere else is still refused.
+    own_hosts = site.is_safe_url
+    monkeypatch.setattr(site, "is_safe_url", lambda url: (
+        (url or "").startswith(server + "/") or own_hosts(url)))
     orders = server + "/myaccount/#/app/0000/ordersandpurchases"
     monkeypatch.setattr(site, "BASE", server)
     monkeypatch.setattr(site, "ORDERS_URL", orders)

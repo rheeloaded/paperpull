@@ -849,7 +849,13 @@ def test_login_names_a_sign_in_form(tmp_path, capsys, monkeypatch):
 
 def test_login_opens_the_home_page_only_in_a_tab_it_opened(tmp_path, capsys, monkeypatch):
     page = sb.Bank(url="about:blank", password=1)
+    # The core's guard opens the page through the browser's own session,
+    # which this stand-in page has none of. It stands in for that here.
+    guards = []
+    monkeypatch.setattr(site.redirects, "open_sign_in",
+                        lambda pg, url, guard: guards.append(guard) or pg.goto(url) or True)
     _login(tmp_path, monkeypatch, page, own=True)
+    assert guards == [site.is_safe_url]
     assert [a for a in page.asked if a[0] == "goto"] == [("goto", "https://www.bankofamerica.com/")]
 
 
