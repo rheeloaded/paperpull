@@ -1345,7 +1345,7 @@ def ally_download(page, ctx, account: str, date: str, out_path,
             log.warning("MISMATCH: wanted %s, Ally served %s - discarding",
                         document_id[-6:], ", ".join(s[-6:] for s in served_ids[:3]))
             try:
-                Path(out_path).unlink(missing_ok=True)
+                shared_folder.remove_unkept(out_path, missing_ok=True)
             except Exception:
                 pass
             return False

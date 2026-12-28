@@ -862,7 +862,7 @@ class App:
                             checked=len(again.checked), matched=len(again.matched))
             if again.outcome == identity.REFUSED and strict:
                 try:
-                    out_path.unlink()
+                    shared_folder.remove_unkept(out_path)
                 except OSError as e:
                     # Kept where it was saved, as it is with refusing off,
                     # rather than said to be destroyed while it is there.

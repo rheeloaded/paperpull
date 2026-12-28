@@ -233,7 +233,7 @@ def test_a_document_the_core_asks_for_again_is_never_written_through_a_link(serv
     os.link(server.canary, out)
     page = SimpleNamespace(url="https://provider.example/documents",
                            evaluate=lambda *_a: base64.b64encode(b"%PDF-1.7 a statement").decode())
-    with pytest.raises(shared_folder.LeadsOut):
+    with pytest.raises(FileExistsError):
         capture.ask_again(page, [("GET", "https://provider.example/doc.pdf")], out,
                           lambda _url: True)
     assert untouched(server)

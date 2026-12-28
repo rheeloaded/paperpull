@@ -149,7 +149,8 @@ def test_a_failed_capture_removes_the_file_it_could_not_fill(app):
     src = (app / ("%s_docs.py" % app.name)).read_text(encoding="utf-8")
     assert "st_size == 0" in src, (
         "%s uses save_as but never removes an unfilled file" % app.name)
-    assert "out_path.unlink()" in src
+    # Through the core, which leaves a file somebody else put there (#362).
+    assert "remove_unkept(out_path)" in src or "out_path.unlink()" in src
 
 
 def test_the_cleanup_actually_removes_an_empty_file(tmp_path):

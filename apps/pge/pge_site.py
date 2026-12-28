@@ -2287,13 +2287,13 @@ def download_bill(page, doc: dict, out_path: Path, config: dict) -> bool:
                    by_download=by_download)
 
         if out_path.exists() and (out_path.stat().st_size == 0 or out_path.read_bytes()[:5] != b"%PDF-"):
-            out_path.unlink()
+            shared_folder.remove_unkept(out_path)
             return False
         return out_path.exists()
     except Exception as e:
         print(f"  [site] Download bill exception: {type(e).__name__}")
         if out_path.exists() and out_path.stat().st_size == 0:
-            out_path.unlink()
+            shared_folder.remove_unkept(out_path)
         return False
     finally:
         # The tabs opened while the bill was taken are closed however it

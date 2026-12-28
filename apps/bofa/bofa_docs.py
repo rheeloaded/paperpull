@@ -882,7 +882,7 @@ class App:
                     # As delivery does with a wrong statement when this is
                     # set, it is not kept at all.
                     try:
-                        out_path.unlink()
+                        receipt_pdf.remove_unkept(out_path)
                     except OSError as e:
                         log.info("could not remove the refused statement: %s", type(e).__name__)
                     why = "the statement that came back is another month's"

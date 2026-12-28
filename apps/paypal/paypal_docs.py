@@ -1153,7 +1153,7 @@ class App:
         if verdict is None or not verdict.checked:
             return False
         try:
-            out_path.unlink()
+            receipt_pdf.remove_unkept(out_path)
         except OSError as e:
             log.info("could not remove the refused statement: %s", type(e).__name__)
             return False
@@ -1257,7 +1257,7 @@ class App:
         # there is one somebody else put there meanwhile (#333).
         if ref is None and out_path.exists() and (out_path.stat().st_size == 0
                                                   or out_path.read_bytes()[:5] != b"%PDF-"):
-            out_path.unlink()
+            receipt_pdf.remove_unkept(out_path)
             saved = False
         if not saved and ref is None and site.statement_key(doc.date, doc.href, doc.title):
             # A statement that did not come while the tab shows PayPal's own

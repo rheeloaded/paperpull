@@ -583,11 +583,11 @@ def _receipt_pdf(page, paper: Paper, out_path: Path) -> bool:
     try:
         text = " ".join(pdf_reader.page_texts(out_path.read_bytes(), pages=2))
     except Exception:
-        out_path.unlink(missing_ok=True)
+        shared_folder.remove_unkept(out_path, missing_ok=True)
         return _refuse("unreadable")
     if not (re.search(r"order\s+id", text, re.I) and _printed(text, paper.order_id)
             and _printed_date(text, paper.date) and re.search(TOTAL_WORD, text, re.I)):
-        out_path.unlink(missing_ok=True)
+        shared_folder.remove_unkept(out_path, missing_ok=True)
         return _refuse("wrong")
     return True
 

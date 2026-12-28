@@ -758,7 +758,7 @@ class App:
             try:
                 if out_path.exists() and (out_path.stat().st_size == 0
                                           or out_path.read_bytes()[:5] != b"%PDF-"):
-                    out_path.unlink()
+                    shared_folder.remove_unkept(out_path)
             except OSError:
                 pass
             if page.locator(site.FALLBACK["doc_row"]).count() == 0:
@@ -790,7 +790,7 @@ class App:
             # behind wearing a real statement's name.
             try:
                 if out_path.exists() and out_path.stat().st_size == 0:
-                    out_path.unlink()
+                    shared_folder.remove_unkept(out_path)
             except OSError:
                 pass
             self._record(doc, State.FAILED, notes="Download did not start")
@@ -1003,7 +1003,7 @@ class App:
                 # next run's copy takes the name rather than a " (2)".
                 for path in written:
                     try:
-                        path.unlink(missing_ok=True)
+                        shared_folder.remove_unkept(path, missing_ok=True)
                     except OSError:
                         pass
         return lacking

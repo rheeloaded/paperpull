@@ -971,7 +971,7 @@ class App:
                 also_owned_by.append(covering)
                 continue
             try:
-                out_path.unlink()
+                shared_folder.remove_unkept(out_path)
             except OSError:
                 log.warning("could not remove the second copy of a combined statement")
             self._cover(doc, source)

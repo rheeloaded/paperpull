@@ -28,6 +28,16 @@ All notable changes to PaperPull are recorded here. Versioning follows
   Kroger, Lowe's, Meijer, Target, Uber and Walmart. CHECK24 checked its
   redirects already, and now also when the other site left a service worker in
   the browser.
+- **A download saved by the shared code never replaces a file that came
+  meanwhile (#362).** An app picks a free name before it asks for a document.
+  A sync client or another run can put a file under that name while the
+  document is on its way, and a browser download, a document read from a tab
+  or a printed receipt was then written over it. These are now put in place
+  only under a name nothing has. Otherwise the document counts as not saved,
+  the file that came is left alone, by the app's cleanup after a failed save
+  too, and the next run asks for the document again under a free name. The
+  apps that write a document themselves still can replace one, and follow
+  later.
 
 - **Rename and Move no longer refuse or leave behind files in seven unusual
   setups (#410).** ING remembers the `home_account_folder` a Rename filed

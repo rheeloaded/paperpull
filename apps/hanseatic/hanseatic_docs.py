@@ -517,14 +517,14 @@ class App:
             saved = site.download_document(page, doc.document_id, out_path,
                                            catcher=catcher)
         except site.LeftForYou as e:
-            out_path.unlink(missing_ok=True)
+            receipt_pdf.remove_unkept(out_path, missing_ok=True)
             self._left_for_you(doc, e)
             return
         except (Exception, KeyboardInterrupt):
-            out_path.unlink(missing_ok=True)
+            receipt_pdf.remove_unkept(out_path, missing_ok=True)
             raise
         if out_path.exists() and out_path.stat().st_size == 0:
-            out_path.unlink()
+            receipt_pdf.remove_unkept(out_path)
             saved = False
         if saved and out_path.exists():
             digest = hashlib.sha256(out_path.read_bytes()).hexdigest()

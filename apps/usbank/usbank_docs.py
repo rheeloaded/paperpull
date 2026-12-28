@@ -691,7 +691,7 @@ class App:
         if not saved:
             if out_path.exists() and (out_path.stat().st_size == 0
                                       or out_path.read_bytes()[:5] != b"%PDF-"):
-                out_path.unlink()
+                shared_folder.remove_unkept(out_path)
             # The step that stopped it and why, in words of our own
             # (site.Attempt). A download that never found its row was
             # written down as a document that would not render, and read

@@ -963,9 +963,11 @@ def test_a_page_that_stops_the_list_stops_the_run_while_a_statement_is_sought(mo
 
 def test_one_product_on_a_single_open_accordion_opens_only_up_to_the_account(tmp_path):
     bank = Bank([acct1(), acct3()], single_open=True)
-    ok, _out, _ = take(bank, tmp_path)
+    ok, out, _ = take(bank, tmp_path)
     assert ok
     assert bank.presses == [("panel", 0), ("download", 0, "2026-09-16")]
+    # The app asks for a free name each time, and this test's is always one.
+    out.unlink()
     bank = Bank([acct1(), acct3()], single_open=True)
     ok, _out, _ = take(bank, tmp_path, acct=ACCT3, doc=DOC5)
     assert ok
