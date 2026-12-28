@@ -5,8 +5,8 @@
   "profile_dir": "./connectedcare-browser-profile",
   "cdp_url": "http://127.0.0.1:9353",
   "document_types": [
-    "Insurance Document",
-    "Statement"
+    "Statement",
+    "Insurance Document"
   ],
   "default_start_date": "",
   "min_pdf_bytes": 2000,

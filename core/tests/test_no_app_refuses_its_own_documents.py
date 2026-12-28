@@ -78,6 +78,10 @@ ALLOWED_TO = {
                   "Steuerbescheinigung", "Verlustbescheinigung", "Vertragsinformation",
                   "Vollmacht", "Wertpapierabrechnung", "Wertpapierabrechnung Kauf",
                   "Wertpapierabrechnung Verkauf"},
+    # Connected Care's guard takes only the whole label Claims, its top
+    # menu's link, or a claim's number in the Claims table. A claim's details
+    # are drawn and its EOB asked for, never pressed by their names.
+    "connectedcare": {"Claim Details", "Explanation of Benefits"},
 }
 
 

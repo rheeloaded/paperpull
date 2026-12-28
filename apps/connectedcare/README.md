@@ -53,6 +53,11 @@ Each file name carries the claim number.
 - The member picker on one member rather than All.
 - A list that changes while a claim is opened. The next run reads it again
   first.
-- A sign-in page, a redirect from the document host, or a claim whose page
-  never says whether it has an EOB. Each means the sign-in has ended. Sign
-  in again, open Claims, then run Resume.
+- A sign-in page, or a claim whose page never says whether it has an EOB.
+  Each means the sign-in has ended. Sign in again, open Claims, then run
+  Resume.
+- When the document host refuses one EOB (a redirect, a refusal or a
+  sign-in page where the PDF should be), the claims list is read again. If
+  it is refused too, the sign-in has ended and the run stops. If it does not
+  answer, the run stops and the next run reads it first. If it still reads,
+  only that EOB fails and the run goes on.

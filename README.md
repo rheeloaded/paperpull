@@ -88,8 +88,8 @@ signed installer and automatic updates. Or download it free from the
 is held back from the free build. See [Support](#support).
 
 One hundred three providers are supported today.
-Nineteen more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
-Hanseatic Bank, Republic Services, comdirect, AOK, CHECK24, BW-Bank, norisbank, WelcomeLink and Municipal Online Payments, are built and
+Twenty more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
+Hanseatic Bank, Republic Services, comdirect, AOK, CHECK24, BW-Bank, norisbank, WelcomeLink, Municipal Online Payments and Connected Care, are built and
 waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/28),
 [#45](https://github.com/rheeloaded/paperpull/issues/45),
 [#53](https://github.com/rheeloaded/paperpull/issues/53),
@@ -1127,10 +1127,10 @@ and [SECURITY.md](SECURITY.md).
 
 ## Status & roadmap
 
-- ✅ All **one hundred thirty** apps pass their tests, the one hundred three that are
-  supported, the nineteen still waiting for a tester and the CIBC, MBNA,
+- ✅ All **one hundred thirty-one** apps pass their tests, the one hundred three that are
+  supported, the twenty still waiting for a tester and the CIBC, MBNA,
   Progressive, Office Depot, Sam's Club, Rocket Mortgage, Huntington Bank and
-  1&1 shells, 71,141 of them
+  1&1 shells, 71,529 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).

@@ -143,6 +143,7 @@ class Page:
         self.eob_status = {}          # claim -> Resp to answer instead
         self.link_words = {}
         self.signs_out_on_press = False
+        self.signs_out_on_eob = False # the sign-in ends as an EOB is asked
         self.on_claims = True
         self.menu = [("CLAIMS", "/v3app/a/?00CLAIMS")]
         self.batches = []             # rows still to load, a batch for each scroll
@@ -255,6 +256,8 @@ class Page:
 
     def eob_answer(self, url):
         claim = url.rsplit("&c=", 1)[1]
+        if self.signs_out_on_eob:
+            self.password = 1
         if claim in self.eob_status:
             return self.eob_status[claim]
         return Resp(body=self.eob_bodies.get(claim, eob_pdf(claim)))
@@ -386,6 +389,22 @@ def test_a_claims_eob_is_asked_of_the_document_host_and_kept(tmp_path):
     assert not page.went, "no tab is sent anywhere"
 
 
+def test_both_documents_are_handed_to_delivery_as_its_signature_asks(tmp_path, monkeypatch):
+    """The real download path, run with delivery held to its signatures
+    (testkit.StrictDelivery): each document is placed, expecting its own
+    claim's number."""
+    from paperpull_core.testkit import StrictDelivery
+    strict = StrictDelivery().install(monkeypatch)
+    page = Page()
+    assert site.download_document(page, "Claim Details " + C2, "", tmp_path / "d.pdf",
+                                  document_id=C2) == C2
+    assert site.download_document(page, "Original EOB " + C1, "", tmp_path / "e.pdf",
+                                  document_id=C1) == C1
+    assert [c.name for c in strict.calls] == ["place", "place"]
+    assert [c.arguments["expect"].number for c in strict.calls] == [C2, C1]
+    assert strict.calls[1].arguments["data"] == eob_pdf(C1)
+
+
 def test_an_eob_of_another_claim_is_never_kept(tmp_path):
     page = Page()
     page.eob_bodies[C1] = eob_pdf(C2)
@@ -404,10 +423,10 @@ def test_a_claim_with_no_eob_says_so_and_asks_nothing(tmp_path):
 
 
 @pytest.mark.parametrize("answer,raised", [
-    (Resp(302, location="https://www.connectedcarehealth.com/v3app/a/"), site.EOBRedirected),
-    (Resp(302, location=EOB_URL + "&again=1"), site.EOBRedirected),
-    (Resp(401), site.SessionExpired),
-    (Resp(200, b"<html><input type='password' name='p'></html>", "text/html"), site.SessionExpired),
+    (Resp(302, location="https://www.connectedcarehealth.com/v3app/a/"), site.EOBRefused),
+    (Resp(302, location=EOB_URL + "&again=1"), site.EOBRefused),
+    (Resp(401), site.EOBRefused),
+    (Resp(200, b"<html><input type='password' name='p'></html>", "text/html"), site.EOBRefused),
     (Resp(200, b"<html>Sorry</html>", "text/html"), site.NotAPDF),
     (Resp(200, b"<html>Sorry</html>" + b" " * 5000, "application/pdf"), site.NotAPDF),
 ], ids=["redirect off the host", "redirect on the host", "401", "sign-in page", "error page",
@@ -420,6 +439,44 @@ def test_an_eob_answer_that_is_not_the_pdf_is_never_kept(answer, raised, tmp_pat
         site.download_document(page, "Original EOB " + C1, "", out, document_id=C1)
     assert not out.exists()
     assert len(page.asked_eob) == 1, "nothing was followed"
+
+
+def test_a_refused_eob_while_the_list_still_reads_fails_alone(tmp_path, monkeypatch):
+    page = Page(rows=[row(C1, OLD), row(C2, OLD)])
+    page.eob_status[C1] = Resp(401)
+    app = _app(tmp_path, monkeypatch, page, "--all", "--yes")
+    app.cmd_run("all")
+    assert app.stats["failed"] == 1, "only the refused EOB failed"
+    assert len(page.asked_eob) == 2, "the run went on to the next claim's EOB"
+
+
+def test_a_refused_eob_and_a_refused_list_is_a_sign_out(tmp_path):
+    page = Page()
+    page.eob_status[C1] = Resp(401)
+    page.signs_out_on_eob = True
+    with pytest.raises(site.SessionExpired):
+        site.download_document(page, "Original EOB " + C1, "", tmp_path / "e.pdf", document_id=C1)
+
+
+def test_a_refused_eob_and_a_list_that_does_not_answer_stops_with_the_list_unread(
+        tmp_path, monkeypatch, capsys):
+    from paperpull_core.listing import ListNotRead
+    page = Page(rows=[row(C1, OLD), row(C2, OLD)])
+    page.eob_status[C1] = Resp(401)
+    real = site.read_claims
+    reads = []
+
+    def read_claims(p):
+        reads.append(1)
+        if page.asked_eob:
+            raise site.ListNotRead("the list did not answer")
+        return real(p)
+    monkeypatch.setattr(site, "read_claims", read_claims)
+    app = _app(tmp_path, monkeypatch, page, "--all", "--yes")
+    with pytest.raises(ListNotRead):
+        app.cmd_run("all")
+    assert app.stats["failed"] == 0, "nothing recorded against the EOB"
+    assert len(page.asked_eob) == 1
 
 
 def test_an_eob_link_off_the_document_host_is_not_asked(tmp_path, monkeypatch):
@@ -593,6 +650,7 @@ def test_a_sign_in_that_ended_stops_the_whole_run(how, tmp_path, monkeypatch, ca
     elif how == "redirect":
         for c in (C1, C2):
             page.eob_status[c] = Resp(302, location="https://www.connectedcarehealth.com/")
+        page.signs_out_on_eob = True
     else:
         page.signs_out_on_press = True
     app = _app(tmp_path, monkeypatch, page, "--all", "--yes")

@@ -659,7 +659,8 @@ def an_address_it_reads(site, check) -> str:
 # blank tab has none of.
 READS_THE_TAB_LEFT_OPEN = {
     "affirm", "amazonvisa", "amex", "aok", "bbva", "bofa", "cibc", "cloudflare", "comdirect",
-    "consorsbank", "direkt1822", "dkb", "fidelity", "fidelitydirect", "hanseatic", "huntington",
+    "connectedcare", "consorsbank", "direkt1822", "dkb", "fidelity", "fidelitydirect", "hanseatic",
+    "huntington",
     "invest529", "marinwater", "mbna", "mercury", "mtb", "municipalonlinepayments", "mypay",
     "norisbank", "nwnatural",
     "officedepot", "oneandone", "progressive", "raisin", "renaultbank", "republicservices",

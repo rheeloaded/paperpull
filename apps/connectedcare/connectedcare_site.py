@@ -16,9 +16,9 @@ import re
 import sys
 from datetime import date as _date
 from typing import List, Optional
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 
-from paperpull_core import pressing, redirects
+from paperpull_core import pressing, redirects, refused, urls
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 # Everything on its way into a diagnostic file goes through here.
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
@@ -51,12 +51,6 @@ class NoEOBAnswer(SessionExpired):
     """A claim's details opened, and the page never said whether the claim
     has an original EOB. The page asks the portal for that itself, and the
     question goes unanswered when the sign-in has ended, so the run stops."""
-
-
-class EOBRedirected(SessionExpired):
-    """The document host answered the EOB link with a redirect. It answered
-    every signed-in request with the PDF itself, so a redirect is taken as a
-    session that has ended, and it is never followed."""
 
 
 def is_safe_url(url: str) -> bool:
@@ -263,6 +257,11 @@ class OffSite(NotSaved):
     host's EOB address, and it was not asked."""
 
 
+class EOBRefused(NotSaved):
+    """The document host refused this claim's EOB, and the claims list read
+    again still read, so the refusal is this EOB's own."""
+
+
 # What a person is told, and the short lowercase reason a failure file keeps
 # (paperpull_core.failure), by the kind of refusal.
 WHY_NOT_SAVED = {
@@ -272,6 +271,7 @@ WHY_NOT_SAVED = {
     "WrongDocument": "The PDF that came does not carry this claim's number",
     "OffSite": "The EOB link pointed somewhere other than Connected Care's document host, "
                "and PaperPull does not ask it",
+    "EOBRefused": "Connected Care refused this claim's EOB while its claims list still read",
 }
 FAILURE_REASONS = {
     "NoEOB": "the claim has no original eob",
@@ -279,6 +279,7 @@ FAILURE_REASONS = {
     "NotAPDF": "the eob answer was not a pdf",
     "WrongDocument": "the pdf was not of this claim",
     "OffSite": "the eob link was off the document host",
+    "EOBRefused": "the eob was refused while the list still read",
 }
 
 # The two documents each claim gives, by the title prefix this app makes.
@@ -452,7 +453,7 @@ def _press_claims_menu(page) -> None:
         raise
     except Exception as e:
         raise ListNotRead("the Claims link could not be read (%s)" % type(e).__name__)
-    target = urljoin(page.url or "", href)
+    target = urls.join(page.url or "", href)
     if words.lower() != "claims" or not is_safe_control(words) or not is_safe_url(target):
         raise ListNotRead("the guard refused the Claims link")
     pressing.click(page, menu, css=_MENU_CSS, what="the Claims link in the menu",
@@ -710,32 +711,34 @@ def save_details(page, claim: str, out_path) -> str:
 def save_eob(page, claim: str, href: str, out_path) -> str:
     """Ask the document host for the claim's original EOB and keep it at
     out_path, only if it is a PDF that carries the claim's number. A
-    redirect is never followed and stops the run."""
-    from paperpull_core import delivery
+    redirect is never followed. A redirect, a 401 or 403, or a sign-in page
+    where the PDF should be raises SessionExpired, which download_document
+    weighs against the claims list read again."""
+    from paperpull_core import delivery, intake
     if not is_eob_url(href):
         raise OffSite()
     try:
         resp = redirects.get(page.context.request, href, is_eob_url, hops=0, timeout=60000)
     except redirects.TooManyRedirects:
-        raise EOBRedirected()
+        raise SessionExpired()
+    # The host answered every signed-in request with the PDF itself, so a
+    # redirect, never followed, is refused as a sign-in that may have ended
+    # and weighed against the claims list (download_document).
     if resp.status in redirects.REDIRECTS:
-        raise EOBRedirected()
+        raise SessionExpired()
     if resp.status in (401, 403):
         raise SessionExpired()
     ctype = (resp.headers.get("content-type") or "").lower()
     if resp.status != 200:
         log.info("eob answer had status %d", resp.status)
         return ""
+    # Read through the document limit (intake.body), once.
+    data = intake.body(resp)
     if "pdf" not in ctype:
-        try:
-            if re.search(rb"<input[^>]+type=['\"]?password", resp.body()[:200000], re.I):
-                raise SessionExpired()
-        except SessionExpired:
-            raise
-        except Exception:
-            pass
+        if re.search(rb"<input[^>]+type=['\"]?password", data[:200000], re.I):
+            raise SessionExpired()
         raise NotAPDF()
-    got = delivery.place(resp.body(), out_path, expect=_identity(claim, EOB))
+    got = delivery.place(data, out_path, expect=_identity(claim, EOB))
     if got.outcome == delivery.WRONG:
         raise WrongDocument()
     if got.outcome == delivery.NOT_A_PDF:
@@ -757,9 +760,26 @@ def download_document(page, title, date, out_path, document_id="", **kwargs) -> 
             return save_details(page, claim, out_path)
         if shown["none"]:
             raise NoEOB()
-        return save_eob(page, claim, shown["href"], out_path)
+        try:
+            return save_eob(page, claim, shown["href"], out_path)
+        except SessionExpired:
+            # A refusal may be the sign-in ending or this one EOB. The claims
+            # list is read again: a sign-in that ended shows there and stops
+            # the run, and a list that does not answer stops it with the list
+            # unread (ListStopped). One that still reads leaves this EOB
+            # failed alone, so it never stops every later run at the same EOB.
+            refused.list_again(lambda: _claims_again(page), SessionExpired, ListStopped)
+            log.info("an eob was refused while the claims list still reads")
+            raise EOBRefused()
     finally:
         _show_list(page)
+
+
+def _claims_again(page) -> list:
+    """The Claims table read again, after one EOB was refused."""
+    _show_list(page)
+    go_to_claims(page)
+    return read_claims(page)
 
 
 # ---------------------------------------------------------------------------

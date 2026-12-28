@@ -111,9 +111,6 @@ class Document:
         return cls(**d)
 
 
-# Which of several documents sharing these is which is told by their ids
-# (keys.told_apart). Every field the key is made of but the number.
-ALIKE = ("title", "date", "account", "category")
 
 
 def tidy(text) -> str:
@@ -348,9 +345,11 @@ class App:
         member and kind, and whether that surely names it, as (number, sure).
         A number stays with the document it was given to, by the id it was
         saved under first (paperpull_core.keys.told_apart)."""
+        # Every field the key is made of but the number.
+        alike = ("title", "date", "account", "category")
         filed = [dict(r, category=doc_types.classify_document(
             tidy(r.get("title")) or "Claim Details", self.rules)[0]) for r in rows]
-        return _told_apart(filed, self.discovery.data, fields=ALIKE,
+        return _told_apart(filed, self.discovery.data, fields=alike,
                            saved=self.progress.data, key_of=listed_key)
 
     def _record_document(self, d: dict, occurrence: int = 0, sure: bool = True) -> int:
@@ -511,11 +510,30 @@ class App:
                 # reports as a run that stopped. A return here finished
                 # the run clean, with documents still to download.
                 raise SystemExit(0)
+            except site.ListStopped:
+                # The claims list, read again after this EOB was refused, did
+                # not come or held nothing. Every claim after it reads the
+                # same list, so the run stops here with nothing recorded
+                # against this one.
+                self.list_changed()
             except Exception as e:
                 log.error("Document download failed (%s)", type(e).__name__)
                 self._record(doc, State.FAILED, notes=type(e).__name__)
                 self.stats["failed"] += 1
             self._delay()
+
+    def list_changed(self) -> None:
+        """Stop the run because the claims list, read again after one EOB was
+        refused, did not come or held nothing, which says neither that the
+        sign-in ended nor that it still holds. Nothing is recorded against
+        the EOB, and the run leaves as one whose list did not end whole, so
+        the panel offers a run that lists first rather than Continue, which
+        would stop at the same EOB again (listing.read_again_stopped, #124)."""
+        log.info("the claims list could not be read again after an eob was refused")
+        self.write_failure("read the claims list again", "the claims list did not answer")
+        listing.read_again_stopped(self, (
+            "Connected Care's claims list could not be read again after an EOB was "
+            "refused, so this run stops here."))
 
     def download_one(self, page, doc: Document, filename: str):
         """Save one document of a claim straight to its final path. The claim
@@ -543,9 +561,6 @@ class App:
             if isinstance(ended, site.NoEOBAnswer):
                 print("\n  !! A claim's details opened, but Connected Care never said whether it")
                 print("     has an original EOB, which happens when the sign-in has ended.")
-            elif isinstance(ended, site.EOBRedirected):
-                print("\n  !! Connected Care sent the request for an EOB on to another address,")
-                print("     which happens when the sign-in has ended. It was not followed.")
             else:
                 print("\n  !! Connected Care answered with a sign-in page instead of a document.")
             print("     Sign in again in the open browser, open Claims, then run Resume.")
@@ -787,7 +802,8 @@ class App:
         differently because of this."""
         if self._journal is None:
             self._journal = Journal(getattr(self, "_work_page", None),
-                                    getattr(site, "FALLBACK", None))
+                                    getattr(site, "FALLBACK", None),
+                                    is_safe_url=site.is_safe_url)
         return self._journal
 
     def write_failure(self, step: str, reason: str, text: str = "",
@@ -816,6 +832,7 @@ class App:
             selectors=getattr(site, "FALLBACK", None),
             journal=self._journal,
             requests=self._requests,
+            is_safe_url=site.is_safe_url,
             provider="Connected Care", text=text, extra=extra)
         if not path:
             return
@@ -850,9 +867,11 @@ class App:
         self.stats["mode"] = "diagnose"
         words = words_for("Connected Care", site)
         page = self.page()
+        tab = tabs.TabReads(page, site.is_safe_url)
         info = {"timestamp": now_iso()}
         stopped = None
         try:
+            tab.sure()
             info["on_site"] = site.is_safe_url(page.url or "")
             info["signed_out"] = site.looks_signed_out(page)
             # The account holder's name is never written, even where its
@@ -886,6 +905,7 @@ class App:
             info["error"] = type(e).__name__
         self._diagnose_stopped = stopped
         out = self.paths.diagnostics / "diagnose-documents.json"
+        tab.keep(info)
         write_shaped(out, info, words)
         if stopped is not None:
             # The stop's own words, as a run says them (pressing.say).
