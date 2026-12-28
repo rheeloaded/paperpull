@@ -10,7 +10,9 @@ import base64
 import errno
 import os
 import sys
+import zlib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -372,6 +374,131 @@ def test_a_second_print_that_cannot_be_placed_puts_the_first_back(places, monkey
     assert out.read_bytes() == PDF
     assert left_in(out.parent) == [out.name]
     assert not shared_folder.name_taken(out), "the first print is this run's own"
+
+
+# -- a drive whose file numbers say nothing --------------------------------------
+
+def _numbered(mp, number):
+    """Every look at a name answered with number(path, its own number)."""
+    def answering(real):
+        def look(path, *a, **kw):
+            st = real(path, *a, **kw)
+            seen = {k: getattr(st, k) for k in dir(st) if k.startswith("st_")}
+            seen["st_ino"] = number(path, st.st_ino)
+            return SimpleNamespace(**seen)
+        return look
+    for name in ("lstat", "stat", "fstat"):
+        mp.setattr(os, name, answering(getattr(os, name)))
+
+
+def no_numbers(mp):
+    """Some shares and virtual drives."""
+    _numbered(mp, lambda path, ino: 0)
+
+
+def a_new_number_when_renamed(mp):
+    """FAT and exFAT, where a file's number can come from its folder entry."""
+    _numbered(mp, lambda path, ino: ino if isinstance(path, int)
+              else zlib.crc32(os.fsencode(os.path.basename(path))) + 1)
+
+
+DRIVES = [no_numbers, a_new_number_when_renamed]
+
+
+@pytest.mark.parametrize("drive", DRIVES)
+def test_a_second_print_takes_the_place_of_the_first_on_such_a_drive(drive, places, monkeypatch):
+    drive(monkeypatch)
+    out, _ = places
+    receipt_pdf.print_page_to_pdf(Page(), out)
+    receipt_pdf.print_page_to_pdf(Page(AGAIN), out)
+    assert out.read_bytes() == AGAIN
+    assert left_in(out.parent) == [out.name]
+    assert not shared_folder.name_taken(out)
+    # It failed its check too, so the app puts it aside.
+    review = out.parent / "Manual Review"
+    review.mkdir()
+    kept = receipt_pdf.move_to_review(out, review / out.name, 240)
+    assert kept.read_bytes() == AGAIN and not out.exists()
+
+
+@pytest.mark.parametrize("drive", DRIVES)
+def test_a_file_that_took_the_first_prints_name_is_kept_on_such_a_drive(
+        drive, places, monkeypatch):
+    """One of the same size, time and number."""
+    drive(monkeypatch)
+    out, _ = places
+    receipt_pdf.print_page_to_pdf(Page(), out)
+    theirs = bytes(reversed(PDF))
+    when = os.lstat(out).st_mtime_ns
+    out.unlink()
+    out.write_bytes(theirs)
+    os.utime(out, ns=(when, when))
+    with pytest.raises(FileExistsError):
+        receipt_pdf.print_page_to_pdf(Page(AGAIN), out)
+    receipt_pdf.remove_unkept(out)
+    assert out.read_bytes() == theirs
+    assert left_in(out.parent) == [out.name]
+
+
+@pytest.mark.parametrize("drive", DRIVES)
+def test_a_file_swapped_in_before_the_move_aside_is_put_back_on_such_a_drive(
+        drive, places, monkeypatch):
+    drive(monkeypatch)
+    out, _ = places
+    receipt_pdf.print_page_to_pdf(Page(), out)
+    theirs = bytes(reversed(PDF))
+    real = shared_folder.move_new
+    calls = []
+
+    def move(src, dst, **kw):
+        if not calls:
+            when = os.lstat(src).st_mtime_ns
+            Path(src).unlink()
+            Path(src).write_bytes(theirs)
+            os.utime(src, ns=(when, when))
+        calls.append(dst)
+        return real(src, dst, **kw)
+    monkeypatch.setattr(shared_folder, "move_new", move)
+    with pytest.raises(FileExistsError):
+        receipt_pdf.print_page_to_pdf(Page(AGAIN), out)
+    assert out.read_bytes() == theirs
+    assert left_in(out.parent) == [out.name]
+
+
+@pytest.mark.parametrize("drive", DRIVES)
+def test_a_first_print_put_back_on_such_a_drive_is_the_runs_own_still(
+        drive, places, monkeypatch):
+    drive(monkeypatch)
+    out, _ = places
+    receipt_pdf.print_page_to_pdf(Page(), out)
+
+    def refuse(staged, path):
+        raise PermissionError(errno.EACCES, "held")
+    monkeypatch.setattr(shared_folder, "place_new", refuse)
+    with pytest.raises(PermissionError):
+        receipt_pdf.print_page_to_pdf(Page(AGAIN), out)
+    assert out.read_bytes() == PDF
+    assert not shared_folder.name_taken(out)
+
+
+@pytest.mark.parametrize("numbers", [True, False])
+def test_a_first_print_that_cannot_be_read_back_is_known_by_its_number_alone(
+        numbers, places, monkeypatch):
+    if not numbers:
+        no_numbers(monkeypatch)
+    out, _ = places
+    receipt_pdf.print_page_to_pdf(Page(), out)
+
+    def unreadable(path, *a):
+        raise PermissionError(errno.EACCES, "held")
+    monkeypatch.setattr(shared_folder, "read_plain", unreadable)
+    if numbers:
+        receipt_pdf.print_page_to_pdf(Page(AGAIN), out)
+    else:
+        with pytest.raises(FileExistsError):
+            receipt_pdf.print_page_to_pdf(Page(AGAIN), out)
+    assert out.read_bytes() == (AGAIN if numbers else PDF)
+    assert left_in(out.parent) == [out.name]
 
 
 def test_a_page_that_left_while_it_printed_saves_nothing_and_removes_nothing(places):

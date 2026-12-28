@@ -17,6 +17,7 @@ here does exactly what the plain call it stands for does.
 from __future__ import annotations
 
 import errno
+import hashlib
 import logging
 import os
 import shutil
@@ -846,16 +847,44 @@ def _key(path) -> str:
     return os.path.normcase(os.path.abspath(path))
 
 
-def _is_ours(path) -> bool:
-    """Whether the file at path is the very one this process placed there,
-    unchanged since. No, where the drive numbers no files."""
-    mine = _placed.get(_key(path))
-    if mine is None or not mine.st_ino:
-        return False
+def _digest(path):
+    """What a plain file at path holds, as a hash, or None when it cannot
+    be read."""
     try:
-        return _same_review_file(mine, os.lstat(path))
+        if stat.S_ISREG(os.lstat(path).st_mode):
+            return hashlib.sha256(read_plain(path)).digest()
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _still_ours(mine, path) -> bool:
+    """Whether the file at path is the one _note_placed noted as mine,
+    unchanged since. It is when it holds the very bytes this process put
+    there. Its number cannot say so on every drive, since some network and
+    virtual drives number no files, and FAT and exFAT can give a file
+    another number when it is renamed. A copy of the same bytes from
+    somebody else counts as ours too, and nothing is lost with it. When the
+    bytes cannot be read, the number, size and time decide, and a file with
+    no number is then not taken for ours."""
+    if mine is None:
+        return False
+    placed, digest = mine
+    try:
+        there = os.lstat(path)
     except OSError:
         return False
+    if there.st_size != placed.st_size:
+        return False
+    held = _digest(path)
+    if digest is not None and held is not None:
+        return held == digest
+    return bool(placed.st_ino) and _same_review_file(placed, there)
+
+
+def _is_ours(path) -> bool:
+    """Whether the file at path is the one this process placed there."""
+    return _still_ours(_placed.get(_key(path)), path)
 
 
 def _note_taken(path) -> None:
@@ -863,10 +892,10 @@ def _note_taken(path) -> None:
         _taken.add(_key(path))
 
 
-def _note_placed(path) -> None:
+def _note_placed(path, digest) -> None:
     _taken.discard(_key(path))
     try:
-        _placed[_key(path)] = os.lstat(path)
+        _placed[_key(path)] = os.lstat(path), digest
     except OSError:
         _placed.pop(_key(path), None)
 
@@ -901,6 +930,7 @@ def place_new(staged, path) -> None:
     beside it moved there and never over a file that has the name (move_new).
     FileExistsError when one does, any other OSError when it cannot be
     moved, and the staged file is then the caller's still."""
+    digest = _digest(staged)
     try:
         move_new(staged, path)
     except FileExistsError:
@@ -909,7 +939,7 @@ def place_new(staged, path) -> None:
     except OSError:
         _note_taken(path)
         raise
-    _note_placed(path)
+    _note_placed(path, digest)
 
 
 def staging_name(path) -> Path:
@@ -973,8 +1003,8 @@ def write_new(path, data: bytes) -> None:
 def write_print(path, data: bytes) -> None:
     """write_new, for a page printed to PDF. A receipt that fails its check
     is printed once more under the same name, so a file there gives way when
-    it is the very one this process placed, unchanged since. It is moved
-    aside first and looked at again there, so a file that came in the
+    it is the one this process placed, unchanged since (_still_ours). It is
+    moved aside first and looked at again there, so a file that came in the
     instant between is put back, and never replaced."""
     path = Path(path)
     if not _is_ours(path):
@@ -985,7 +1015,7 @@ def write_print(path, data: bytes) -> None:
         aside = staging_name(path)
         move_new(path, aside)
         try:
-            if not _same_review_file(mine, os.lstat(aside)):
+            if not _still_ours(mine, aside):
                 raise _name_is_taken()
             place_new(tmp, path)
         except BaseException:
@@ -1044,7 +1074,7 @@ def write_bytes(path, data: bytes) -> None:
     else:
         with open_to_write(path, "wb") as f:
             f.write(data)
-    _note_placed(path)
+    _note_placed(path, hashlib.sha256(data).digest())
 
 
 # Folders below a run's own that nothing a run does writes into, so a link

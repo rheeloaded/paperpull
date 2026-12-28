@@ -1590,6 +1590,9 @@ class App:
         session has ended" in place of the receipt (review of 0.41.0)."""
         second = out_path.with_name(out_path.name + ".second")
         try:
+            # One a killed run left would refuse this one its name, and the
+            # receipt would go to Manual Review without its second try.
+            second.unlink(missing_ok=True)
             take(second)
             retried = receipt_pdf.validate_pdf(second, self.config["min_pdf_bytes"], tokens)
             if retried.ok:
