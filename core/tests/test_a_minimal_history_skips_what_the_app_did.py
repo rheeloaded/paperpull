@@ -139,6 +139,11 @@ WALKS_DECIDE_NOTHING = {
             "keeps older home folders from being assigned to a child; the child tab "
             "is recovered from its @ key when minimal history omitted the field. "
             "A minimal history move has no index or old files",
+        "ing_docs.App._note_home_folder":
+            "writes down after a Rename which home folder a file is in, for a later Move, "
+            "and downloads nothing. A child's record that lacks its tab is told by its @ "
+            "key, and a record that lacks the folder is what it fills in, once its file is "
+            "there",
     },
     "robinhood": {
         "robinhood_docs.migrate_html_titles":

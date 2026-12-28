@@ -16,6 +16,19 @@ All notable changes to PaperPull are recorded here. Versioning follows
   with no .pdf at the end, which the app refused, so each one failed on every
   run.
 
+- **Rename and Move no longer refuse or leave behind files in seven unusual
+  setups (#410).** ING remembers the `home_account_folder` a Rename filed
+  documents in, so after the setting is cleared a Move still stops before a
+  folder of that name holding another account's PDF. An ING Move files a
+  statement in the folder of its kind when its year folder has no room, and a
+  PDF saved by hand in a year folder no longer blocks it when the setting is
+  on. An ING Rename takes the older copy Download Again left in a year folder
+  along with the newer one. In every app, a Move works into a folder that can be
+  written to and not listed, takes documents out of an archive filed with kind
+  folders when the documents folder becomes its parent with kind folders off,
+  and no longer mistakes a folder of a kind for a naming pattern's folder of
+  the same name. Nothing is deleted or replaced, as before.
+
 ## [0.83.0] - 2026-12-27
 
 PaperPull adds two providers built and run by their contributor, WelcomeLink

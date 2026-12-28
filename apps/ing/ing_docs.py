@@ -806,17 +806,16 @@ class App:
             if owner is None:
                 return False
             claims = self._folder_claims.setdefault(site.folder_key(label), set())
-            # Move also supplies a required first folder for an ordinary
-            # naming pattern (such as {year}). It is not a named home folder
-            # just because it is required. Keep the extra check for the
-            # configured option and for home names recorded by earlier runs.
-            adopting_home = (owner == "" and bool(required)
-                             and (bool(self.home_account_folder)
-                                  or site.folder_key(required) in self._named_home_folders))
-            # Known conflicting owners are always refused. Without the
-            # option, an index-only row of unknown ownership must not block
-            # ordinary filing; the core still chooses a free filename.
-            allowed = {owner} if self.home_account_folder or adopting_home else {owner, None}
+            # The home account requires a folder only when it is a named home
+            # folder, the configured one or one an earlier run used. A folder
+            # of an ordinary naming pattern (such as {year}) is not required
+            # for it, so it is never taken for one (#410).
+            adopting_home = owner == "" and bool(required)
+            # Known conflicting owners are always refused. An index-only row
+            # of unknown ownership must not block ordinary filing; the core
+            # still chooses a free filename.
+            allowed = ({owner} if adopting_home or (owner and self.home_account_folder)
+                       else {owner, None})
             if claims - allowed:
                 return False
             first = root / label
@@ -1316,10 +1315,16 @@ class App:
             if record is None:
                 return None
             if not record:
-                # An index-only copy cannot safely be assigned to an account.
-                # Preserve the old behaviour for a flat file without this option.
+                # An index-only copy cannot safely be assigned to an account,
+                # unless its row carries the key of a home account document,
+                # as the older copy Download again leaves does (#410).
                 path = Path(row["PDF Full Path"])
-                if self.home_account_folder or self._reserved_home_names:
+                if self.home_account_folder:
+                    return None
+                if self._row_owners(row) == {""}:
+                    return record
+                # Preserve the old behaviour for a flat file without this option.
+                if self._reserved_home_names:
                     return None
                 if not any(path.parent == Path(f) for f in self.paths.filing_folders()):
                     return None
@@ -1360,6 +1365,13 @@ class App:
             if os.environ.get(renaming.MOVE_DOCUMENTS_ENV, "").strip() in ("1", "new"):
                 # Move preserves the saved folder, not the current setting.
                 account_folder = parts[0] if len(parts) >= 2 else ""
+                # For the home account that is a folder only when it is a
+                # named home folder. A naming pattern's own, {year} say, may
+                # be left out where it has no room, and may hold files saved
+                # there by hand (#410).
+                if owner == "" and site.folder_key(account_folder) not in (
+                        self._named_home_folders | {site.folder_key(self.home_account_folder)}):
+                    account_folder = ""
             if owner and site.folder_key(account_folder) != owner:
                 return False
             return self._destination_ok(home, where / "document.pdf",
@@ -1369,6 +1381,33 @@ class App:
                                   naming_record=rename_record, rename_home=rename_home,
                                   destination_ok=rename_folder_ok)
         self.stats["failed"] += result.failed
+        if apply_changes:
+            self._note_home_folder()
+
+    def _note_home_folder(self) -> None:
+        """Write the home account's folder into the record of each of its
+        documents in that folder, as a download into it does. Rename moved
+        them there without it, so once the setting was cleared a Move took
+        the folder for an ordinary one and filed them beside another
+        account's hand-saved PDFs (#410). Read from where each file is, so
+        one an earlier version renamed is written down as well. The save on
+        the way out writes the records."""
+        if not self.home_account_folder:
+            return
+        for key, rec in list(self.progress.data.items()):
+            if (not isinstance(rec, dict) or rec.get("tab") or key.startswith("@")
+                    or rec.get("account_folder") == self.home_account_folder):
+                continue
+            raw = shared_folder.path_text(rec.get("pdf_path"))
+            path = Path(raw) if raw else None
+            root = self._filing_root(path) if path else None
+            if root is None or root == self.paths.manual_review:
+                continue
+            parts = path.relative_to(root).parts
+            if len(parts) >= 2 and (site.folder_key(parts[0])
+                                    == site.folder_key(self.home_account_folder)):
+                self.progress.update(key, {"account_folder": self.home_account_folder},
+                                     save=False)
 
     def cmd_verify(self):
         self.stats["mode"] = "verify"
