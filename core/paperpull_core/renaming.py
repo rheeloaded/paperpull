@@ -635,7 +635,7 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
             # Test access before any name is promised in this folder.
             folder_key = recorded.folder_key(where)
             if folder_key not in on_disk_names:
-                on_disk_names[folder_key] = _names_on_disk(where)
+                on_disk_names[folder_key] = _names_there(where)
             new_name = fitted_name(home, whole, max_path_length)
         except OSError as e:
             changes.append(Change(row, old_path, old_name,
@@ -717,14 +717,23 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
             # plan() never returned. A file can keep its own name in its
             # current folder, and a preview makes no folder.
             if folder not in on_disk_names:
-                on_disk_names[folder] = _names_on_disk(where)
+                on_disk_names[folder] = _names_there(where)
             existing = on_disk_names[folder]
             old_name = _collision_name(old_path.name) if same_folder else ""
 
+            met = set()
+
             def taken(name):
-                return name in given or (name != old_name and name in existing) or held(name)
+                there = met if existing is None else existing
+                return name in given or (name != old_name and name in there) or held(name)
 
             target = where / _free_name(where, whole, max_path_length, taken, token)
+            # In a folder that cannot be listed, each name is asked about
+            # instead, and one a file has is passed over.
+            while (existing is None and _collision_name(target.name) != old_name
+                   and os.path.lexists(target)):
+                met.add(_collision_name(target.name))
+                target = where / _free_name(where, whole, max_path_length, taken, token)
             # Told apart already, by the same order number it would be told
             # apart by now. It used to be pushed on to " (2)" because its own
             # name counted as taken, and five real files were asked to move.
@@ -738,6 +747,32 @@ def plan(rows: Iterable[dict], build_name: Callable[[dict], str], *,
                                               max_path_length=max_path_length, home=home,
                                               held=held)
     return changes
+
+
+def _names_there(folder: Path) -> Optional[set]:
+    """The names already in a folder files go to, or None for one that is
+    there and takes new files but may not be listed, where each name is
+    looked up instead (#410). Raises OSError for any other that cannot be
+    read."""
+    try:
+        return _names_on_disk(folder)
+    except PermissionError:
+        if folder.is_dir() and os.access(folder, os.W_OK | os.X_OK):
+            return None
+        raise
+
+
+def pattern_folder(row: dict, record: Optional[dict] = None) -> str:
+    """The first folder today's naming pattern files a row's document in,
+    without the account's own ahead of it, "" for a pattern that names no
+    folder. ING asks it, to tell a pattern's folder from an account's (#410)."""
+    record = dict(record or {}, account_folder="")
+    if not record.get("category"):
+        record["category"] = _text(row.get("Category"))
+    name = build_pdf_filename(_first(row, _DATE_KEYS),
+                              _text(record.get("summary")) or _first(row, _SUMMARY_KEYS),
+                              _first(row, _TYPE_KEYS), record=record)
+    return getattr(name, "folder", "").split("/")[0]
 
 
 def describe(changes: Iterable[Change], say=print, limit: int = 0,
@@ -2077,6 +2112,16 @@ def run_for(app, apply_changes: bool = False, say=print,
             outer = homes.flat_outer(home, path)
             outer = (homes.former_flat_outer(outer or home, path, lambda: build_name(row))
                      or outer)
+            if (outer is not None and _one_folder_of(outer, row_doc_dir)
+                    and not _one_folder_of(Path(home).parent, outer)
+                    and any(_one_folder_of(Path(home).parent, r) for r in docs_roots)
+                    and not any(_one_folder_of(Path(home).parent, r) for r in flat_roots)):
+                # In a folder of a kind of a documents folder used before,
+                # inside the one set now, which was never filed in without
+                # kind folders. It only reads as filed in the outer one
+                # because it is somewhere inside it, and it was left behind
+                # in the old folder (#410).
+                outer = None
         if outer is not None:
             # A folder named like a kind folder or a former flat root may
             # be part of a filename pattern in the outer documents folder.
@@ -2101,8 +2146,12 @@ def run_for(app, apply_changes: bool = False, say=print,
                     rel_parts = Path(raw).resolve().relative_to(Path(outer).resolve()).parts
                 except (OSError, RuntimeError, ValueError):
                     rel_parts = ()
+                # Where the pattern's folders are all there inside the folder
+                # of its kind, the first folder is the kind's, whatever the
+                # pattern's is called, and the file comes up out of it (#410).
                 if (planned_folder and len(rel_parts) >= 2
-                        and rel_parts[0].casefold() == planned_folder.split("/")[0].casefold()):
+                        and rel_parts[0].casefold() == planned_folder.split("/")[0].casefold()
+                        and not _one_folder_of(Path(home) / planned_folder, Path(raw).parent)):
                     return ""
         try:
             inside = Path(raw).resolve().relative_to(Path(home).resolve())
