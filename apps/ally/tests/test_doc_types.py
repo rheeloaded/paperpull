@@ -541,7 +541,7 @@ def test_discovery_stops_with_a_partial_list(tmp_path, monkeypatch, mode, tab_op
     monkeypatch.setattr(site, "ally_collect_via_api", lambda page, labels: [
         {"documentId": "test-statement", "date": "2025-06-30",
          "title": "Monthly Statement", "account": "", "label": "Checking"}])
-    monkeypatch.setattr(site, "dismiss_timeout", lambda page: None)
+    monkeypatch.setattr(site, "_stop_for_session_prompt", lambda page: None)
     page.url = "https://secure.ally.com/"
     monkeypatch.setattr(site, "year_select", lambda page: (None, []))
 
@@ -643,7 +643,7 @@ def test_a_tax_tab_that_stayed_unselected_is_unread(monkeypatch):
     tab.inner_text.return_value = "Tax Forms"
     tab.get_attribute.return_value = "false"
     monkeypatch.setattr(site, "ensure_statements", lambda page: True)
-    monkeypatch.setattr(site, "dismiss_timeout", lambda page: None)
+    monkeypatch.setattr(site, "_stop_for_session_prompt", lambda page: None)
     unread = []
     assert site.ally_collect_tax_via_api(page, unread=unread) == []
     tab.click.assert_called_once()

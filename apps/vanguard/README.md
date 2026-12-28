@@ -63,18 +63,17 @@ actually has today.
 
 ## Nothing is pressed under something else
 
-No press is ever forced. The download icon, and the button that keeps a
-session going, are brought to the middle of the window first and pressed
-only when they are the thing on top at the point the press lands. When a
-chat window, an offer or a banner sits over one, nothing is pressed, the
-run stops and says what is over it in words from PaperPull's fixed list,
-and a failure file is written. One that comes over the icon at the very
-moment of the press does not get it when it is part of the page, since
-Playwright's own check holds the press back, waits and tries again, and
-the run stops only if it is still there when the press's time runs out. A
-chat window drawn in a frame of its own is out of that check's sight and
-can still take that one press, so the point is looked at again right after
-the press, and the run stops there too. A press that brings no download at
-all, or that the page does not answer in time, is not made again, and the
-run stops there as well. Close whatever covers it in the browser window,
-then press Resume in the panel or run `paperpull vanguard resume`.
+No press is ever forced. The download icon is brought to the middle of the
+window first and pressed only when it is the thing on top at the point the
+press lands. When a chat window, an offer or a banner sits over it, nothing is
+pressed, the run stops and says what is over it in words from PaperPull's
+fixed list, and a failure file is written. One that comes over the icon at the
+very moment of the press does not get it when it is part of the page, since
+Playwright's own check holds the press back, waits and tries again, and the
+run stops only if it is still there when the press's time runs out. A chat
+window drawn in a frame of its own is out of that check's sight and can still
+take that one press, so the point is looked at again right after the press,
+and the run stops there too. A press that brings no download at all, or that
+the page does not answer in time, is not made again, and the run stops there
+as well. Close whatever covers it in the browser window, then press Resume in
+the panel or run `paperpull vanguard resume`.

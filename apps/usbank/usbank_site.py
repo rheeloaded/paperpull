@@ -19,6 +19,7 @@ from typing import List, Optional, Tuple
 
 from paperpull_core import shared_folder
 from paperpull_core import intake
+from paperpull_core import session_prompt
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 from paperpull_core.urls import is_safe_url as _host_allows
 from paperpull_core.controls import click_next_page as _click_next_page
@@ -272,18 +273,9 @@ def is_safe_control(name: str) -> bool:
     return bool(SAFE_DOC_CONTROL_RE.search(name))
 
 
-def dismiss_timeout(page) -> None:
-    for pattern in (r"i'?m still here", r"stay (signed|logged) in",
-                    r"continue session", r"keep me (signed|logged) in",
-                    r"extend (my )?session", r"still (there|here)\?"):
-        try:
-            c = page.get_by_role("button", name=re.compile(pattern, re.I))
-            if c.count() and c.first.is_visible():
-                c.first.click()
-                page.wait_for_timeout(1000)
-                return
-        except Exception:
-            pass
+def _stop_for_session_prompt(page) -> None:
+    """Stop, pressing nothing, while U.S. Bank asks whether anybody is still there."""
+    session_prompt.stop_if_shown(page, "U.S. Bank")
 
 
 DOCUMENTS_NAV_RE = re.compile(
@@ -323,7 +315,7 @@ def click_documents_nav(page) -> bool:
                     continue
                 c.click()
                 page.wait_for_timeout(3500)
-                dismiss_timeout(page)
+                _stop_for_session_prompt(page)
                 log.info("clicked %s %r -> %s", role, label, page.url)
                 if on_documents_page(page):
                     return True
@@ -334,7 +326,7 @@ def click_documents_nav(page) -> bool:
                         if s.count() and s.first.is_visible():
                             s.first.click()
                             page.wait_for_timeout(3000)
-                            dismiss_timeout(page)
+                            _stop_for_session_prompt(page)
                             log.info("clicked submenu %r -> %s", sub, page.url)
                             if on_documents_page(page):
                                 return True
@@ -346,7 +338,7 @@ def click_documents_nav(page) -> bool:
 
 
 def goto_documents(page) -> bool:
-    dismiss_timeout(page)
+    _stop_for_session_prompt(page)
     if on_documents_page(page):
         return True
     if click_documents_nav(page):
@@ -358,7 +350,7 @@ def goto_documents(page) -> bool:
                 continue
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
             page.wait_for_timeout(3500)
-            dismiss_timeout(page)
+            _stop_for_session_prompt(page)
             if looks_signed_out(page):
                 return False
             try:
@@ -374,7 +366,7 @@ def goto_documents(page) -> bool:
 
 
 def ensure_statements(page) -> bool:
-    dismiss_timeout(page)
+    _stop_for_session_prompt(page)
     if on_documents_page(page):
         return True
     return goto_documents(page)
@@ -683,7 +675,7 @@ def _select_option(page, sel, label: str) -> bool:
     try:
         sel.select_option(label=label, timeout=8000)
         page.wait_for_timeout(2500)
-        dismiss_timeout(page)
+        _stop_for_session_prompt(page)
         return True
     except Exception as e:
         log.info("could not select the option: %s", type(e).__name__)
@@ -977,7 +969,7 @@ def _reopen(page) -> bool:
         if is_safe_url(page.url):
             log.info("the statements page is opened again")
             page.reload(wait_until="domcontentloaded", timeout=60000)
-            dismiss_timeout(page)
+            _stop_for_session_prompt(page)
             _wait_for_list(page)
     except Exception as e:
         log.info("could not open the statements page again: %s", type(e).__name__)
@@ -1216,7 +1208,7 @@ def select_account(page, label: str) -> bool:
             return False
         opt.first.click()
         page.wait_for_timeout(3000)
-        dismiss_timeout(page)
+        _stop_for_session_prompt(page)
         # This picker's choice is not read back, nor its list seen to draw
         # again, as before (account_options), so a click that went through
         # is taken as it always was.
@@ -1268,7 +1260,7 @@ def _select_plain_account(page, sel, label: str) -> bool:
         return _not_taken(page, label, "the picker would not take the choice")
     if not _wait_for_redraw(page, before):
         return _not_taken(page, label, "the statement list did not draw again")
-    dismiss_timeout(page)
+    _stop_for_session_prompt(page)
     if account_name(page) != label:
         return _not_taken(page, label, "the picker shows another account after the choice")
     _note_choice(page, False)
@@ -1381,7 +1373,7 @@ def select_period(page, year: str, offered: bool = False) -> bool:
             return False
         opt.first.click()
         page.wait_for_timeout(3500)
-        dismiss_timeout(page)
+        _stop_for_session_prompt(page)
         if current_period(page) != year:
             log.info("year picker still shows %r after selecting %s",
                      current_period(page), year)
@@ -1833,7 +1825,7 @@ def usbank_download(page, ctx, account: str, date: str, out_path,
     account, `account` when it is not known."""
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    dismiss_timeout(page)
+    _stop_for_session_prompt(page)
     if not ensure_statements(page):
         log.info("documents page not available for %r %s", account, date)
         return Attempt(step="open the statements page", reason="the statements page would not open")
@@ -2069,7 +2061,7 @@ def _press_and_capture(page, ctx, link, label: str, date: str, out_path: Path) -
         new_page = None
         for _ in range(30):
             page.wait_for_timeout(500)
-            dismiss_timeout(page)
+            _stop_for_session_prompt(page)
             for p in ctx.pages:
                 candidate = p.url or ""
                 safe = is_safe_url(candidate[5:] if candidate.startswith("blob:") else candidate)

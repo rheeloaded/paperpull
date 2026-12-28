@@ -1,7 +1,7 @@
 """Where the site layer stops and the interceptor takes over.
 
 Navy Federal is the awkward one. The PDF arrives as a blob a tab minted
-for itself, an inactivity modal keeps appearing while that tab opens,
+for itself, an inactivity modal can appear while that tab opens,
 and a full archive is hundreds of statements so every tab left behind
 is a tab left behind three hundred times.
 
@@ -14,6 +14,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import pytest
 
 import navyfederal_site as site
 from paperpull_core import delivery
@@ -58,7 +60,7 @@ class _Page:
 
 def ready(monkeypatch, btn=None):
     monkeypatch.setattr(site, "expand_only", lambda p, a: True)
-    monkeypatch.setattr(site, "dismiss_timeout", lambda p: None)
+    monkeypatch.setattr(site, "_stop_for_session_prompt", lambda p: None)
     monkeypatch.setattr(site, "year_select", lambda p: (None, []))
     return _Page(btn)
 
@@ -72,19 +74,21 @@ def test_the_route_hands_over_and_does_not_click(monkeypatch):
     assert btn.clicks == [1]
 
 
-def test_the_modal_is_dismissed_while_the_blob_tab_opens(monkeypatch):
-    """The inactivity modal reappears while the tab is opening and
-    delays it. Without this the wait times out on a provider that was
-    about to answer."""
-    dismissed = []
+def test_the_modal_stops_the_run_while_the_blob_tab_opens(monkeypatch):
+    """The inactivity modal can appear while the tab is opening and delay
+    it. The run looks for it on every poll, and stops there with nothing
+    on it pressed, rather than wait for a tab that will not come."""
     monkeypatch.setattr(site, "expand_only", lambda p, a: True)
     monkeypatch.setattr(site, "year_select", lambda p: (None, []))
-    monkeypatch.setattr(site, "dismiss_timeout", lambda p: dismissed.append(1))
-    req = site.statement_request(_Page(), "Checking", "2026-07-24")
-    assert req.while_waiting is not None
-    before = len(dismissed)
+    page, keep = _Page(), _Btn(n=0)
+    keep.is_visible = lambda: True
+    page.get_by_role = lambda role, name=None: keep
+    req = site.statement_request(page, "Checking", "2026-07-24")
     req.while_waiting()
-    assert len(dismissed) == before + 1
+    keep.n = 1
+    with pytest.raises(SystemExit):
+        req.while_waiting()
+    assert keep.clicks == []
 
 
 def test_the_blob_tab_is_closed_once_it_is_read(monkeypatch):

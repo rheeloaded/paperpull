@@ -55,9 +55,9 @@ WHAT THE LIVE PROBE ESTABLISHED (2026-08-19):
   * History observed: 24 statements, the oldest .. the newest - about two
     years. Older statements are not reachable from this page and are not
     guessed at.
-  * Discover shows an inactivity "stay logged in?" modal. Of that modal only
-    the keep-alive control is ever clicked (dismiss_timeout). Elsewhere a run
-    presses only what reaches the statements when the address does not
+  * Discover shows an inactivity "stay logged in?" modal. While it
+    shows, the run stops and presses nothing on it
+    (_stop_for_session_prompt). Elsewhere a run presses only what reaches the statements when the address does not
     (click_documents_nav), the site's own nav control (Activity, Statements
     or Documents, through is_safe_control) and then, when that opens a
     submenu, its link reading Statements or Tax Forms whole, and a "Show
@@ -96,6 +96,7 @@ from urllib.parse import urlsplit
 
 from paperpull_core import shared_folder
 from paperpull_core import intake
+from paperpull_core import session_prompt
 from paperpull_core.urls import host_matches, host_of
 from paperpull_core import controls as _controls
 from paperpull_core import redirects
@@ -410,20 +411,9 @@ def is_safe_control(name: str) -> bool:
     return bool(SAFE_DOC_CONTROL_RE.search(name))
 
 
-def dismiss_timeout(page) -> None:
-    """Discover shows an inactivity modal with a keep-alive button. Clicking it
-    only extends the session - it moves no money and changes no setting.
-    Anything else in that modal (including 'Log out') is left alone."""
-    for pattern in (r"i'?m still here", r"stay (signed|logged) in",
-                    r"continue session", r"keep me (signed|logged) in"):
-        try:
-            c = page.get_by_role("button", name=re.compile(pattern, re.I))
-            if c.count() and c.first.is_visible():
-                c.first.click()
-                page.wait_for_timeout(1000)
-                return
-        except Exception:
-            pass
+def _stop_for_session_prompt(page) -> None:
+    """Stop, pressing nothing, while Discover asks whether anybody is still there."""
+    session_prompt.stop_if_shown(page, "Discover")
 
 
 # ---------------------------------------------------------------------------
@@ -481,7 +471,7 @@ def click_documents_nav(page) -> bool:
                     continue
                 c.click()
                 page.wait_for_timeout(3500)
-                dismiss_timeout(page)
+                _stop_for_session_prompt(page)
                 log.info("clicked %s %r -> %s", role, shape_label(label), where_it_leads(page.url))
                 if on_documents_page(page):
                     return True
@@ -492,7 +482,7 @@ def click_documents_nav(page) -> bool:
                         if s.count() and s.first.is_visible():
                             s.first.click()
                             page.wait_for_timeout(3000)
-                            dismiss_timeout(page)
+                            _stop_for_session_prompt(page)
                             log.info("clicked submenu %r -> %s", sub, where_it_leads(page.url))
                             if on_documents_page(page):
                                 return True
@@ -512,7 +502,7 @@ def goto_documents(page) -> bool:
     URLs tried, and failing everything we keep whatever page is open so you
     can navigate there by hand and the tool still reads it.
     """
-    dismiss_timeout(page)
+    _stop_for_session_prompt(page)
     if on_documents_page(page):
         return True
     # Discover accepts a pasted URL, so try that first here - the reverse of
@@ -521,7 +511,7 @@ def goto_documents(page) -> bool:
         try:
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
             page.wait_for_timeout(4000)
-            dismiss_timeout(page)
+            _stop_for_session_prompt(page)
             if looks_public_or_error(page) or looks_signed_out(page):
                 break
             if on_documents_page(page):
@@ -541,7 +531,7 @@ def goto_documents(page) -> bool:
         try:
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
             page.wait_for_timeout(3500)
-            dismiss_timeout(page)
+            _stop_for_session_prompt(page)
             if looks_public_or_error(page):
                 # A wrong guess. Go back to where the user left us rather than
                 # leaving them stranded on a 404 with the public site's login
@@ -573,7 +563,7 @@ def ensure_statements(page) -> bool:
     hard goto can bounce you out, so try the current page FIRST and only
     navigate when nothing statement-like is rendered.
     """
-    dismiss_timeout(page)
+    _stop_for_session_prompt(page)
     if on_documents_page(page):
         return True
     return goto_documents(page)
@@ -854,7 +844,7 @@ def _select_option(page, sel, label: str) -> bool:
     try:
         sel.select_option(label=label, timeout=8000)
         page.wait_for_timeout(2500)
-        dismiss_timeout(page)
+        _stop_for_session_prompt(page)
         return True
     except Exception as e:
         log.info("could not select %r: %s", shape_label(label), error_kind(e))
