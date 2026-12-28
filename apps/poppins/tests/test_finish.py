@@ -105,6 +105,22 @@ def test_a_form_follows_its_redirect_to_the_stored_pdf(tmp_path):
     assert site.download_pdf(page, "/v2/documents/500002", tmp_path / "w2.pdf")
 
 
+def test_a_setup_form_stored_with_no_pdf_ending_is_saved(tmp_path):
+    stored = B + "/accounts/storage/22222/er22222.ss4.20250909"
+    page = Page({B + "/v2/documents/500001": Resp(302, headers={"location": stored}),
+                 stored: Resp(200, PDF)})
+    assert site.download_pdf(page, "/v2/documents/500001", tmp_path / "ss4.pdf")
+    assert (tmp_path / "ss4.pdf").read_bytes() == PDF
+
+
+def test_a_stored_file_with_no_pdf_ending_that_is_not_a_pdf_is_not_saved(tmp_path):
+    stored = B + "/accounts/storage/22222/er22222.ss4.20250909"
+    page = Page({B + "/v2/documents/500001": Resp(302, headers={"location": stored}),
+                 stored: Resp(200, b"<html><p>Something went wrong</p></html>")})
+    assert site.download_pdf(page, "/v2/documents/500001", tmp_path / "ss4.pdf") is False
+    assert not (tmp_path / "ss4.pdf").exists()
+
+
 @pytest.mark.parametrize("answer", [
     Resp(500),
     Resp(404),

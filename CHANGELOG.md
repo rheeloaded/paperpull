@@ -9,6 +9,13 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Poppins Payroll saves the setup forms (SS-4, 2848, IL-2848 and the Illinois
+  unemployment insurance power of attorney). Poppins stores them under names
+  with no .pdf at the end, which the app refused, so each one failed on every
+  run.
+
 ## [0.83.0] - 2026-12-27
 
 PaperPull adds two providers built and run by their contributor, WelcomeLink

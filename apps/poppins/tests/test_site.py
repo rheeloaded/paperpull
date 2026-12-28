@@ -27,6 +27,11 @@ B = "https://app.poppinspayroll.com"
     B + "/v2/documents/7654321",
     B + "/v2/documents/overtime-report/11111/2025",
     B + "/accounts/storage/22222/er22222.schedule_h.20251231.pdf",
+    # The setup forms are stored with their date at the end and no .pdf.
+    B + "/accounts/storage/22222/er22222.ss4.20250909",
+    B + "/accounts/storage/22222/er22222.form2848.20250909",
+    B + "/accounts/storage/22222/er22222.il_poa.20250909",
+    B + "/accounts/storage/22222/er22222.il_poa_2848.20250909",
     B + "/v2/taxes/federal",
     B + "/v2/taxes/state",
 ])
@@ -50,6 +55,12 @@ def test_the_lists_and_documents_are_allowed(url):
     "https://app.poppinspayroll.com@example.test/v2/payroll",
     "https://www.poppinspayroll.com/v2/payroll",
     "https://example.test/accounts/storage/1/x.pdf",
+    "https://example.test/accounts/storage/22222/er22222.ss4.20250909",
+    B + "/accounts/storage/22222",
+    B + "/accounts/storage/22222/er22222.ss4",
+    B + "/accounts/storage/22222/er22222.ss4.2025090",
+    B + "/accounts/storage/22222/er22222.ss4.20250909.html",
+    B + "/accounts/storage/22222/er22222.ss4.20250909/edit",
 ])
 def test_everything_else_is_refused(url):
     assert not site.is_safe_url(url), url
