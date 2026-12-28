@@ -1,0 +1,22 @@
+{
+  "_comment": "How the titles rushmoreservicing_site.py gives the documents of each tab become the words of a file name. A letter of the Miscellaneous tab is named by the type its row gives.",
+  "tax_rules": [
+    {
+      "pattern": "1098|1099",
+      "summary": "1098-1099 Tax Form"
+    }
+  ],
+  "year_end_rules": [],
+  "insurance_rules": [],
+  "statement_rules": [
+    {
+      "pattern": "escrow\\s+statement",
+      "summary": "Escrow Statement"
+    },
+    {
+      "pattern": "monthly\\s+statement",
+      "summary": "Monthly Statement"
+    }
+  ],
+  "skip_patterns": []
+}

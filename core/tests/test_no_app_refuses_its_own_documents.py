@@ -61,6 +61,8 @@ ALLOWED_TO = {
     "spectrum": {"Internet Statement", "Mobile Statement"},
     # The card statement's PDF button is pressed by its own label, "PDF".
     "coinbase": {"One Card Statement"},
+    # Every document is pressed by its row's View link, never by its name.
+    "rushmoreservicing": {"1098-1099 Tax Form", "Escrow Statement", "Monthly Statement"},
     # Mercury's active controls are a guarded row checkbox and the exact
     # Download link Mercury generates for that row.
     "mercury": {"Checking Statement", "Savings Statement", "Statement"},

@@ -234,7 +234,7 @@ LEAVES = {
     ("statefarm", "_catch_pdf"),
     ("united", "press_view"), ("vanguard", "download_document"),
     ("venmo", "show_all"), ("wellsfargo", "_catch_pdf"), ("kaiser", "press_document"),
-    ("marcus", "_press_link")}
+    ("marcus", "_press_link"), ("rushmoreservicing", "_press_link")}
 
 
 # ---------------------------------------------------------------------------
@@ -954,6 +954,12 @@ def _marcus_link(off: bool) -> str:
             % (' aria-disabled="true"' if off else ""))
 
 
+def _rushmore_link(off: bool) -> str:
+    return ('<a id="get" class="ctl" title="View" href="#"%s '
+            'onclick="window.presses++; fetch(\'/statement.pdf\'); return false;">View</a>'
+            % (' aria-disabled="true"' if off else ""))
+
+
 def _santander_row(off):
     return (
         '<main><div class="MainPage__postboxMainWrapper___test">'
@@ -1068,6 +1074,8 @@ def _how(app: str, function: str, monkeypatch):
         return f"{app}_site", _sparkassepc, _sparkassepc_link, "30.06.2026"
     if (app, function) == ("marcus", "_press_link"):
         return "marcus_site", _marcus, _marcus_link, "****0000</td><td>Online Savings"
+    if (app, function) == ("rushmoreservicing", "_press_link"):
+        return "rushmoreservicing_site", _marcus, _rushmore_link, "Jun 30, 2026"
     if (app, function) == ("kaiser", "press_document"):
         return "kaiser_site", _kaiser, _kaiser_link, "Jun 30, 2026"
     if (app, function) == ("united", "press_view"):

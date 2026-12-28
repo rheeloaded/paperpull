@@ -96,6 +96,10 @@ The `.gitignore` already blocks all of the following. Do not override it.
     Hanseatic Bank presses only the Postbox history control and a uniquely
     matched document link. Its downloads must be blobs from its banking
     origin. Any verification is completed by the person in the browser.
+    Rushmore Servicing presses only a document's own link, whose whole words
+    must be View and whose address must be the page it is on, once per
+    document. The link opens the PDF in a new tab, which is closed once read.
+    It sets the Statement Period menu only to a year the menu offers.
     Santander Bank presses only a mortgage statement's own link, whose whole
     words must be exactly its statement ID, a bank statement's own PDF icon,
     and the list's next and previous page arrows, and none of them when it

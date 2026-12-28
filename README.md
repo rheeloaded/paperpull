@@ -88,8 +88,8 @@ signed installer and automatic updates. Or download it free from the
 is held back from the free build. See [Support](#support).
 
 One hundred three providers are supported today.
-Eighteen more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
-Hanseatic Bank, Republic Services, comdirect, AOK, CHECK24, BW-Bank, norisbank and WelcomeLink, are built and
+Nineteen more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
+Hanseatic Bank, Republic Services, comdirect, AOK, CHECK24, BW-Bank, norisbank, WelcomeLink and Rushmore Servicing, are built and
 waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/28),
 [#45](https://github.com/rheeloaded/paperpull/issues/45),
 [#53](https://github.com/rheeloaded/paperpull/issues/53),
@@ -105,7 +105,8 @@ waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/2
 [#290](https://github.com/rheeloaded/paperpull/issues/290),
 [#173](https://github.com/rheeloaded/paperpull/issues/173),
 [#294](https://github.com/rheeloaded/paperpull/issues/294),
-[#456](https://github.com/rheeloaded/paperpull/issues/456), Trade Republic and Raisin have no issue yet), and CIBC,
+[#456](https://github.com/rheeloaded/paperpull/issues/456),
+[#469](https://github.com/rheeloaded/paperpull/issues/469), Trade Republic and Raisin have no issue yet), and CIBC,
 MBNA, Progressive, Office Depot, Sam's Club, Rocket Mortgage, Huntington Bank
 and 1&1 are first shells waiting for a tester to Record a trip to a document
 ([#204](https://github.com/rheeloaded/paperpull/issues/204),
@@ -211,6 +212,7 @@ and 1&1 are first shells waiting for a tester to Record a trip to a document
 | [`republicservices`](apps/republicservices) | Republic Services (trash and recycling) | United States | Monthly invoices | **Untested, built from [@crazyhorse90210](https://github.com/crazyhorse90210)'s recording without an account. Have one? [Help test it](apps/republicservices/README.md#help-test-it-no-programming-needed)** Reads the invoices the open invoices page shows, and presses only each invoice's own number link, taking the PDF from the tab it opens and checking it against every listed invoice. Requested in [#286](https://github.com/rheeloaded/paperpull/issues/286) |
 | [`robinhood`](apps/robinhood) | Robinhood | United States | Account statements, tax docs | "View More" pagination |
 | [`rocketmortgage`](apps/rocketmortgage) | Rocket Mortgage | United States | None yet | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/rocketmortgage/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in so Record can follow one trip to a document. Requested in [#387](https://github.com/rheeloaded/paperpull/issues/387) |
+| [`rushmoreservicing`](apps/rushmoreservicing) | Rushmore Servicing (mortgages, part of Mr. Cooper Group) | United States | Mortgage statements, 1098 and 1099 tax forms, escrow statements, letters | **Untested.** Every tab and year of the Statements page, one loan per sign-in. |
 | [`samsclub`](apps/samsclub) | Sam's Club | United States | Receipts | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/samsclub/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in and nothing more, so Record can follow one trip to one receipt. Requested in [#371](https://github.com/rheeloaded/paperpull/issues/371) |
 | [`santander`](apps/santander) | Santander 1Plus Visa Card (Openbank) | Germany | Card statements and other Postbox PDFs | **Untested beyond the contributor's own account.** Contributed by [@MelleD](https://github.com/MelleD) ([#279](https://github.com/rheeloaded/paperpull/pull/279)). A download may mark an unread document read at the bank. Each row's own download button in Postbox, Alle Dokumente, taken once its date, title and card match the list. Requested in [#177](https://github.com/rheeloaded/paperpull/issues/177) |
 | [`santanderus`](apps/santanderus) | Santander Bank | United States | Mortgage statements and tax forms, checking and savings statements | **Run in full on the contributor's own account.** Opens both statements pages by address and presses only each statement's own ID or PDF icon and the list's page arrows. One account so far. For the German Santander card, use `santander` |

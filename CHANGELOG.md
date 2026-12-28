@@ -11,6 +11,13 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Added
 
+- **Rushmore Servicing, mortgage documents, untested (#469).** The app lists the
+  Statements page's four tabs, monthly statements, 1098 and 1099 tax forms,
+  escrow statements and letters, for every year each offers. It presses a
+  document's own View link and nothing else, saves the PDF the new tab opens
+  and closes that tab. It stops on a second loan or a list it cannot read
+  whole. Run on one account with one loan.
+
 - **WelcomeLink, HOA account e-Statements, untested (#456, thanks
   @chmsant).** WelcomeLink's e-Statements portal
   (estatements.welcomelink.com) is where several community association
