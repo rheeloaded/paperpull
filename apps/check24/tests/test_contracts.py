@@ -158,7 +158,11 @@ def served(monkeypatch):
         def do_GET(self):
             here.elsewhere.append(self.path)
             self.send_response(200)
+            script = self.path == "/worker.js"
+            self.send_header("Content-Type", "text/javascript" if script else "text/html")
             self.end_headers()
+            if script:
+                self.wfile.write(b"onfetch = e => e.respondWith(fetch(e.request))")
 
         def log_message(self, *a):
             pass
@@ -1263,6 +1267,22 @@ def test_a_tab_the_run_leaves_open_is_still_checked(served, page, tmp_path, monk
 def sends_on(tab, where):
     tab.evaluate("where => { setTimeout(() => { location = where }, 0) }", where)
     tab.wait_for_timeout(500)
+
+
+def test_a_host_with_a_worker_of_its_own_is_refused_too(served, page):
+    """The other site's own service worker, there from an earlier visit,
+    would load its page with no request for the guard to hold. The page the
+    worker fetches is what the other site would be asked for."""
+    page.goto(served.other + "/worker")
+    page.evaluate("async () => { await navigator.serviceWorker.register('/worker.js');"
+                  " await navigator.serviceWorker.ready }")
+    page.goto(served.portal + "/start")
+    del served.elsewhere[:]
+    served.pages["/user/account/activities.html"] = ("redirect", served.other + "/elsewhere")
+    with pytest.raises(site.SessionExpired) as stop:
+        site.collect_documents(page)
+    assert stop.value.guard == "activities_sent_elsewhere"
+    assert served.elsewhere == []
 
 
 def test_a_tab_that_cannot_be_closed_is_left_blank_and_still_checked(served, page, monkeypatch):

@@ -756,6 +756,9 @@ class _Guard:
         self._session = tab.context.new_cdp_session(tab)
         self._session.on("Fetch.requestPaused", self._held)
         self.find_main()
+        # A service worker can load a page without its request being held here.
+        self._session.send("Network.enable")
+        self._session.send("Network.setBypassServiceWorker", {"bypass": True})
         self._session.send("Fetch.enable", {"patterns": [
             {"urlPattern": "*", "resourceType": "Document", "requestStage": "Request"}]})
 
