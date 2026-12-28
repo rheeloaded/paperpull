@@ -9,6 +9,7 @@
     "insurance": "Insurance and health"
   },
   "providers": {
+    "connectedcare": {"gets": "Claim EOBs", "group": "insurance", "tested": false, "note": "Original EOBs and each claim's details, Arizona and California members"},
     "aafmaa": {"gets": "Annual statements, policy and insurance documents", "group": "insurance"},
     "adp": {"gets": "Pay statements and W-2s", "group": "pay"},
     "affirm": {"gets": "Loan agreements, one per loan", "group": "loans"},

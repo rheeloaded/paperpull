@@ -11,6 +11,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Added
 
+- **Connected Care, a health plan member portal on Healthx (Arizona and
+  California).** Saves each claim's original EOB PDF, when the portal keeps
+  one, and each claim's details drawn into a PDF, pharmacy claims included.
+  It opens Claims itself; leave the member picker on All. Untested beyond
+  one member account.
+
 - **ING can read ten years of Postbox documents (#403, thanks @tobintax).**
   Apply the maximum-period filter yourself when prompted, or leave it alone
   to download from ING's default range.

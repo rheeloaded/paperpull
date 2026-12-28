@@ -77,7 +77,9 @@ _ACCEPTED = ["Download statement", "Download PDF", "View statement", "View PDF",
              "View Receipt", "Download Bill", "Download 1098-E", "View order details",
              "Purchase history",
              "Download document with subject Repayment Notice",
-             "View Printable Statement"]
+             "View Printable Statement",
+             # Connected Care presses a claim's own number, and nothing else.
+             "12345678-01"]
 
 
 @pytest.mark.parametrize("app", APPS, ids=lambda d: d.name)

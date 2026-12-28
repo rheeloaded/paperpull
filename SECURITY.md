@@ -45,7 +45,7 @@ The `.gitignore` already blocks all of the following. Do not override it.
 
   - **Apps that hold a control to an allowlist** (AAFMAA, ADP, Ally, Alpaca,
     American Family, Apple Card, AT&T, Bank of America, Best Buy, Bilt, Chase, Chase Business,
-    Coinbase, Costco, Discover, Discover Bank, Dominion, eBay, E*TRADE, Fairfax Water, First
+    Coinbase, Connected Care, Costco, Discover, Discover Bank, Dominion, eBay, E*TRADE, Fairfax Water, First
     Horizon, Golden 1, Hanseatic Bank, Interactive Brokers, Kaiser Permanente, M&T, Meijer, Mercury, Nelnet, Newrez,
     PayPal, PG&E, RedCard, Santander, Santander Bank, SBA, Shelby County, Simmons Bank, SimpliSafe, SMUD,
     Sparkasse Pforzheim Calw, Spectrum, Starlink,
@@ -62,6 +62,11 @@ The `.gitignore` already blocks all of the following. Do not override it.
     Mercury only toggles the checkbox label bound to a validated statement
     row and checks the generated link against the same statement ID before
     fetching the PDF from Mercury's backend.
+    Connected Care presses only its top menu's Claims link and a claim's
+    own number in its Claims table, each whose whole label must be Claims or
+    a claim number, through the shared press guard. It draws the claim's details in an isolated context, and asks its
+    document host, `secure.healthx.com`, only for a claim's original EOB at
+    that host's one EOB address, following no redirect.
     SimpliSafe presses only the Monitoring Payments paginator's Next page
     and Previous page buttons, a verified invoice row and its invoice
     dialog's Close button, all through the shared press guards, changes
