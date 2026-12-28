@@ -729,9 +729,9 @@ def save_download_as(download, out_path, *, partial=None) -> None:
     own copy is measured once it has finished, and one larger than a
     document may be is never copied. Where Playwright cannot say where its
     copy is, the copy is saved in a private temporary folder and measured
-    before it takes its place, so a file already at `out_path` is never
-    written over by one that is then refused. Raises TooLarge, and whatever
-    save_as raises."""
+    before it takes its place. A file already at `out_path` is never
+    replaced. Raises TooLarge, FileExistsError when a file has the name, and
+    whatever save_as raises."""
     out_path = Path(out_path)
     if not finish(download, partial=partial):
         raise refusal(download) or TooSlow(_slow_words())
@@ -750,7 +750,7 @@ def save_download_as(download, out_path, *, partial=None) -> None:
     # folder of this process's own in the system's temporary folder, outside
     # the share. The copy goes into a new file of its own beside out_path,
     # made in that folder as any file is, so it takes the folder's own
-    # permissions, and moves into place whole (shared_folder.copy_whole).
+    # permissions, and moves into place whole (shared_folder.copy_new).
     from . import shared_folder
     if shared_folder.on_server():
         shared_folder.hold(out_path.parent)
@@ -765,7 +765,7 @@ def save_download_as(download, out_path, *, partial=None) -> None:
         size = size_of(source)
         if size > DOCUMENT_BYTES:
             raise refuse("The download for this document", size=size)
-        shared_folder.copy_whole(source, out_path)
+        shared_folder.copy_new(source, out_path)
     finally:
         if private is not None:
             shutil.rmtree(private, ignore_errors=True)

@@ -1235,8 +1235,10 @@ def test_a_download_outside_every_press_window_is_left_as_it_is(tmp_path):
 def test_a_download_between_captures_is_left_as_it_is(tmp_path):
     page = Center()
     r = run()
-    got, _out = take(page, tmp_path, n=2, day="2026-09-30", kind="account_statement", r=r)
+    got, out = take(page, tmp_path, n=2, day="2026-09-30", kind="account_statement", r=r)
     assert got
+    # The app asks for a free name each time, and this test's is always one.
+    out.unlink()
     theirs = Download(link_for(uid(1)), PDF)
     emit_download(page, theirs)
     (tmp_path / "dl" / "their own.pdf").write_bytes(PDF)

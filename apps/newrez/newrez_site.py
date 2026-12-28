@@ -2101,9 +2101,7 @@ def _catch_pdf(page, el, label: str, out_path: Path, trace: Optional[list] = Non
             doubt.update(earlier_finished=gone, new_pdfs=len(new))
             return _AMBIGUOUS
         try:
-            if out_path.exists():
-                out_path.unlink()
-            shared_folder.move(os.path.join(dl_dir, new[0]), out_path)
+            shared_folder.move_in(os.path.join(dl_dir, new[0]), out_path)
         except OSError as e:
             log.info("could not move the downloaded PDF: %s", type(e).__name__)
             return ""

@@ -1524,7 +1524,7 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
 def _drop(path: Path) -> None:
     try:
         if path.exists():
-            path.unlink()
+            receipt_pdf.remove_unkept(path)
     except OSError:
         pass
 

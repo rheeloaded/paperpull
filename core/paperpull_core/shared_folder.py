@@ -17,12 +17,15 @@ here does exactly what the plain call it stands for does.
 from __future__ import annotations
 
 import errno
+import logging
 import os
 import shutil
 import stat
 import sys
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
+
+log = logging.getLogger("paperpull.shared_folder")
 
 
 class LeadsOut(SystemExit):
@@ -321,7 +324,10 @@ def move(src, dst) -> None:
     when the two were on different drives (a private report of 2026-11-10).
     Across drives the file is read as a plain file of its own and written
     whole (write_whole). LeadsOut when dst's folder leads out of the data
-    folder, OSError when it cannot be moved."""
+    folder, OSError when it cannot be moved, FileExistsError at a name
+    refused to this run (name_taken)."""
+    if name_taken(dst):
+        raise _name_is_taken()
     if not on_server():
         # A rename first. shutil.move copies and then deletes whenever its
         # rename fails, and a file another program held open, a sync client
@@ -595,6 +601,9 @@ def move_to_review(source: Path, target: Path, max_path_length=None, *, filename
     from .storage import unique_path
 
     source, target = Path(source), Path(target)
+    if name_taken(source):
+        # A second print was refused, and the file there is somebody else's.
+        raise ReviewSourceChanged()
     hold(target.parent)
     hold(source.parent)
     taken = set()
@@ -824,44 +833,218 @@ def _write_review_copy(src, dst, before, keep_metadata, cleanup, *, sync):
             return copied
 
 
-def copy_whole(src, path) -> None:
-    """The file at src copied to path whole, on both editions. The copy is a
-    new file under a short name nobody can guess beside path, opened so it
-    can never be anything already there (O_EXCL), made in that folder as any
-    file is, so it takes the folder's permissions, and moved into path's
-    place, which replaces a link there rather than writing through it. src
-    is the browser's own copy or one in a private temporary folder, never a
-    file of the share. OSError when it cannot be copied, and on the server
-    LeadsOut when path's folder leads out of the data folder."""
+# Names at which this process found somebody else's file when it came to put
+# a document there, and what it placed itself. An app cleans up after a
+# failed save by deleting or writing over the document's name, and neither
+# may touch a file that is not the run's (#362). Both are of this process
+# alone, since the next run asks for a free name again.
+_taken: set = set()
+_placed: dict = {}
+
+
+def _key(path) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _is_ours(path) -> bool:
+    """Whether the file at path is the very one this process placed there,
+    unchanged since. No, where the drive numbers no files."""
+    mine = _placed.get(_key(path))
+    if mine is None or not mine.st_ino:
+        return False
+    try:
+        return _same_review_file(mine, os.lstat(path))
+    except OSError:
+        return False
+
+
+def _note_taken(path) -> None:
+    if os.path.lexists(path) and not _is_ours(path):
+        _taken.add(_key(path))
+
+
+def _note_placed(path) -> None:
+    _taken.discard(_key(path))
+    try:
+        _placed[_key(path)] = os.lstat(path)
+    except OSError:
+        _placed.pop(_key(path), None)
+
+
+def name_taken(path) -> bool:
+    """Whether a save of this process was refused the name path, since a
+    file it did not put there has it, and that file is there still."""
+    key = _key(path)
+    if key not in _taken:
+        return False
+    if os.path.lexists(path):
+        return True
+    _taken.discard(key)
+    return False
+
+
+def _name_is_taken():
+    # Without the name, which can hold an account and can reach a record.
+    return FileExistsError(errno.EEXIST, "a file that came meanwhile has the document's name")
+
+
+def remove_unkept(path, missing_ok: bool = False) -> None:
+    """Path(path).unlink(missing_ok), for a document a run does not keep.
+    Nothing when the name was refused to this run (name_taken), since the
+    file there is somebody else's."""
+    if not name_taken(path):
+        Path(path).unlink(missing_ok=missing_ok)
+
+
+def place_new(staged, path) -> None:
+    """The one way the core puts a new document at its name, a staged file
+    beside it moved there and never over a file that has the name (move_new).
+    FileExistsError when one does, any other OSError when it cannot be
+    moved, and the staged file is then the caller's still."""
+    try:
+        move_new(staged, path)
+    except FileExistsError:
+        _note_taken(path)
+        raise _name_is_taken() from None
+    except OSError:
+        _note_taken(path)
+        raise
+    _note_placed(path)
+
+
+def staging_name(path) -> Path:
+    """A short name nobody can guess beside path. It does not grow with the
+    document's, so a path that fits Windows' 259 characters as the document
+    still fits as this, and it ends as an unfinished download does."""
+    return Path(path).with_name(".%s.part" % os.urandom(4).hex())
+
+
+@contextmanager
+def _staged(path, data):
+    """data, bytes or an open file, in a new file of its own beside path,
+    taken away afterwards when it was not moved. It is opened so it can
+    never be anything already there (O_EXCL), and made in that folder as any
+    file is, so it takes the folder's permissions. A save that fails leaves
+    nothing at path, so a file there is noted as somebody else's."""
     path = Path(path)
     if on_server():
         hold(path.parent)
     # Made when it is not there yet, as Playwright's save_as made it.
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Its name does not grow with the document's, so a path that fits
-    # Windows' 259 characters as the document still fits as the copy.
-    tmp = path.with_name(".%s.part" % os.urandom(4).hex())
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-                 | getattr(os, "O_BINARY", 0), 0o666)
+    tmp = staging_name(path)
     try:
-        with os.fdopen(fd, "wb") as out, open(src, "rb") as f:
-            shutil.copyfileobj(f, out, 1 << 20)
-        os.replace(tmp, path)
-    except BaseException:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_BINARY", 0), 0o666)
         try:
-            os.unlink(tmp)
-        except OSError:
-            pass
+            with os.fdopen(fd, "wb") as out:
+                if isinstance(data, bytes):
+                    out.write(data)
+                else:
+                    shutil.copyfileobj(data, out, 1 << 20)
+            yield tmp
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    except BaseException:
+        _note_taken(path)
         raise
 
 
+def copy_new(src, path) -> None:
+    """The file at src copied to the new name path whole, on both editions,
+    and never over a file that has it (place_new). src is the browser's own
+    copy or one in a private temporary folder, never a file of the share.
+    OSError when it cannot be copied, FileExistsError when the name was
+    taken, and on the server LeadsOut when path's folder leads out of the
+    data folder."""
+    with open(src, "rb") as f, _staged(path, f) as tmp:
+        place_new(tmp, path)
+
+
+def write_new(path, data: bytes) -> None:
+    """A document's bytes written to the new name path whole, and never over
+    a file that has it (place_new). It raises as copy_new does."""
+    with _staged(path, data) as tmp:
+        place_new(tmp, path)
+
+
+def write_print(path, data: bytes) -> None:
+    """write_new, for a page printed to PDF. A receipt that fails its check
+    is printed once more under the same name, so a file there gives way when
+    it is the very one this process placed, unchanged since. It is moved
+    aside first and looked at again there, so a file that came in the
+    instant between is put back, and never replaced."""
+    path = Path(path)
+    if not _is_ours(path):
+        write_new(path, data)
+        return
+    mine = _placed[_key(path)]
+    with _staged(path, data) as tmp:
+        aside = staging_name(path)
+        move_new(path, aside)
+        try:
+            if not _same_review_file(mine, os.lstat(aside)):
+                raise _name_is_taken()
+            place_new(tmp, path)
+        except BaseException:
+            try:
+                move_new(aside, path)
+            except OSError as e:
+                # Its name was taken in that instant too. It stays under the
+                # name it has, since nothing here may be lost.
+                log.warning("a file moved aside for a new print could not be put back: %s",
+                            type(e).__name__)
+            _note_taken(path)
+            raise
+        try:
+            os.unlink(aside)
+        except OSError as e:
+            log.info("could not remove the print a new one replaced: %s", type(e).__name__)
+
+
+def move_in(src, path) -> None:
+    """A file the browser saved, moved to the new name path and never over a
+    file that has it (place_new). Across drives it is copied whole first.
+    On the server src has to be a plain file of its own, as for move. OSError
+    when it cannot be moved, and src is then where it was."""
+    path = Path(path)
+    if on_server():
+        hold(path.parent)
+    before = os.lstat(src)
+    if on_server() and (_is_link(src, before) or not stat.S_ISREG(before.st_mode)
+                        or before.st_nlink > 1):
+        raise OSError(errno.EINVAL, "not a plain file of its own")
+    try:
+        place_new(src, path)
+        return
+    except OSError as e:
+        if e.errno != errno.EXDEV and getattr(e, "winerror", None) != _NOT_SAME_DEVICE:
+            raise
+    with open_to_read(src, "rb") as f, _staged(path, f) as tmp:
+        place_new(tmp, path)
+    try:
+        if _same_review_file(before, os.lstat(src)):
+            os.unlink(src)
+    except OSError as e:
+        # The document is in its place, so this is no failed save.
+        log.info("could not remove the browser's copy: %s", type(e).__name__)
+
+
 def write_bytes(path, data: bytes) -> None:
-    """Path(path).write_bytes(data), through open_to_write on the server."""
+    """Path(path).write_bytes(data), through open_to_write on the server.
+    FileExistsError at a name refused to this run (name_taken), so an app
+    that tries another way after a refused save never writes over the file
+    that has the name."""
+    if name_taken(path):
+        raise _name_is_taken()
     if not on_server():
         Path(path).write_bytes(data)
-        return
-    with open_to_write(path, "wb") as f:
-        f.write(data)
+    else:
+        with open_to_write(path, "wb") as f:
+            f.write(data)
+    _note_placed(path)
 
 
 # Folders below a run's own that nothing a run does writes into, so a link

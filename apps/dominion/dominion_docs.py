@@ -569,7 +569,7 @@ class App:
         # Dominion returns a placeholder PDF for bills older than ~18 months.
         if site.is_unavailable_bill(out_path):
             try:
-                out_path.unlink()
+                shared_folder.remove_unkept(out_path)
             except OSError:
                 pass
             self._record(doc, State.NO_RECEIPT_AVAILABLE,

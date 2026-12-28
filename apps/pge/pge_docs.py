@@ -488,7 +488,7 @@ class App:
         # save_as creates the target before the bytes arrive. A capture that
         # failed must not leave an empty file wearing a statement's name.
         if out_path.exists() and out_path.stat().st_size == 0:
-            out_path.unlink()
+            shared_folder.remove_unkept(out_path)
         if not saved or not out_path.exists():
             self._record(doc, State.FAILED,
                          notes="Could not capture the bill PDF (see the log)")

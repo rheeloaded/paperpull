@@ -601,7 +601,7 @@ def _finish(staged: Path, out_path: Path, expect, strict: bool,
         # again included, so a file there now came meanwhile, from a sync
         # client or another run, and is not ours to replace (#333). The next
         # run asks again and is given a free name.
-        shared_folder.move_new(staged, out_path)
+        shared_folder.place_new(staged, out_path)
     except OSError as e:
         log.info("could not put the document in place: %s", type(e).__name__)
         _clear(staged)

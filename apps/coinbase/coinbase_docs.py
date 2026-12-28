@@ -746,7 +746,7 @@ class App:
         # A ZIP the capture took stays, for the branch below that opens it.
         if out_path.exists() and (
                 out_path.stat().st_size == 0 or out_path.read_bytes()[:5] != b"%PDF-"):
-            out_path.unlink()
+            receipt_pdf.remove_unkept(out_path)
             saved = False
         if not saved:
             attempt = self.paths.diagnostics / "download-attempt.json"
@@ -839,7 +839,7 @@ class App:
                                self.config["max_path_length"])
         try:
             if kept is None:
-                out_path.unlink()
+                receipt_pdf.remove_unkept(out_path)
             else:
                 kept = receipt_pdf.move_to_review(
                     out_path, kept, self.config["max_path_length"])
@@ -847,7 +847,7 @@ class App:
             # Never left in the archive under this month's name.
             log.info("could not move the statement out of the archive: %s", type(e).__name__)
             try:
-                out_path.unlink()
+                receipt_pdf.remove_unkept(out_path)
             except OSError:
                 pass
             kept = None

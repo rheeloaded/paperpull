@@ -589,7 +589,7 @@ class App:
             if (not saved and out_path.exists()
                     and (out_path.stat().st_size == 0
                          or out_path.read_bytes()[:5] != b"%PDF-")):
-                out_path.unlink()
+                receipt_pdf.remove_unkept(out_path)
         except OSError:
             pass
         if not saved:

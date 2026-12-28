@@ -123,7 +123,7 @@ from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
-from paperpull_core import pressing
+from paperpull_core import pressing, shared_folder
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 from paperpull_core.redact import private_words, redact, set_private_words  # noqa: F401  (re-exported)
 from paperpull_core.urls import is_safe_url as _host_allows
@@ -1842,7 +1842,7 @@ def _take_arrived(page, run: Run, dl, start: int, dl_dir, before, out_path: Path
             trace.append({"note": "download taken" if how else "download not taken", "how": how})
         if not how or not out_path.exists() or out_path.read_bytes()[:5] != b"%PDF-":
             try:
-                out_path.unlink()
+                shared_folder.remove_unkept(out_path)
             except OSError:
                 pass
             raise _stop("The download was not a PDF, so it was not kept.", "the download was not a pdf")
@@ -1996,7 +1996,7 @@ def _catch_by_anchor(page, run: Run, dl_dir, before, anchor_css: str, iso_date: 
         if trace is not None:
             trace.append({"note": "the pdf does not print the statement's date"})
         try:
-            out_path.unlink()
+            shared_folder.remove_unkept(out_path)
         except OSError:
             pass
         return False
@@ -2116,7 +2116,7 @@ def download_statement(page, run: Run, dl_dir, out_path, *, account_digest: str,
         if trace is not None:
             trace.append({"note": "the pdf does not print the account's last four"})
         try:
-            out_path.unlink()
+            shared_folder.remove_unkept(out_path)
         except OSError:
             pass
         return False

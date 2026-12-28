@@ -27,7 +27,7 @@ SKIP = {"tests", ".venv", "venv", "__pycache__", "node_modules", "build", "dist"
         "site-packages"}
 RECORD_KEYS = {"pdf_path", "file"}
 # Path.replace and Path.rename take one argument, where str.replace takes two.
-MOVES = {"replace": 1, "rename": 1, "unlink": None}
+MOVES = {"replace": 1, "rename": 1, "unlink": None, "remove_unkept": None}
 CALLS = {"os.replace", "os.rename", "os.renames", "os.remove", "os.unlink", "shutil.move",
          "shutil.rmtree", "receipt_pdf.move_to_review"}
 CHECKS = {"held_document", "held_row"}
@@ -118,12 +118,13 @@ def test_every_function_listed_as_moving_what_it_just_wrote_is_still_there():
 # moves first also finds one whose destination has an unfamiliar name.
 OTHER_MOVES = {
     "amazon_receipts.py _place_invoice if kept, shared_folder.move(staged, out)": 1,
-    "capture.py take_download shared_folder.move(src, out_path)": 1,
-    "capture.py take_new_pdf shared_folder.move(src, out_path)": 1,
-    "delivery.py _finish shared_folder.move_new(staged, out_path)": 1,
+    "capture.py take_download shared_folder.move_in(src, out_path)": 1,
+    "capture.py take_download shared_folder.place_new(staged, out_path)": 1,
+    "capture.py take_new_pdf shared_folder.move_in(src, out_path)": 1,
+    "delivery.py _finish shared_folder.place_new(staged, out_path)": 1,
     "meijer_receipts.py _second_capture second.replace(out_path)": 1,
     "netbenefits_docs.py _judge_held at.replace(back)": 1,
-    "newrez_site.py from_folder shared_folder.move(os.path.join(dl_dir, new[0]), out_path)": 1,
+    "newrez_site.py from_folder shared_folder.move_in(os.path.join(dl_dir, new[0]), out_path)": 1,
     "pdf_reader.py _trim os.replace(beside, path)": 1,
     "shared_folder.py move_to_review move_new(source, target, staged=False, review=True)": 1,
     "receipt_pdf.py open_zip os.replace(tmp, zip_path)": 1,
@@ -135,10 +136,17 @@ OTHER_MOVES = {
     "robinhood_docs.py _settle_tax_form path.replace(final)": 1,
     "robinhood_site.py keep_fetched tmp.replace(out_path)": 1,
     "shared_folder.py _rename_refusing os.rename(src, dst)": 1,
-    "shared_folder.py copy_whole os.replace(tmp, path)": 1,
+    "shared_folder.py copy_new place_new(tmp, path)": 1,
     "shared_folder.py move os.replace(src, dst)": 3,
     "shared_folder.py move shutil.move(str(src), str(dst))": 1,
+    "shared_folder.py move_in place_new(src, path)": 1,
+    "shared_folder.py move_in place_new(tmp, path)": 1,
     "shared_folder.py move_new os.replace(src, dst)": 1,
+    "shared_folder.py place_new move_new(staged, path)": 1,
+    "shared_folder.py write_new place_new(tmp, path)": 1,
+    "shared_folder.py write_print move_new(path, aside)": 1,
+    "shared_folder.py write_print move_new(aside, path)": 1,
+    "shared_folder.py write_print place_new(tmp, path)": 1,
     "shared_folder.py write_whole os.replace(tmp, path)": 1,
     "spectrum_site.py take_mobile part.replace(out_path)": 1,
     "storage.py atomic_write_text os.replace(tmp, path)": 1,
@@ -171,7 +179,8 @@ def test_every_move_into_manual_review_uses_the_shared_move():
             first, dot, rest = name.partition(".")
             name = aliases.get(first, first) + dot + rest
             method = name.rsplit(".", 1)[-1]
-            if method not in ("replace", "rename", "renames", "move", "move_new"):
+            if method not in ("replace", "rename", "renames", "move", "move_new",
+                              "move_in", "place_new"):
                 continue
             if name == "page.mouse.move":
                 continue

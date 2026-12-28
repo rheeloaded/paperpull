@@ -764,7 +764,7 @@ class App:
         # A ZIP the capture took stays, for the branch below that opens it.
         if out_path.exists() and not (saved and receipt_pdf.is_zip(out_path)) and (
                 out_path.stat().st_size == 0 or out_path.read_bytes()[:5] != b"%PDF-"):
-            out_path.unlink()
+            receipt_pdf.remove_unkept(out_path)
             saved = False
         if not saved:
             attempt = self.paths.diagnostics / "download-attempt.json"
@@ -879,7 +879,7 @@ class App:
         except OSError as e:
             log.info("could not move the document to manual review: %s", type(e).__name__)
             try:
-                out_path.unlink()
+                receipt_pdf.remove_unkept(out_path)
             except OSError:
                 pass
             quarantine = None

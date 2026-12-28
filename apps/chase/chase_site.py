@@ -972,7 +972,7 @@ def chase_download(page, ctx, account: str, date: str, out_path,
         log.warning("MISMATCH: wanted %s, Chase served %s - discarding",
                     document_id[-8:], ", ".join(s[-8:] for s in served[:3]))
         try:
-            out_path.unlink(missing_ok=True)
+            shared_folder.remove_unkept(out_path, missing_ok=True)
         except Exception:
             pass
         return False

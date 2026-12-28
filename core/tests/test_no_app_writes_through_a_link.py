@@ -40,14 +40,14 @@ CORE_REVIEWED = {
     "shared_folder.py:_write_review_copy:shutil.copystat": "desktop metadata copied to the staged file",
     "shared_folder.py:_copy_review_file:os.symlink": "carries a desktop link itself to a free name",
     "shared_folder.py:_sync_review_folder:os.open(?)": "read-only directory descriptor for fsync",
-    "shared_folder.py:copy_whole:os.open(write)": "a new file of its own, O_EXCL and O_NOFOLLOW",
+    "shared_folder.py:_staged:os.open(write)": "a new file of its own, O_EXCL and O_NOFOLLOW",
     "pdf_reader.py:_trim:os.open(write)": "a new file of its own, O_EXCL and O_NOFOLLOW",
     "pdf_reader.py:_serve:os.open(write)": "os.devnull",
     "shared_folder.py:_open_plain:os.open(?)": "the link-safe open itself, O_NOFOLLOW and fstat",
     "shared_folder.py:read_plain:os.open(?)": "the link-safe reader itself, O_RDONLY",
     "intake.py:_opener:os.open(?)": "the opener of plain_sha256's open(path, 'rb'), whose "
                                     "flags are open()'s for a read, O_NONBLOCK added",
-    "shared_folder.py:copy_whole:shutil.copyfileobj": "into its own new file, O_EXCL and O_NOFOLLOW",
+    "shared_folder.py:_staged:shutil.copyfileobj": "into its own new file, O_EXCL and O_NOFOLLOW",
     "shared_folder.py:open_to_read:open('?')": "the desktop branch, read or rb only",
     "browser.py:_remember_declined:marker.write_text": "Playwright's browsers folder, never the share",
     "intake.py:save_download_as:download.save_as": "into a private folder in the system's "

@@ -879,7 +879,7 @@ class App:
                 note = "The rejected PDF could not be moved to Manual Review"
                 if not isinstance(error, shared_folder.ReviewSourceChanged):
                     try:
-                        out_path.unlink(missing_ok=True)
+                        shared_folder.remove_unkept(out_path, missing_ok=True)
                     except OSError:
                         note += " or removed from the download folder"
                     else:

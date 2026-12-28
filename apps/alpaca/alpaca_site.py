@@ -101,7 +101,7 @@ from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
-from paperpull_core import intake, pressing
+from paperpull_core import intake, pressing, shared_folder
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 from paperpull_core.redact import private_words, redact, set_private_words  # noqa: F401  (re-exported)
 from paperpull_core.urls import is_safe_url as _host_allows
@@ -1589,7 +1589,7 @@ def _catch_document(page, run: Run, dl_dir, n: int, document_id: str, iso: str, 
             trace.append({"note": "download taken" if how else "download not taken", "how": how})
         if not how or not out_path.exists() or out_path.read_bytes()[:5] != b"%PDF-":
             try:
-                out_path.unlink()
+                shared_folder.remove_unkept(out_path)
             except OSError:
                 pass
             raise _stop("The download was not a PDF, so it was not kept.", "the download was not a pdf")

@@ -115,6 +115,7 @@ from paperpull_core import intake
 from paperpull_core import pressing
 from paperpull_core import redirects
 from paperpull_core import refused
+from paperpull_core import shared_folder
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 from paperpull_core.redact import private_words, redact, set_private_words  # noqa: F401  (re-exported)
 from paperpull_core.urls import is_safe_url as _host_allows
@@ -1613,7 +1614,7 @@ def _catch_statement(page, run: Run, dl_dir, target: Target, iso_date: str, out_
         if run.past_deadline():
             # Saving ran past the fence: what it wrote is not kept.
             try:
-                out_path.unlink()
+                shared_folder.remove_unkept(out_path)
             except OSError:
                 pass
             raise DeadlineReached("saving the statement ran past the run's time")
@@ -1621,7 +1622,7 @@ def _catch_statement(page, run: Run, dl_dir, target: Target, iso_date: str, out_
             trace.append({"note": "download taken" if how else "download not taken", "how": how})
         if not how or not out_path.exists() or out_path.read_bytes()[:5] != b"%PDF-":
             try:
-                out_path.unlink()
+                shared_folder.remove_unkept(out_path)
             except OSError:
                 pass
             raise _stop("The download was not a PDF, so it was not kept.", "the download was not a pdf")

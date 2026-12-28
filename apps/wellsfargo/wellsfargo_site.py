@@ -3452,7 +3452,7 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
     except PeriodUnsafe:
         # The watch can stop the run after capture but before the record.
         if saved:
-            out_path.unlink(missing_ok=True)
+            shared_folder.remove_unkept(out_path, missing_ok=True)
         raise
     return saved
 

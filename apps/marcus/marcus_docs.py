@@ -616,7 +616,7 @@ class App:
                     # One that cannot be removed keeps its verdict and goes
                     # to Manual Review instead (download_one).
                     try:
-                        Path(out_path).unlink()
+                        shared_folder.remove_unkept(out_path)
                         got = dataclasses.replace(got, outcome=delivery.WRONG)
                     except OSError as e:
                         log.info("could not remove the refused statement: %s",
@@ -751,7 +751,7 @@ class App:
         except OSError as e:
             log.info("could not move the statement to Manual Review: %s", type(e).__name__)
             try:
-                out_path.unlink()
+                shared_folder.remove_unkept(out_path)
                 kept = None
             except OSError as gone:
                 log.info("could not remove it either: %s", type(gone).__name__)

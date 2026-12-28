@@ -695,7 +695,7 @@ class App:
         # A capture that failed must not leave a convincing empty file behind.
         if out_path.exists() and (
                 out_path.stat().st_size == 0 or out_path.read_bytes()[:5] != b"%PDF-"):
-            out_path.unlink()
+            receipt_pdf.remove_unkept(out_path)
             saved = False
         if not saved:
             attempt = self.paths.diagnostics / "download-attempt.json"

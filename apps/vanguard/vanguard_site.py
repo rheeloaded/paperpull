@@ -52,7 +52,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from paperpull_core import delivery, identity, intake, pdf_reader, pressing
+from paperpull_core import delivery, identity, intake, pdf_reader, pressing, shared_folder
 from paperpull_core.words import words_for as _words_for
 from paperpull_core.urls import is_safe_url as _host_allows, join as _join_link
 from paperpull_core.dates import checked as _checked_date
@@ -980,7 +980,7 @@ def download_document(page, account_id: str, charitable: bool,
     # a PDF. Only that file. Nothing in the browser's folder is deleted.
     try:
         if out_path.exists():
-            out_path.unlink()
+            shared_folder.remove_unkept(out_path)
     except OSError:
         pass
     if not began:

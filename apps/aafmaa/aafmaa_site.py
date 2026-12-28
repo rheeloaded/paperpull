@@ -1079,7 +1079,7 @@ def download_document_row(page, title: str, date_text: str, account: str,
                     if data.startswith(b"%PDF") or _is_document(data, zip_ok=True):
                         saved = True
                     else:
-                        Path(out_path).unlink(missing_ok=True)
+                        shared_folder.remove_unkept(out_path, missing_ok=True)
                         log.warning("download event delivered a non-PDF")
                         break
                 except Exception as e:
