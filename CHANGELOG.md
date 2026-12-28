@@ -15,6 +15,16 @@ All notable changes to PaperPull are recorded here. Versioning follows
   unemployment insurance power of attorney). Poppins stores them under names
   with no .pdf at the end, which the app refused, so each one failed on every
   run.
+- **A download saved by the shared code never replaces a file that came
+  meanwhile (#362).** An app picks a free name before it asks for a document.
+  A sync client or another run can put a file under that name while the
+  document is on its way, and a browser download, a document read from a tab
+  or a printed receipt was then written over it. These are now put in place
+  only under a name nothing has. Otherwise the document counts as not saved,
+  the file that came is left alone, by the app's cleanup after a failed save
+  too, and the next run asks for the document again under a free name. The
+  apps that write a document themselves still can replace one, and follow
+  later.
 
 ## [0.83.0] - 2026-12-27
 
