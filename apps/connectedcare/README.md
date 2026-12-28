@@ -1,8 +1,7 @@
 # Connected Care (claim EOBs and claim details)
 
 **Untested beyond one account.** Built and run on one member account,
-with the member picker on All, over about three years of claims. It saved every
-claim's details and each original EOB the portal had, and a second run
+with the member picker on All. It saved every claim's details and each original EOB the portal had, and a second run
 saved nothing twice.
 
 Saves your **health claim documents** from the Connected Care member portal,
