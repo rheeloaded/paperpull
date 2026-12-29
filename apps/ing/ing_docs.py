@@ -599,9 +599,7 @@ class App:
                 print("   setting read_marked_account_row, which reads that row's accounts.")
             if self.stats.get("mode") == "resume":
                 self.list_changed(stop)
-            print(f"\n!! The ING list could not be read whole ({type(stop).__name__}).")
-            # What only the person can do about it, in fixed words.
-            self._say(site.next_step(stop))
+            print(f"\n!! The ING list could not be read whole, since {stop}.")
             print("   Nothing from this listing is recorded, and this run stops rather than")
             print("   call the list read. Look at the browser window, then run it again.")
             if site.tabs_not_read():
@@ -1028,25 +1026,19 @@ class App:
             "window, then run this again.",
         ])
 
-    def _say(self, lines) -> None:
-        for line in lines:
-            print("   " + line)
-
     def list_changed(self, stop) -> None:
         """Stop the run because the list could not be read again while a
         document was sought. Nothing is recorded against the document, and
         the run leaves as one whose list did not end whole, which only a run
         that lists carries on from (listing.read_again_stopped)."""
-        log.info("the list could not be read again: %s", type(stop).__name__)
+        log.info("the list could not be read again: %s", stop)
         self.write_failure("read the documents list again", "the list stopped partway",
                            tabs=site.tab_stop_facts(stop))
         page = getattr(self, "_work_page", None)
         if page is not None and not tabs.on_site(page, site.is_safe_url):
             said = "The ING tab you signed in with is not open, so this run stops here."
         else:
-            said = ("The ING list could not be read again whole (%s), so this run stops here."
-                    % type(stop).__name__)
-            said = " ".join([said, *site.next_step(stop)])
+            said = "The ING list could not be read again whole (%s), so this run stops here." % stop
         listing.read_again_stopped(self, said)
 
     def download_one(self, page, doc: Document, filename: str):
@@ -1075,7 +1067,7 @@ class App:
         if not doc.tab and self.stats.get("mode") == "resume" and out_path.is_relative_to(folder):
             parts = out_path.relative_to(folder).parts
             if len(parts) > 1 and site.folder_key(parts[0]) in site.account_folders_read():
-                raise site.ListStopped(site.HOME_PATTERN_TAKEN)
+                raise site.ListStopped("the home account's file name pattern uses another account's folder")
         if ((doc.tab and not required) or not self._destination_ok(
                 folder, out_path, required, site.folder_key(required) if doc.tab else "")):
             # A document with an account folder is filed there or not at all.

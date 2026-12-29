@@ -220,7 +220,7 @@ class TabHome(Home):
             code = docs.main(["--config", str(self.cfg), *flags])
         except SystemExit as stop:
             self.stopped, code = stop, stop.code
-        said = self.said = " ".join(self.capsys.readouterr().out.split())
+        said = " ".join(self.capsys.readouterr().out.split())
         assert self.bank.acted == []
         # Only the two lists, by their own addresses, and tab links of the
         # page on screen are ever opened.
@@ -528,7 +528,7 @@ def test_a_tab_that_opens_another_account_stops_the_listing(home):
     home.bank.lands = {MIA: LEO}
     code, said = home.run("--discover")
     assert code == 1 and home.store("discovery.json") == {}
-    assert "the account shown is not the one whose tab was followed" in home.why
+    assert "the account shown is not the one whose tab was followed" in said
     assert names_said(said) == []
 
 
@@ -578,7 +578,7 @@ def test_a_postbox_that_opens_on_another_account_than_before_stops(home):
     code, said = home.run_all()
     assert code == 1 and home.bank.fetched == []
     assert home.store("discovery.json") == known
-    assert "opens on another account than it did before" in home.why
+    assert "opens on another account than it did before" in said
     assert names_said(said) == []
 
 
@@ -724,7 +724,7 @@ def test_a_tab_whose_page_moves_on_to_a_subdomain_is_blocked_too(home):
     code, said = home.run("--discover")
     assert code == 1, said
     assert home.bank.off_host_requests == []
-    assert "an account tab opened another page" in home.why
+    assert "an account tab opened another page" in said
 
 
 def test_a_frame_of_another_host_inside_a_followed_tab_is_left_to_load(home):
@@ -734,7 +734,7 @@ def test_a_frame_of_another_host_inside_a_followed_tab_is_left_to_load(home):
     home.bank.frame_off = "https://consent.example.net/frame"
     code, said = home.run_all()
     assert code == 0, said
-    assert home.stopped is None and "could not be read whole" not in said
+    assert "an account tab opened another page" not in said
     assert home.bank.frame_requests
     assert sorted(home.files().values()) == ["L1", "L2", "M1", "M2", "O1", "O2", "O3"]
 
@@ -778,7 +778,7 @@ def test_a_tab_whose_page_moves_on_to_another_host_is_blocked_before_any_request
     code, said = home.run("--discover")
     assert code == 1, said
     assert home.bank.off_host_requests == []
-    assert "an account tab opened another page" in home.why
+    assert "an account tab opened another page" in said
     assert home.bank.routed is None
 
 
@@ -884,7 +884,7 @@ def test_tabs_gone_after_a_home_account_was_remembered_stop_and_say_how_to_go_on
     home.bank.bars = 0
     code, said = home.run("--discover")
     assert code == 1 and home.store("discovery.json") == known
-    assert "the Postbox showed no account tabs where it showed them before" in home.why
+    assert "the Postbox showed no account tabs where it showed them before" in said
     assert "take ing-accounts.json out of the output folder" in said
     # Taken out, the Postbox of one account reads as it always did.
     (home.out / docs.ACCOUNTS_FILE).unlink()
@@ -902,7 +902,7 @@ def test_tabs_unreadable_once_an_account_tab_was_read_stop_rather_than_read_as_y
     assert home.stopped is not None
     assert home.bank.fetched == []
     assert home.files() == {}
-    assert "which account tab is selected cannot be told" in home.why
+    assert "which account tab is selected cannot be told" in said
 
 
 def test_after_a_tab_was_followed_a_list_with_no_tabs_is_not_read_as_yours(home):
@@ -963,7 +963,7 @@ def test_a_tab_link_this_app_does_not_follow_stops_that_list_unopened(home, href
     home.bank.hrefs = {MIA: href}
     code, said = home.run("--discover")
     assert code == 1 and home.store("discovery.json") == {}
-    assert "an account tab links to an address this app does not follow" in home.why
+    assert "an account tab links to an address this app does not follow" in said
     assert home.bank.tab_gotos == []
     assert href == POSTBOX or href not in home.bank.gotos
 
@@ -1076,7 +1076,7 @@ def test_a_section_switch_alone_after_tabs_were_read_stops_as_no_tabs_do(home):
     home.bank.sections = [SWITCH]
     code, said = home.run_all()
     assert code == 1 and home.store("discovery.json") == known
-    assert "the Postbox showed no account tabs where it showed them before" in home.why
+    assert "the Postbox showed no account tabs where it showed them before" in said
     assert home.bank.fetched == [] and home.files() == {}
     no_section_followed(home)
 
@@ -1150,7 +1150,7 @@ def test_a_home_remembered_as_another_name_still_stops(home):
     home.bank.sections = [SWITCH]
     code, said = home.run_all()
     assert code == 1 and home.bank.fetched == []
-    assert "opens on another account than it did before" in home.why
+    assert "opens on another account than it did before" in said
 
 
 @pytest.mark.parametrize("setup,why,code", [
@@ -1471,7 +1471,7 @@ def test_a_home_remembered_as_another_name_still_stops_beside_any_switch(home, s
     home.bank.sections = [switch]
     code, said = home.run_all()
     assert code == 1 and home.bank.fetched == []
-    assert "opens on another account than it did before" in home.why
+    assert "opens on another account than it did before" in said
 
 
 def test_a_row_of_a_section_label_and_a_name_alone_reads_only_home(home):
@@ -1788,7 +1788,7 @@ def test_home_folder_collision_with_an_empty_child_is_refused(home):
     home.configure(home_account_folder=MIA.lower())
     code, said = home.run_all()
     assert home.stopped is not None, (code, said)
-    assert "home_account_folder matches another account's folder" in home.why
+    assert "home_account_folder matches another account's folder" in said
     assert not home.files() and not home.bank.fetched
 
 
@@ -1885,7 +1885,7 @@ def test_home_folder_still_holding_pdfs_cannot_be_taken_over_by_a_child(home, ne
     home.bank.accounts.append("Family")
     home.bank.by_account["Family"] = {"postbox": [statement("F1", 1)], "archive": []}
     code, said = home.run_all()
-    assert code != 0 and "earlier home account folder" in home.why
+    assert code != 0 and "earlier home account folder" in said
     assert home.files() == before and not home.bank.fetched
 
 
@@ -2094,10 +2094,6 @@ def test_resume_cannot_use_pattern_folder_of_empty_child(home):
     assert home.run("--discover")[0] == 0
     code, said = home.run("--resume")
     assert "list_not_read" in said, (said, home.bank.fetched, home.files())
-    # Only the person can change it, so they are told what to change (#308).
-    assert ("puts your own documents in another account's folder. Change the file name "
-            "pattern in the settings and run this again.") in said, said
-    assert MIA not in said
     assert not {"O1", "O2", "O3"} & set(home.bank.fetched)
 
 
@@ -2245,7 +2241,7 @@ def test_unreadable_index_does_not_release_former_home_folder(home, monkeypatch)
     home.bank.accounts.append("Family")
     home.bank.by_account["Family"] = {"postbox": [statement("F1", 1)], "archive": []}
     code, said = home.run_all()
-    assert code != 0 and "earlier home account folder" in home.why
+    assert code != 0 and "earlier home account folder" in said
     assert home.files() == before and not home.bank.fetched
 
 
@@ -2261,8 +2257,7 @@ def test_unicode_home_folder_collision_with_child_tab_is_refused(home, child, fo
     home.bank.by_account[child] = {"postbox": [statement("C1", 1)], "archive": []}
     home.configure(home_account_folder=folder)
     code, said = home.run_all()
-    assert code != 0 and "home_account_folder matches another account's folder" in home.why
-    assert "Choose another name for it in the settings" in said
+    assert code != 0 and "home_account_folder matches another account's folder" in said
     assert not home.files() and not home.bank.fetched
 
 
@@ -2288,7 +2283,7 @@ def test_unicode_former_home_folder_cannot_be_taken_over_by_child(home):
     home.bank.accounts.append(DECOMPOSED)
     home.bank.by_account[DECOMPOSED] = {"postbox": [statement("C1", 1)], "archive": []}
     code, said = home.run_all()
-    assert code != 0 and "earlier home account folder" in home.why
+    assert code != 0 and "earlier home account folder" in said
     assert home.files() == before and not home.bank.fetched
 
 

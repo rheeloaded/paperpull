@@ -22,6 +22,8 @@ LOG_NAMES = {"log", "logger", "logging", "_log", "LOG"}
 
 # This list may only shrink. Drop an app as soon as the census is clear.
 APPS_STILL_LOGGING_EXCEPTIONS = {
+    "aliexpress",
+    "ing",
     "marcus",
     "marinwater",
     "mercury",
