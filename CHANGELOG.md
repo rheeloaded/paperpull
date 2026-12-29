@@ -9,6 +9,17 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- **Your own names for the kinds of document, set once for every provider
+  (#300, thanks @MelleD).** The File names page has a box for each kind,
+  `Kontoauszüge` for `Statement` say, and saves the names for every provider
+  or only the one chosen. They are written to each config.json as
+  `shared_kind_aliases`, and a provider's own `kind_aliases` still wins. The
+  preview shows them before they are saved. Saving renames nothing, and the
+  files already saved change only through the Rename preview the page offers
+  afterwards.
+
 ### Fixed
 
 - Poppins Payroll saves the setup forms (SS-4, 2848, IL-2848 and the Illinois

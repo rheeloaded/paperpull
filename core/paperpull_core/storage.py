@@ -497,12 +497,14 @@ def _not_on_one_line(cfg, path) -> str:
             for text in (key, value):
                 if isinstance(text, str) and not on_one_line(text):
                     return "Entry %d of account_aliases in %s %s" % (n, name, _held(text))
-    kinds = cfg.get("kind_aliases")
-    if isinstance(kinds, dict):
+    for setting in ("kind_aliases", "shared_kind_aliases"):
+        kinds = cfg.get(setting)
+        if not isinstance(kinds, dict):
+            continue
         for n, (key, value) in enumerate(kinds.items(), 1):
             for text in (key, value):
                 if isinstance(text, str) and not on_one_line(text):
-                    return "Entry %d of kind_aliases in %s %s" % (n, name, _held(text))
+                    return "Entry %d of %s in %s %s" % (n, setting, name, _held(text))
     return ""
 
 
@@ -701,7 +703,9 @@ def set_account_aliases(cfg: dict, path) -> Dict[str, str]:
 
 def set_kind_aliases(cfg: dict, path) -> Dict[str, str]:
     """Take the names a config's kind_aliases gives the kinds {kind}
-    renders (#300), and return them by kind, compared without case.
+    renders (#300), and return them by kind, compared without case. With
+    no map of its own a config uses its shared_kind_aliases, the names set
+    once for every provider (naming.kind_aliases_of).
 
     Used whole or not at all (naming.read_kind_aliases), and a map that
     cannot be used stops a run that may save or move a document, as a
@@ -709,12 +713,12 @@ def set_kind_aliases(cfg: dict, path) -> Dict[str, str]:
     the ones Rename moved would carry two names for one kind."""
     from . import naming
     naming.set_kind_aliases({})
-    raw = cfg.get(naming.KIND_ALIASES_KEY)
+    key, raw = naming.kind_aliases_of(cfg)
     kinds, entry, why = naming.read_kind_aliases(raw)
     if why:
         name = Path(path).name if path else "config.json"
-        which = ("Entry %d of kind_aliases in %s" % (entry, name) if entry
-                 else "kind_aliases in %s" % name)
+        which = ("Entry %d of %s in %s" % (entry, key, name) if entry
+                 else "%s in %s" % (key, name))
         _refused(
             "%s cannot be used, since %s. This run stopped before saving or moving "
             "anything, so no file is named by part of the map. Change the entry, or take "
@@ -722,7 +726,7 @@ def set_kind_aliases(cfg: dict, path) -> Dict[str, str]:
             "%s cannot be used, since %s" % (which, why))
         kinds = {}
     if raw is not None:
-        cfg[naming.KIND_ALIASES_KEY] = dict(raw) if not why and isinstance(raw, dict) else {}
+        cfg[key] = dict(raw) if not why and isinstance(raw, dict) else {}
     naming.set_kind_aliases(kinds)
     return dict(kinds)
 

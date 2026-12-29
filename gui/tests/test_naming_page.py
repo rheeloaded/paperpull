@@ -621,3 +621,124 @@ def test_a_statements_app_with_an_alias_shows_its_stored_name_under_the_default(
     d = preview({"app": "chase", "pattern": app_module._naming().DEFAULT_RECEIPTS})
     assert all(n["new"] == n["current"] == "2026-02-28 Chase Checking Receipt.pdf"
                for n in d["names"]), d
+
+
+# -- the kind names set on the page, once for every provider (#300) ---------------
+
+GERMAN = {"Statement": "Kontoauszüge", "Receipt": "Beleg"}
+
+
+def save_kinds(body):
+    return asyncio.run(app_module.api_naming_kinds(_Req(body)))
+
+
+def test_the_page_offers_the_usual_kinds_and_this_providers_own(apps):
+    out = tmp_out(apps["chase"])
+    (out / "progress.json").write_text(json.dumps([
+        {"date": "2026-02-28", "category": "Trade Confirmation"},
+        {"date": "2026-02-28", "category": "statement"}]), encoding="utf-8")
+    _kinds(apps["chase"], {"Escrow Letter": "Brief"})
+    k = app_module.api_naming("chase")["kinds"]
+    assert k["known"] == list(app_module.USUAL_KINDS) + ["Trade Confirmation", "Escrow Letter"]
+    assert k["own"] == [["Escrow Letter", "Brief"]] and k["shared"] == []
+
+
+def test_shared_kind_names_go_into_every_provider_of_both_kinds_and_every_account(apps):
+    r = save_kinds({"app": "target", "scope": "shared", "kinds": dict(GERMAN, Invoice=" ")})
+    assert r == {"written": 4, "installs": 3, "key": "shared_kind_aliases",
+                 "changed": ["target", "walmart", "chase"]}
+    for d, name in ((apps["target"], "config.json"), (apps["target"], "config.partner.json"),
+                    (apps["walmart"], "config.json"), (apps["chase"], "config.json")):
+        assert cfg(d, name)["shared_kind_aliases"] == GERMAN
+    assert cfg(apps["target"], "config.example.json") == {}
+    assert app_module.api_naming("chase")["kinds"]["shared"] == [list(i) for i in GERMAN.items()]
+    assert len(list((apps["chase"] / "Backups").glob("naming-*/config.json"))) == 1
+    assert save_kinds({"app": "target", "scope": "shared", "kinds": GERMAN})["changed"] == []
+
+
+def test_a_kind_name_save_renames_no_file_and_touches_no_record(apps):
+    before = {p: p.read_bytes() for d in apps.values() for p in tmp_out(d).rglob("*") if p.is_file()}
+    save_kinds({"app": "target", "scope": "shared", "kinds": GERMAN})
+    after = {p: p.read_bytes() for d in apps.values() for p in tmp_out(d).rglob("*") if p.is_file()}
+    assert before and after == before
+
+
+def test_a_provider_with_kind_names_of_its_own_is_not_offered_after_a_shared_save(apps):
+    save_kinds({"app": "chase", "scope": "own", "kinds": {"Statement": "Auszug"}})
+    assert "kind_aliases" not in cfg(apps["target"])
+    r = save_kinds({"app": "target", "scope": "shared", "kinds": GERMAN})
+    assert r["changed"] == ["target", "walmart"]
+    assert cfg(apps["chase"])["shared_kind_aliases"] == GERMAN
+    d = preview({"app": "chase", "pattern": "{kind}/{date}"})
+    assert d["names"][0]["new"] == "Auszug/2026-02-28.pdf"
+
+
+def test_a_second_person_without_names_of_their_own_is_offered_the_shared_ones(apps):
+    _kinds(apps["target"], {"Receipt": "Bon"})
+    r = save_kinds({"app": "chase", "scope": "shared", "kinds": GERMAN})
+    assert "target" in r["changed"]
+
+
+def test_no_kind_names_clears_the_map_and_offers_the_rename_back(apps):
+    save_kinds({"app": "chase", "scope": "shared", "kinds": GERMAN})
+    save_kinds({"app": "chase", "scope": "own", "kinds": {"Statement": "Auszug"}})
+    r = save_kinds({"app": "chase", "scope": "own", "kinds": {"Statement": ""}})
+    assert r["changed"] == ["chase"] and "kind_aliases" not in cfg(apps["chase"])
+    d = preview({"app": "chase", "pattern": "{kind}/{date}"})
+    assert d["names"][0]["new"] == "Kontoauszüge/2026-02-28.pdf"
+    r = save_kinds({"app": "chase", "scope": "shared", "kinds": {}})
+    assert sorted(r["changed"]) == ["chase", "target", "walmart"]
+    assert "shared_kind_aliases" not in cfg(apps["walmart"])
+
+
+@pytest.mark.parametrize("kinds,says", [
+    ({"Statement": "Belege", "Tax Document": "belege"},
+     "The name for Tax Document cannot be used, since it gives a kind the name the entry "
+     "for Statement gives another kind"),
+    ({"Statement": "a/b"}, "The name for Statement cannot be used"),
+    ({"Statement": "x (1 of 2)"}, "part marker"),
+])
+def test_kind_names_a_run_would_refuse_are_never_saved(apps, kinds, says):
+    before = (apps["chase"] / "config.json").read_bytes()
+    for scope in ("shared", "own"):
+        with pytest.raises(HTTPException) as e:
+            save_kinds({"app": "chase", "scope": scope, "kinds": kinds})
+        assert e.value.status_code == 400 and says in e.value.detail, e.value.detail
+    assert (apps["chase"] / "config.json").read_bytes() == before
+    d = preview({"app": "chase", "pattern": "{kind}/{date}", "kinds": kinds, "kinds_scope": "own"})
+    assert says in d["problem"] and all(n["new"] == n["current"] for n in d["names"])
+
+
+@pytest.mark.parametrize("body", [
+    {"scope": "everything", "kinds": {}}, {"scope": "shared"}, {"scope": "shared", "kinds": []},
+    {"scope": "shared", "kinds": {"Statement": 3}}])
+def test_a_kind_name_save_that_is_not_one_is_refused(apps, body):
+    with pytest.raises(HTTPException) as e:
+        save_kinds(dict(body, app="chase"))
+    assert e.value.status_code == 400
+
+
+def test_the_preview_shows_kind_names_before_they_are_saved(apps):
+    asked = {"app": "chase", "pattern": "{kind}/{date}", "kinds": GERMAN, "kinds_scope": "shared"}
+    assert preview(asked)["names"][0]["new"] == "Kontoauszüge/2026-02-28.pdf"
+    assert "shared_kind_aliases" not in cfg(apps["chase"])
+    _kinds(apps["chase"], {"Statement": "Auszug"})
+    assert preview(asked)["names"][0]["new"] == "Auszug/2026-02-28.pdf"
+    asked.update(kinds={}, kinds_scope="own")
+    assert preview(asked)["names"][0]["new"] == "Statement/2026-02-28.pdf"
+
+
+def test_a_shared_map_written_by_hand_that_a_run_refuses_is_said(apps):
+    written = cfg(apps["chase"])
+    written["shared_kind_aliases"] = {"Statement": "a/b"}
+    (apps["chase"] / "config.json").write_text(json.dumps(written), encoding="utf-8")
+    d = preview({"app": "chase", "pattern": "{kind}/{date}"})
+    assert "Entry 1 of shared_kind_aliases in this config.json cannot be used" in d["problem"]
+    assert "Its shared_kind_aliases map was left out" in app_module._left_out_note(
+        ["shared_kind_aliases"])
+
+
+def test_saving_kind_names_is_held_to_the_same_guards():
+    deps = _deps("/api/naming/kinds", "POST")
+    assert {app_module._same_origin_only, app_module._terms_first,
+            app_module._not_in_sample} <= deps

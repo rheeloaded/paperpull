@@ -750,7 +750,8 @@ file naming pattern, `Blue Card 1111` for a site's `Blue Card (...1111)`
 say, and Rename moves the files saved before, see
 [file naming](docs/file-naming.md#a-name-of-your-own-for-each-account).
 `"kind_aliases"` does the same for the kind `{kind}` writes,
-`Kontoauszüge` for `Statement` say, see
+`Kontoauszüge` for `Statement` say, and the File names page sets those names
+once for every provider, see
 [file naming](docs/file-naming.md#a-name-of-your-own-for-each-kind).
 
 ## Moving to another computer
@@ -1129,7 +1130,7 @@ and [SECURITY.md](SECURITY.md).
 - ✅ All **one hundred thirty** apps pass their tests, the one hundred three that are
   supported, the nineteen still waiting for a tester and the CIBC, MBNA,
   Progressive, Office Depot, Sam's Club, Rocket Mortgage, Huntington Bank and
-  1&1 shells, 71,555 of them
+  1&1 shells, 71,597 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).
