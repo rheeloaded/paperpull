@@ -150,6 +150,24 @@ def migrate_legacy_keys(records: dict) -> int:
     return _migrate_account_keys(records, lambda r: Document.from_dict(r).key)
 
 
+def read_leave_out_cards(value) -> list:
+    """The card names leave_out_cards gives, as site.card_name_key matches
+    them, each once, or [] to leave no card out, the setting missing or
+    empty. Anything but a list of names stops the run before the browser
+    is asked anything, in words that never repeat what the setting holds."""
+    if value is None:
+        return []
+    names = [site.card_name_key(v) if isinstance(v, str) else "" for v in value] \
+        if isinstance(value, list) else [""]
+    if not all(names):
+        raise pressing.Stop("read the settings", "the settings could not be read", [
+            "leave_out_cards in this app's config.json has to be a list of card names as "
+            "the card switcher shows them, written like [\"Corporate Card\"], or empty, [], "
+            "to read every card.",
+            "Nothing was read. Put it right in config.json, then run this again."])
+    return list(dict.fromkeys(names))
+
+
 class App:
     _journal = None
     _requests = None
@@ -187,6 +205,7 @@ class App:
         self._cdp_mode = False
         self._card_count = None
         self._cards_left = []
+        self._cards_left_out = []
         self.stats = {
             "mode": "", "started": now_iso(), "ended": "",
             "discovered": 0, "statements": 0, "tax_documents": 0,
@@ -363,7 +382,19 @@ class App:
             return False
         if a.end_date and (not doc.date or doc.date > a.end_date):
             return False
+        # A card leave_out_cards names is not read, nor are the documents an
+        # earlier list holds of it.
+        if doc.account and self._is_left_out(doc.account):
+            return False
         return True
+
+    def _leave_out(self) -> list:
+        """The card names leave_out_cards gives, [] for every card."""
+        return read_leave_out_cards(self.config.get("leave_out_cards"))
+
+    def _is_left_out(self, account: str) -> bool:
+        name = re.sub(r"\s*\(\d+\)$", "", account or "")
+        return site.card_name_key(name) in self._leave_out()
 
     def _record_raw(self, r, tax_year: str = "") -> int:
         """Turn one scraped row into a discovery record. Returns 1 if new."""
@@ -439,6 +470,7 @@ class App:
         # A listing that stops on the way, however it stops, is noted as one
         # that stopped, for Resume (paperpull_core.listing).
         listing.started(self)
+        leave_out = self._leave_out()
         page = self.page()
         n_new = 0
         # Amex holds the session in an in-memory token, so we reach the
@@ -456,9 +488,10 @@ class App:
         self.check_session(page)
 
         self._cards_left = []
+        self._cards_left_out = []
         # A dialog left open by a run that stopped would cover the switcher.
         site.close_file_type_dialog(page, quiet=True)
-        cards = site.list_cards(page)
+        cards = site.list_cards(page, leave_out)
         # An archive already filed by card is not one card, and the one-card
         # way would save that card's history again under no card's name.
         filed = any(d.get("account") for d in self.discovery.data.values())
@@ -471,13 +504,20 @@ class App:
             cards = []
         self._card_count = len(cards)
         total_controls = 0
-        if len(cards) > 1 or (cards and (filed or not cards[0]["digits"])):
+        if len(cards) > 1 or (cards and (filed or not cards[0]["digits"]
+                                         or cards[0].get("left_out"))):
             # A run that stopped at a switch, scoped or not, can leave the
             # switcher ahead of the list on show, and no note says so for
             # certain. So no card is read on the switcher's word, and each is
             # reached through a real switch and its waits, the one on show last.
             cards = site.card_on_show_last(page, cards)
             for card in cards:
+                if card.get("left_out"):
+                    # Never pressed, and said in the summary. It is the
+                    # person's own choice, so the list is still whole.
+                    log.info("a card leave_out_cards names was not read")
+                    self._cards_left_out.append(card["label"])
+                    continue
                 if not card["digits"]:
                     # The PDF must name its card by number before it can be filed.
                     log.info("a card without a number was passed over")
@@ -647,6 +687,8 @@ class App:
         last, since a long run scrolls the first time away."""
         for left in self._cards_left:
             print(f"!! Not read: {left}.")
+        for label in getattr(self, "_cards_left_out", []):
+            print(f"Left out by leave_out_cards: {label}.")
 
     def _select(self, limit: Optional[int] = None, *, pending_for=None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]
@@ -772,7 +814,7 @@ class App:
                 # An older one-card archive says nothing about the live switcher.
                 if card_count == 1 and self.stats.get("mode") == "resume":
                     site.close_file_type_dialog(page, quiet=True)
-                    cards = site.list_cards(page)
+                    cards = site.list_cards(page, self._leave_out())
                     if cards:
                         card_count = len(cards)
                         self.stats["skipped_without_number"] = sum(not c["digits"] for c in cards)
@@ -787,7 +829,7 @@ class App:
                 print("  The record could not be matched to a numbered card. Marked for manual review.")
                 return
         else:
-            if not site.ensure_card(page, doc.account):
+            if not site.ensure_card(page, doc.account, self._leave_out()):
                 log.info("could not switch to card %s for download; left for manual review", doc.account)
                 self._record(doc, State.NEEDS_MANUAL_REVIEW,
                              notes=f"Could not switch to card {doc.account}")
@@ -1022,6 +1064,7 @@ class App:
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
+        self._leave_out()
         # The switcher can be ahead of the list on show after a list that
         # stopped, and only a run that lists goes through a switch's waits, so
         # with statements filed by card this Resume takes nothing.
@@ -1188,7 +1231,7 @@ class App:
             info["challenge"] = site.detect_security_challenge(page)
             site.expand_all(page)
             site.scroll_full_page(page)
-            cards = site.list_cards(page)
+            cards = site.list_cards(page, self._leave_out())
             info["cards"] = cards
             cur_card = site.current_card_label(page)
             info["current_card"] = cur_card
@@ -1269,6 +1312,7 @@ class App:
         s["ended"] = now_iso()
         dates = sorted(d for d in s["dates"] if d)
         new_files = s.get("new_files", [])
+        left_out = getattr(self, "_cards_left_out", [])
         atomic_write_text(self.paths.run_summary, "\n".join([
             "American Express Documents - run summary",
             "=" * 40,
@@ -1284,6 +1328,7 @@ class App:
             f"Skipped (already done):    {s['skipped_completed']}",
             f"Skipped (out of scope):    {s['skipped_out_of_scope']}",
             f"Cards skipped without a number: {s.get('skipped_without_number', 0)}",
+            f"Cards left out by setting: {_and(left_out) if left_out else '-'}",
             f"Needs manual review:       {s['manual_review']}",
             f"Failed:                    {s['failed']}",
             f"Duplicate filenames (#'d): {s['duplicate_filenames']}",

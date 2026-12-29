@@ -130,6 +130,31 @@ no switcher, since going on would save its statements again under no card's name
 With one option left in the switcher, such an archive reads that card under its
 own name.
 
+### Two cards that end in the same digits (#461)
+
+The switcher shows only a card's last five digits, and two cards, a personal
+card and a corporate card say, can end in the same five. Their PDFs both show
+that ending, so which card a PDF is of cannot be told, and a run stops at
+"two cards share an account ending" before anything is read.
+
+To read the other cards, put the name of one of the two in `leave_out_cards`
+in this app's `config.json`, as the switcher shows it, for example
+`"leave_out_cards": ["Corporate Card"]`. The whole name has to match, though
+letter case, extra spaces and the ® and ™ signs do not matter. A card left out
+is never pressed, its statements are not read, any of its records an earlier
+list holds are not downloaded, and it is named at the end of the run and in
+`run-summary.txt`. Leaving a card out is your choice, so the list still counts
+as whole. Empty, `[]`, leaves no card out, as before. Anything but a list of
+names stops the run before the browser is asked anything. The setting can
+leave out a card with its own ending too. It is in `config.json` only, and
+the panel has no field for it yet.
+
+On an ending two cards share, the run tells the card on show by its whole
+label, its name as well as its digits, and chooses a card only by its option's
+own id in the switcher. If that id is gone it stops rather than pick a card by
+its digits. Two cards that share an ending and are both left in still stop the
+run. For anyone whose endings all differ nothing changes.
+
 ## If a site change breaks it
 
 All the site-specific logic lives in `amex_site.py`. If American Express

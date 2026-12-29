@@ -794,7 +794,7 @@ class Nodes(list):
 def switcher_run(tmp_path, capsys, monkeypatch):
     """Drive Run All and Resume with local switcher reads and PDF captures."""
     def run(cards, *, plain=False, untagged=False, stalled=False, redraw_old=False,
-            hidden_list=False, resume=False, overview=False, command=()):
+            hidden_list=False, resume=False, overview=False, command=(), settings=None):
         def node(text="", *, tid="", fields=None):
             return SimpleNamespace(
                 inner_text=lambda: text, is_visible=lambda: True,
@@ -896,6 +896,9 @@ def switcher_run(tmp_path, capsys, monkeypatch):
         monkeypatch.setattr(app_mod.App, "_on_its_site", lambda self: page)
         monkeypatch.setattr(app_mod.App, "check_session", lambda self, page: None)
         cfg = config(tmp_path, "")
+        if settings:
+            cfg.write_text(json.dumps(dict(json.loads(cfg.read_text(encoding="utf-8")),
+                                           **settings)), encoding="utf-8")
         if resume:
             card = cards[1]
             docs = [app_mod.Document(title="Monthly Statement", category="Statement",
@@ -908,6 +911,7 @@ def switcher_run(tmp_path, capsys, monkeypatch):
             _, out = run_all(cfg, capsys, *(command or (("--resume",) if resume else ())))
         finally:
             getattr(site, "_NUMBERLESS_SWITCHERS", {}).pop(id(page), None)
+            getattr(site, "_SHARED_ENDINGS", {}).pop(id(page), None)
         return out, pressed, captures
 
     return run
@@ -1660,3 +1664,150 @@ def test_a_year_end_row_kept_through_a_switch_is_never_pressed_for_a_card(attach
         assert "Its row stayed on the page from the card before" in rec.get("notes", ""), rec
     assert said.count("Nothing was pressed, and it is left for review.") == 2, said
     assert not list((tmp_path / "out").rglob("Manual Review/*.pdf"))
+
+
+# ---------------------------------------------------------------------------
+# A corporate card that ends in the same digits as a personal card (#461)
+# ---------------------------------------------------------------------------
+
+# Its list is dated as Alpha's is, so a list of the wrong card would be read
+# without a word, and only which card's list each Download came from tells.
+CORPORATE = dict(A, name="Corporate Card")
+LEAVE_OUT_CORPORATE = {"leave_out_cards": ["Corporate Card"]}
+
+
+def test_both_cards_of_a_shared_ending_left_in_still_stop_and_name_the_setting(switcher_run,
+                                                                               tmp_path):
+    out, pressed, captures = switcher_run([A, CORPORATE, B])
+    assert panel_reads(out)["stopped"] == 1, out
+    assert "share the same account ending" in out
+    assert "leave_out_cards" in out
+    assert not pressed and not captures
+    assert records(tmp_path, "discovery.json") == {}
+
+
+@pytest.mark.parametrize("order", ["personal-on-show", "corporate-on-show"])
+def test_a_card_left_out_by_name_lets_its_twin_and_the_rest_be_read(switcher_run, tmp_path, order):
+    cards = [A, CORPORATE, B] if order == "personal-on-show" else [CORPORATE, A, B]
+    corporate = cards.index(CORPORATE)
+    out, pressed, captures = switcher_run(cards, settings=LEAVE_OUT_CORPORATE)
+    assert panel_reads(out)["stopped"] == 0, out
+    assert corporate not in pressed and corporate not in captures, (pressed, captures)
+    # With the corporate card on show its digits are Alpha's, and Alpha is
+    # still switched to, never read on the switcher's digits alone.
+    assert cards.index(A) in captures and cards.index(B) in captures, captures
+    if order == "corporate-on-show":
+        assert cards.index(A) in pressed, pressed
+    done = saved(tmp_path)
+    assert {r["account"] for r in done.values()} == {"Alpha Card (11111)", "Bravo Card (22222)"}
+    assert all(r["state"] == State.COMPLETED.value for r in done.values()), done
+    assert "Left out by leave_out_cards: Corporate Card (11111)." in out
+    summary = (tmp_path / "out" / "run-summary.txt").read_text(encoding="utf-8")
+    assert "Cards left out by setting: Corporate Card (11111)" in summary
+    # Leaving a card out is the person's own choice, so the list is whole.
+    assert noted_whole(tmp_path)
+
+
+def test_with_the_corporate_card_on_show_its_twin_alone_is_still_switched_to(switcher_run,
+                                                                            tmp_path):
+    # Alpha is the one card read, and the switcher shows its digits, yet the
+    # list on show is the corporate card's.
+    out, pressed, captures = switcher_run([CORPORATE, A], settings=LEAVE_OUT_CORPORATE)
+    assert panel_reads(out)["stopped"] == 0, out
+    assert pressed == [1] and captures == [1], (pressed, captures)
+    assert {r["account"] for r in saved(tmp_path).values()} == {"Alpha Card (11111)"}
+
+
+def test_a_card_is_left_out_by_its_whole_name_whatever_its_case_and_signs(switcher_run, tmp_path):
+    out, pressed, captures = switcher_run([CORPORATE, A, B],
+                                          settings={"leave_out_cards": ["  corporate   CARD® "]})
+    assert panel_reads(out)["stopped"] == 0, out
+    assert 0 not in pressed and 0 not in captures
+
+
+def test_part_of_a_name_leaves_no_card_out(switcher_run, tmp_path):
+    out, pressed, captures = switcher_run([A, CORPORATE, B],
+                                          settings={"leave_out_cards": ["Corporate"]})
+    assert panel_reads(out)["stopped"] == 1, out
+    assert "share the same account ending" in out
+    assert not pressed and not captures
+
+
+def test_a_card_with_its_own_ending_left_out_is_never_pressed(switcher_run, tmp_path):
+    out, pressed, captures = switcher_run([A, B], settings={"leave_out_cards": ["Bravo Card"]})
+    assert panel_reads(out)["stopped"] == 0, out
+    assert 1 not in pressed and 1 not in captures
+    assert {r["account"] for r in saved(tmp_path).values()} == {"Alpha Card (11111)"}
+    assert "Left out by leave_out_cards: Bravo Card (22222)." in out
+
+
+def test_resume_on_the_corporate_card_switches_to_its_twin_for_its_records(switcher_run, tmp_path):
+    out, pressed, captures = switcher_run([CORPORATE, A], resume=True,
+                                          settings=LEAVE_OUT_CORPORATE)
+    assert pressed == [1] and captures == [1], out
+    assert {r["account"] for r in saved(tmp_path).values()} == {"Alpha Card (11111)"}
+
+
+def test_resume_reads_no_record_an_earlier_list_holds_of_a_card_left_out(switcher_run, tmp_path):
+    out, pressed, captures = switcher_run([A, CORPORATE], resume=True,
+                                          settings=LEAVE_OUT_CORPORATE)
+    assert not pressed and not captures, out
+    assert saved(tmp_path) == {}
+
+
+@pytest.mark.parametrize("value", ["Corporate Card", [""], [3], {"Corporate Card": 1}],
+                         ids=["a-string", "an-empty-name", "a-number", "a-mapping"])
+def test_a_leave_out_cards_that_is_not_a_list_of_names_stops_before_the_browser(
+        switcher_run, tmp_path, value):
+    out, pressed, captures = switcher_run([A, CORPORATE], settings={"leave_out_cards": value})
+    assert panel_reads(out)["stopped"] == 1, out
+    assert "leave_out_cards in this app's config.json has to be a list of card names" in folded(out)
+    assert not pressed and not captures
+
+
+def test_read_leave_out_cards_gives_each_name_once_as_it_matches():
+    assert app_mod.read_leave_out_cards(None) == []
+    assert app_mod.read_leave_out_cards([]) == []
+    assert app_mod.read_leave_out_cards(["Corporate Card®", "corporate card", "Bravo  Card"]) \
+        == ["corporate card", "bravo card"]
+
+
+def test_a_card_of_a_shared_ending_whose_option_id_is_gone_is_never_chosen_by_digits(monkeypatch):
+    page = SimpleNamespace(locator=lambda css: Nodes(), wait_for_timeout=lambda ms: None)
+    site._SHARED_ENDINGS[id(page)] = {"11111"}
+    closed = []
+    monkeypatch.setattr(site, "_shown_switcher", lambda page: object())
+    monkeypatch.setattr(site, "_current_card_digits", lambda page: "11111")
+    monkeypatch.setattr(site, "_current_card_name", lambda page: "Alpha Card")
+    monkeypatch.setattr(site, "_list_comes", lambda page: True)
+    monkeypatch.setattr(site, "_wait_for_options", lambda page: object())
+    monkeypatch.setattr(site, "_close_switcher", lambda page, cb: closed.append(cb))
+    monkeypatch.setattr(pressing, "click", lambda *a, **k: None)
+
+    def no_digits(page):
+        raise AssertionError("an option was looked for by its digits")
+
+    monkeypatch.setattr(site, "_shown_options", no_digits)
+    try:
+        with pytest.raises(pressing.Stop) as stop:
+            site.select_card(page, {"digits": "11111", "name": "Corporate Card",
+                                    "tid": "simple_switcher_product_option_9"})
+    finally:
+        site._SHARED_ENDINGS.pop(id(page), None)
+    assert stop.value.reason == "the card option is gone"
+    assert closed
+
+
+@pytest.mark.parametrize("shown, expected", [("Alpha Card", True), ("Corporate Card", False),
+                                             ("", False)])
+def test_a_card_of_a_shared_ending_is_told_on_show_by_its_name(monkeypatch, shown, expected):
+    page = SimpleNamespace()
+    monkeypatch.setattr(site, "_current_card_digits", lambda page: "11111")
+    monkeypatch.setattr(site, "_current_card_name", lambda page: shown)
+    alpha = {"digits": "11111", "name": "Alpha Card®"}
+    assert site.shows_card(page, alpha)
+    site._SHARED_ENDINGS[id(page)] = {"11111"}
+    try:
+        assert site.shows_card(page, alpha) is expected
+    finally:
+        site._SHARED_ENDINGS.pop(id(page), None)
