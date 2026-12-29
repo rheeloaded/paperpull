@@ -485,9 +485,9 @@ class App:
         return 0
 
     def _read_list(self, page) -> tuple:
-        """What the site layer listed, the kind of the stop that left the
-        card statements unread, and the kind of the one that ended the whole
-        list early, each "" when there was none."""
+        """What the site layer listed, the fixed words for the stop
+        that left the card statements unread, and for the one that ended the
+        whole list early, each "" when there was none."""
         try:
             return site.collect_download_docs(page), "", ""
         except site.SessionExpired:
@@ -497,9 +497,9 @@ class App:
             # noted as one that stopped, so a Resume does not call it whole.
             self.not_english(other)
         except site.CardListUnread as unread:
-            return unread.docs, type(unread).__name__, ""
+            return unread.docs, failure.list_code(unread), ""
         except site.ListStopped as stop:
-            return stop.docs, "", type(stop).__name__
+            return stop.docs, "", failure.list_code(stop)
 
     def cmd_discover(self, quiet: bool = False, then_take: bool = False) -> int:
         # `then_take` is True from Pilot and Run All, which take what was
@@ -531,7 +531,8 @@ class App:
             statements, taxes = _counts(docs)
             print(f"   The {statements} account statement(s) and {taxes} tax document(s) listed are")
             print("   kept and taken as usual, and the run then stops as one that did not finish.")
-            self.write_failure("read the card statements list", "the card list could not be read")
+            self.write_failure("read the card statements list", "the card list could not be read",
+                               extra=failure.list_stop(unread))
         elif stopped:
             # What was listed is kept, and the listing stays noted as one
             # that stopped, so neither this run nor a Resume calls it whole.
@@ -543,7 +544,8 @@ class App:
             print(f"   The {statements} statement(s) and {taxes} tax document(s) listed before")
             print("   it stopped are kept,")
             print("   and this run stops rather than call the list read. Run it again.")
-            self.write_failure("read the list", "the list stopped partway")
+            self.write_failure("read the list", "the list stopped partway",
+                               extra=failure.list_stop(stopped))
             raise SystemExit(1)
         for r in docs:
             n_new += self._record_rawdoc(r, site.BILLING_URL)
@@ -630,10 +632,11 @@ class App:
         the run leaves as one whose list did not end whole, which only a run
         that lists carries on from (listing.read_again_stopped)."""
         log.info("the list could not be read again: %s", type(stop).__name__)
-        self.write_failure("read the documents list again", "the list changed or stopped")
+        self.write_failure("read the documents list again", "the list changed or stopped",
+                           extra=failure.list_stop(failure.list_code(stop)))
         listing.read_again_stopped(self, (
-            "The Coinbase documents list could not be read again, so "
-            "this run stops here."))
+            "The Coinbase documents list could not be read again (%s), so "
+            "this run stops here." % failure.list_code(stop)))
 
     def _select(self, limit: Optional[int] = None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]

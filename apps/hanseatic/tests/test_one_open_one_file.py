@@ -141,20 +141,20 @@ def _run(page, tmp_path, monkeypatch, *argv):
 
 @pytest.fixture
 def reasons(monkeypatch):
-    """The reason of every list stop made in the test. The run names only
-    the kind of a stop and never its text, so it is read here."""
-    made = []
+    """The reason and the fixed words of every list stop made in the test.
+    The run says the words and never the reason, so it is read here."""
+    made, real = [], site.ListStopped.__init__
 
-    def init(self, why=""):
-        made.append(why)
-        RuntimeError.__init__(self, why)
-    monkeypatch.setattr(site.ListStopped, "__init__", init, raising=False)
+    def init(self, why="", *, code=""):
+        made.append((why or code, code))
+        real(self, why, code=code)
+    monkeypatch.setattr(site.ListStopped, "__init__", init)
     return made
 
 
 def _stopped_for(reasons, words, said):
-    assert any(words in why for why in reasons), reasons
-    assert "could not be read again whole (ListStopped)" in said
+    code = [code for why, code in reasons if words in why][-1]
+    assert "could not be read again whole (%s)" % code in said
     assert words not in said
 
 

@@ -2094,6 +2094,10 @@ def test_resume_cannot_use_pattern_folder_of_empty_child(home):
     assert home.run("--discover")[0] == 0
     code, said = home.run("--resume")
     assert "list_not_read" in said, (said, home.bank.fetched, home.files())
+    # Only the person can change it, so they are told what to change (#308).
+    assert ("puts your own documents in another account's folder. Change the file name "
+            "pattern in the settings and run this again.") in said, said
+    assert MIA not in said
     assert not {"O1", "O2", "O3"} & set(home.bank.fetched)
 
 

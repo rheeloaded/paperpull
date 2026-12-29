@@ -598,10 +598,12 @@ class App:
                 self._record_rawdoc(read, site.DOCUMENTS_URL)
                 kept += 1
             self.discovery.save()
-            print(f"\n!! The list of Alpaca statements and trade confirmations stopped partway ({type(stop).__name__}).")
+            print("\n!! The list of Alpaca statements and trade confirmations stopped partway "
+                  f"({failure.list_code(stop)}).")
             print(f"   The {kept} document(s) listed before it stopped are kept,")
             print("   and this run stops rather than call the list read. Run it again.")
-            self.write_failure("read the documents list", "the list stopped partway")
+            self.write_failure("read the documents list", "the list stopped partway",
+                               extra=failure.list_stop(failure.list_code(stop)))
             raise SystemExit(1)
         # Documents of one type on one date, left unsaved, for the run
         # summary and the panel.
@@ -787,10 +789,11 @@ class App:
         the run leaves as one whose list did not end whole, which only a run
         that lists carries on from (listing.read_again_stopped)."""
         log.info("the list could not be read again: %s", type(stop).__name__)
-        self.write_failure("read the documents list again", "the list changed or stopped")
+        self.write_failure("read the documents list again", "the list changed or stopped",
+                           extra=failure.list_stop(failure.list_code(stop)))
         listing.read_again_stopped(self, (
-            "The Alpaca documents list could not be read again, so this "
-            "run stops here."))
+            "The Alpaca documents list could not be read again (%s), so this "
+            "run stops here." % failure.list_code(stop)))
 
     def download_one(self, page, doc: Document, filename: str):
         """Save one document. The site layer opens the documents page again,

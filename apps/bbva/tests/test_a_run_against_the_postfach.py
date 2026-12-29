@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import storage  # noqa: F401  binds this provider's AppSpec
 import bbva_docs as docs
 import bbva_site as site
+from paperpull_core import failure
 from paperpull_core import storage as core_storage
 from paperpull_core.run_reporting import ListNotRead
 
@@ -459,7 +460,7 @@ class Home:
     @property
     def why(self) -> str:
         """Why the list stopped the last run, read from the stop itself. The
-        run names only the kind of the stop and never its reason."""
+        run says it in the stop's own fixed words (failure.list_code)."""
         at = self.stopped
         while at is not None and not isinstance(at, site.ListStopped):
             at = at.__context__
@@ -510,6 +511,11 @@ def discover_stops(home) -> str:
     assert stop.value.code == 1
     assert not home.listed_whole()
     assert home.store("discovery.json") == {}
+    stopped = home.stopped.__context__
+    code = failure.list_code(stopped)
+    assert code != "stopped" and "could not be read whole (%s)." % code in said, said
+    files = sorted((home.out / "Diagnostics").glob("failure-*.json"))
+    assert json.loads(files[-1].read_text(encoding="utf-8"))["extra"]["list_stop"] == code
     return said
 
 
@@ -2145,9 +2151,9 @@ def test_a_customer_set_that_never_settles_stops_the_list(home, monkeypatch):
     said = discover_stops(home)
     took = time.monotonic() - began
     assert "did not hold still" in home.why
-    assert "more than one customer" not in said
+    assert "more than one customer" not in home.why
     # The bridge's own words, not its catch-all.
-    assert "request failed" not in said
+    assert "request failed" not in home.why
     assert took < site._SETTLE_BOUND_MS / 1000 + 5
     nothing_recorded(home)
     holds_no_id(home)
@@ -2353,7 +2359,7 @@ def test_a_raised_buffer_still_full_after_the_reload_stops(home, monkeypatch):
     home.open()
     said = discover_stops(home)
     assert "too many loaded files" in home.why
-    assert "request failed" not in said
+    assert "request failed" not in home.why
     assert home.bank.loads == 2
     assert entries(home) == 300
     # The reloaded page's own list request, and none by the app.

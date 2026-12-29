@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import storage  # noqa: F401  binds this provider's AppSpec
 import dkb_docs as docs
 import dkb_site as site
+from paperpull_core import failure
 from paperpull_core import storage as core_storage
 from paperpull_core.run_reporting import ListNotRead
 
@@ -301,8 +302,8 @@ def test_a_list_that_stops_while_documents_download_stops_the_run_once(home, pat
 
 def discover_stops(home) -> str:
     """Discover stopped with its list not called whole and nothing recorded,
-    and why. The run names only the kind of the stop, so the reason is read
-    from the stop itself, and is not among what was said."""
+    and why. The run says the stop's fixed words and never its own text,
+    which can hold a count, so the reason is read from the stop itself."""
     with pytest.raises(SystemExit) as stop:
         home.run("--discover")
     said = " ".join(home.capsys.readouterr().out.split())
@@ -311,8 +312,9 @@ def discover_stops(home) -> str:
     assert home.store("discovery.json") == {}
     listed = stop.value.__context__
     assert isinstance(listed, site.ListStopped)
-    assert "!! The DKB list could not be read whole (ListStopped)." in said
-    assert str(listed) not in said
+    code = failure.list_code(listed)
+    assert code != "stopped" and "!! The DKB list could not be read whole (%s)." % code in said
+    assert str(listed) == listed.code or str(listed) not in said
     return str(listed)
 
 

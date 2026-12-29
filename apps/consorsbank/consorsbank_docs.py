@@ -636,7 +636,7 @@ class App:
         self.write_failure("read the documents list again", "the list stopped partway")
         listing.read_again_stopped(self, (
             "The Consorsbank list could not be read again whole (%s), so this run stops here."
-            % type(stop).__name__))
+            % failure.list_code(stop)))
 
     def download_one(self, page, doc: Document, filename: str):
         """Download one document PDF straight to its final path.

@@ -333,11 +333,16 @@ class DocumentTurnedOff(Exception):
 class ListStopped(Exception):
     """The list has a part this could not read, so what was read is not all
     of it. `docs` holds what was read before it stopped. Its words are this
-    module's own, never the page's."""
+    module's own, never the page's.
 
-    def __init__(self, why: str, docs=None):
-        super().__init__(why)
+    `code` names the check that stopped it, in fixed words of this file's own
+    and never the page's, for the run to say and a failure file to carry
+    (failure.list_code)."""
+
+    def __init__(self, why: str = "", docs=None, *, code: str = ""):
+        super().__init__(why or code)
         self.docs = list(docs or [])
+        self.code = code
 
 
 class WindowNotWhole(ListStopped):
@@ -345,7 +350,8 @@ class WindowNotWhole(ListStopped):
     before yesterday, or is not two calendar dates (window_whole)."""
 
     def __init__(self):
-        super().__init__("the window the list was asked for does not run from its start to yesterday or later")
+        super().__init__("the window the list was asked for does not run from its start to yesterday or later",
+                         code="the list window is not whole")
 
 
 class ListTooShort(ListStopped):
@@ -355,7 +361,8 @@ class ListTooShort(ListStopped):
 
     def __init__(self, start: str):
         super().__init__("the list starts at %s and holds no account application"
-                         % (start or "a date it did not give"))
+                         % (start or "a date it did not give"),
+                         code="the list does not reach back to the account")
         self.start = start
 
 
@@ -858,9 +865,10 @@ def _read(page) -> dict:
     try:
         state = page.evaluate(_STATE_JS)
     except Exception as e:
-        raise ListStopped("the documents page could not be read (%s)" % type(e).__name__)
+        raise ListStopped("the documents page could not be read (%s)" % type(e).__name__,
+                          code="the documents page could not be read")
     if not isinstance(state, dict):
-        raise ListStopped("the documents page could not be read")
+        raise ListStopped(code="the documents page could not be read")
     for s in state.get("switcher") or []:
         guard_switcher((s or {}).get("text") or "")
     if state.get("password"):
@@ -983,7 +991,8 @@ def read_list(response) -> Listed:
     if m:
         _guard([m.group(1)])
     if status != 200:
-        raise ListStopped("the documents list answered with status %s" % status)
+        raise ListStopped("the documents list answered with status %s" % status,
+                          code="the documents list was not answered ok")
     try:
         data = whole_json(response.json())
     except Exception:
@@ -994,20 +1003,20 @@ def read_list(response) -> Listed:
     items = []
     for d in data:
         if not isinstance(d, dict):
-            raise ListStopped("a document in the list is not the shape this reads")
+            raise ListStopped(code="a document in the list is not the shape this reads")
         doc_id, kind, day = d.get("id"), d.get("type"), d.get("date")
         if not isinstance(doc_id, str) or not UUID_RE.fullmatch(doc_id):
-            raise ListStopped("a document's id is not one this can read")
+            raise ListStopped(code="a document's id is not one this can read")
         if not isinstance(kind, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", kind):
-            raise ListStopped("a document's type is not one this can read")
+            raise ListStopped(code="a document's type is not one this can read")
         if calendar_date(day) != day:
-            raise ListStopped("a document's date is not a calendar date")
+            raise ListStopped(code="a document's date is not a calendar date")
         for extra in ("name", "sub_type"):
             if d.get(extra) is not None and not isinstance(d.get(extra), str):
-                raise ListStopped("a document in the list is not the shape this reads")
+                raise ListStopped(code="a document in the list is not the shape this reads")
         items.append(Item(document_id=doc_id.lower(), date=day, doc_type=kind))
     if len({i.document_id for i in items}) != len(items):
-        raise ListStopped("two documents in the list carry one id")
+        raise ListStopped(code="two documents in the list carry one id")
     kept, counts = [], {k: 0 for k in COUNTED}
     for i in items:
         if i.doc_type in TITLES:
@@ -1108,23 +1117,24 @@ def _press(page, run: Run, locator, *, css: str, what: str, guard, step: str, of
     off control that something covers or that cannot be read still stops
     the run (pressing.Covered, pressing.Unread)."""
     if off not in OFF_MEANS:
-        raise ListStopped("a press was asked for with no word on a turned off control")
+        raise ListStopped(code="a press was asked for with no word on a turned off control")
     if guard not in PRESS_GUARDS:
-        raise ListStopped("a press was asked for with no guard of this app's own")
+        raise ListStopped(code="a press was asked for with no guard of this app's own")
     check_signed_in(page)
     if run.past_deadline():
         raise DeadlineReached("the run's time at Alpaca is up")
     check_live(page, _read(page))
     try:
         if locator.count() != 1 or not locator.is_visible():
-            raise ListStopped("%s is not one control on the page" % what)
+            raise ListStopped("%s is not one control on the page" % what, code="%s is not one control" % what)
     except ListStopped:
         raise
     except Exception as e:
-        raise ListStopped("%s could not be read (%s)" % (what, type(e).__name__))
+        raise ListStopped("%s could not be read (%s)" % (what, type(e).__name__),
+                          code="%s could not be read" % what)
     labels = _labels_of(locator)
     if not labels or not all(guard(t) for t in labels):
-        raise ListStopped("the guard refused %s" % what)
+        raise ListStopped("the guard refused %s" % what, code="the guard refused %s" % what)
     if attempt is not None:
         attempt.may_have_pressed = True
     try:
@@ -1136,7 +1146,7 @@ def _press(page, run: Run, locator, *, css: str, what: str, guard, step: str, of
         check_signed_in(page)
         if off == LEAVES_THE_DOCUMENT:
             raise DocumentTurnedOff("%s is turned off on the page" % what)
-        raise ListStopped("%s is turned off on the page" % what)
+        raise ListStopped("%s is turned off on the page" % what, code="%s is turned off" % what)
     except pressing.Stop as stop:
         # Covered, Unread and the like come before any press was tried.
         if attempt is not None and not stop.after_a_press:
@@ -1149,14 +1159,14 @@ def _turn_page(page, run: Run, state: dict) -> dict:
     """Press the list's Next once and wait for other rows to show."""
     button = _next_button(state)
     if button is None:
-        raise ListStopped("the list has no Next to press")
+        raise ListStopped(code="the list has no Next to press")
     before = _signature(state)
     _press(page, run, page.locator(PAGER_BUTTON).nth(int(button["i"])), css=PAGER_BUTTON,
            what="the list's Next button", guard=is_next_control, step="turn the list's page",
            off=STOPS_THE_LIST)
     turned = _wait_for(page, lambda s: _rows_readable(s) and _signature(s) != before, ROWS_WAIT_MS)
     if turned is None:
-        raise ListStopped("the list did not show other rows after Next")
+        raise ListStopped(code="the list did not show other rows after Next")
     return turned
 
 
@@ -1187,7 +1197,7 @@ class Opened:
         self.heard.raise_if_signed_out()
         if len(self.heard.got) != 1:
             raise ListStopped("%d list answers came for one opening of the page"
-                              % len(self.heard.got))
+                              % len(self.heard.got), code="not one list answer for the page")
 
     def close(self) -> None:
         if self.heard is not None:
@@ -1221,7 +1231,7 @@ def _open(page, run: Run) -> Opened:
             log.info("opening the documents page failed (%s)", type(e).__name__)
             check_signed_in(page)
             heard.raise_if_signed_out()
-            raise ListStopped("the documents page did not open")
+            raise ListStopped(code="the documents page did not open")
         check_signed_in(page)
         waited = 0
         while not heard.got and not heard.signed_out and waited < LIST_WAIT_MS:
@@ -1232,7 +1242,7 @@ def _open(page, run: Run) -> Opened:
         if not heard.got:
             if not is_documents_url(page.url or ""):
                 raise NotLive("the documents page did not stay open, as on a Paper account")
-            raise ListStopped("the documents list did not come")
+            raise ListStopped(code="the documents list did not come")
         state = _wait_for(page, _ready(page), READY_WAIT_MS)
         if state is None:
             state = _read(page)
@@ -1254,7 +1264,7 @@ def _first_rows(page, items, state: dict) -> dict:
         return state
     ready = _wait_for(page, _rows_readable, ROWS_WAIT_MS)
     if ready is None:
-        raise ListStopped("the list's rows did not show in a shape this reads")
+        raise ListStopped(code="the list's rows did not show in a shape this reads")
     return ready
 
 
@@ -1270,9 +1280,9 @@ def cross_check(page, run: Run, items: List[Item], state: dict) -> int:
     want = Counter(i.shape for i in items)
     if not items:
         if any(row_shape(r) for r in _shown_rows(state)):
-            raise ListStopped("the page shows rows the list does not hold")
+            raise ListStopped(code="the page shows rows the list does not hold")
         if _next_button(state) is not None:
-            raise ListStopped("an empty list shows a Next to press")
+            raise ListStopped(code="an empty list shows a Next to press")
         return 0
     state = _first_rows(page, items, state)
     seen: Counter = Counter()
@@ -1281,20 +1291,20 @@ def cross_check(page, run: Run, items: List[Item], state: dict) -> int:
     while True:
         sig = _signature(state)
         if None in sig:
-            raise ListStopped("a row of the list reads in a way this cannot read")
+            raise ListStopped(code="a row of the list reads in a way this cannot read")
         if sig in visited:
-            raise ListStopped("a page of the list came twice")
+            raise ListStopped(code="a page of the list came twice")
         visited.add(sig)
         seen.update(sig)
         pages += 1
         if seen == want and _next_button(state) is None:
             return pages
         if any(seen[k] > want[k] for k in seen):
-            raise ListStopped("the rows on the page are not the documents the list holds")
+            raise ListStopped(code="the rows on the page are not the documents the list holds")
         if pages >= _max_pages(items):
-            raise ListStopped("the list ran to more pages than its documents fill")
+            raise ListStopped(code="the list ran to more pages than its documents fill")
         if _next_button(state) is None:
-            raise ListStopped("the list ended before all its documents showed")
+            raise ListStopped(code="the list ended before all its documents showed")
         state = _turn_page(page, run, state)
 
 
@@ -1380,9 +1390,9 @@ def _find_row(page, run: Run, opened: Opened, document_id: str, iso: str, doc_ty
     while True:
         sig = _signature(state)
         if None in sig:
-            raise ListStopped("a row of the list reads in a way this cannot read")
+            raise ListStopped(code="a row of the list reads in a way this cannot read")
         if sig in visited:
-            raise ListStopped("a page of the list came twice")
+            raise ListStopped(code="a page of the list came twice")
         visited.add(sig)
         hits = [r for r in _shown_rows(state) if row_shape(r) == want]
         if len(hits) > 1:
@@ -1515,7 +1525,7 @@ def _catch_document(page, run: Run, dl_dir, n: int, document_id: str, iso: str, 
                         "so nothing was pressed.", "a download was pending")
         rows = [r for r in _shown_rows(_read(page)) if r.get("n") == n]
         if len(rows) != 1 or row_shape(rows[0]) != want:
-            raise ListStopped("the row changed before its Download was pressed")
+            raise ListStopped(code="the row changed before its Download was pressed")
         if opened is not None:
             # A list answer that came since the row was found may make the
             # row another document's.

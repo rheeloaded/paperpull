@@ -1075,7 +1075,7 @@ class App:
         if not doc.tab and self.stats.get("mode") == "resume" and out_path.is_relative_to(folder):
             parts = out_path.relative_to(folder).parts
             if len(parts) > 1 and site.folder_key(parts[0]) in site.account_folders_read():
-                raise site.ListStopped("the home account's file name pattern uses another account's folder")
+                raise site.ListStopped(site.HOME_PATTERN_TAKEN)
         if ((doc.tab and not required) or not self._destination_ok(
                 folder, out_path, required, site.folder_key(required) if doc.tab else "")):
             # A document with an account folder is filed there or not at all.

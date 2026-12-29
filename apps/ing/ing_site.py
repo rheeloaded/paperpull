@@ -895,6 +895,7 @@ _HOME_MOVED = ("the Postbox opens on another account than it did before, so no "
                "account is read as the first. If you renamed that account in ING, "
                "take ing-accounts.json out of the output folder and run this again")
 _HOME_TAKEN = "home_account_folder matches another account's folder"
+HOME_PATTERN_TAKEN = "the home account's file name pattern uses another account's folder"
 _HOME_WAS_THERE = "another account's folder matches an earlier home account folder"
 _NOT_TOLD = "which account tab is selected cannot be told"
 _SECTION_MIXED = "a row of account tabs also holds a link to a Postbox section"
@@ -940,6 +941,8 @@ _NEXT_STEP = {
                   "another name for it in the settings and run this again."),
     _HOME_WAS_THERE: ("Another account's folder matches an earlier home_account_folder, which may still",
                       "hold your own documents. Nothing is mixed into it."),
+    HOME_PATTERN_TAKEN: ("The file name pattern puts your own documents in another account's folder. Change",
+                         "the file name pattern in the settings and run this again."),
 }
 
 

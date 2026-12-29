@@ -73,6 +73,23 @@ class ListStopped(RuntimeError):
             self.status = status
 
 
+# What the person does about a list stop, by its kind.
+_OPEN_INVOICES = ("Open Invoices and documents for your Cloudflare account in the browser, "
+                  "then run it again.")
+_NEXT_STEP = {
+    "rate limited": "Cloudflare is limiting invoice requests. Try again later.",
+    "history refused": ("Cloudflare refused the invoice history. The signed-in user may not have "
+                        "billing access to this account."),
+    "other account open": "Reopen the Cloudflare account that owns this invoice.",
+}
+
+
+def next_step(stop) -> str:
+    """What the person does about a list stop, in fixed words chosen by its
+    kind and never the stop's text."""
+    return _NEXT_STEP.get(getattr(stop, "kind", None), _OPEN_INVOICES)
+
+
 @dataclass(frozen=True)
 class RawDoc:
     title: str

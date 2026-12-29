@@ -63,10 +63,15 @@ All notable changes to PaperPull are recorded here. Versioning follows
 - **Twenty more apps keep an error's own text out of their logs and messages
   (#308).** AliExpress, Alpaca, Amazon Visa, BBVA, Best Buy, Bilt, BW-Bank,
   Cetera, Chase business, Cloudflare, Coinbase, Consorsbank, 1822direkt, DKB,
-  FedEx, First Horizon, Hanseatic Bank, ING, the IRS and Kaiser Permanente say
-  that a list stopped, how many documents were kept and what to do next, and
-  name only the kind of the error. An error's text can carry a file path, an
-  address or a page's words, and a log can be shared.
+  FedEx, First Horizon, Hanseatic Bank, ING, the IRS and Kaiser Permanente no
+  longer put an error's own text in a log or on screen when a list or a
+  document fails. That text can carry a file path, an address or a page's
+  words, and a log can be shared. When a list stops, most of them name the
+  check that stopped it in fixed words, on screen and in the failure file.
+  Where only you can clear the stop, Cloudflare, Hanseatic Bank, ING, Kaiser
+  Permanente and BW-Bank say how, such as trying again later when Cloudflare
+  limits requests. A BW-Bank inbox batch asks you to sign in again only when
+  that can help, not when its ZIP is too large or holds no PDF.
 
 ## [0.83.0] - 2026-12-27
 

@@ -1612,7 +1612,8 @@ def test_a_list_that_stopped_partway_is_kept_and_never_called_whole(tmp_path):
     assert stop.value.code == 1
     assert len(app.discovery.data) == 2
     assert listing.last(app) != listing.COMPLETE
-    assert "First Horizon statement list stopped partway" in said.getvalue()
+    assert ("First Horizon statement list stopped partway "
+            "(an accounts panel did not open with its documents answer)") in said.getvalue()
 
 
 def key_of(app, doc_id):
@@ -1624,13 +1625,13 @@ def without_times(records):
 
 
 def reasons_kept(monkeypatch):
-    """The reason of every list stop raised from here on. A run names only
-    the kind of a stop, so which check stopped it is read here."""
+    """The fixed words of every list stop raised from here on, which the run
+    says in place of the stop's own text."""
     reasons, made = [], site.ListStopped.__init__
 
-    def init(self, why, docs=None):
-        reasons.append(why)
-        made(self, why, docs)
+    def init(self, why="", docs=None, *, code=""):
+        reasons.append(code)
+        made(self, why, docs, code=code)
     monkeypatch.setattr(site.ListStopped, "__init__", init)
     return reasons
 
@@ -1665,8 +1666,7 @@ def test_an_id_seen_again_under_another_date_stops_the_list_and_keeps_its_record
         app.cmd_discover()
     assert stop.value.code == 1
     assert "one statement id under two dates" in reasons[-1]
-    assert "stopped partway (ListStopped)." in said.getvalue()
-    assert reasons[-1] not in said.getvalue()
+    assert "stopped partway (%s)." % reasons[-1] in said.getvalue()
     assert (app.discovery.data, app.progress.data) == before
     assert listing.last(app) != listing.COMPLETE
     for w in (ACCT1, DOC1):
@@ -1718,8 +1718,7 @@ def test_an_account_listing_one_id_twice_stops_discovery(tmp_path, monkeypatch):
         app.cmd_discover()
     assert stop.value.code == 1
     assert "carry one id" in reasons[-1]
-    assert "stopped partway (ListStopped)." in said.getvalue()
-    assert reasons[-1] not in said.getvalue()
+    assert "stopped partway (%s)." % reasons[-1] in said.getvalue()
     assert {r["document_id"] for r in app.discovery.data.values()} == {DOC3, DOC4}
     assert listing.last(app) != listing.COMPLETE
 

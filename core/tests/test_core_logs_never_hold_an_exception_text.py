@@ -67,7 +67,7 @@ def _holds_bare(arg, name):
     form: bare, str()/repr()/format(), an f-string, % or .format(), a join by +."""
     for n in ast.walk(arg):
         if isinstance(n, (ast.Name, ast.Attribute, ast.Subscript)) and ast.unparse(n) == name:
-            # The only safe uses are type(e) and error_kind(e), and e.errno.
+            # The only safe uses are type(e), error_kind(e) and list_code(e), and e.errno.
             if not _safe_use(arg, n):
                 return True
     return False
@@ -78,9 +78,10 @@ def _safe_use(root, target):
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) \
                 and n.func.id in ("type", "error_kind", "waited_on") and target in n.args:
             return True
-        # The core's error_kind reached through its module, failure.error_kind(e).
+        # The core's error_kind reached through its module, failure.error_kind(e),
+        # and list_code, which gives a list stop's fixed words the same way.
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) \
-                and n.func.attr == "error_kind" and isinstance(n.func.value, ast.Name) \
+                and n.func.attr in ("error_kind", "list_code") and isinstance(n.func.value, ast.Name) \
                 and n.func.value.id == "failure" and target in n.args:
             return True
         if isinstance(n, ast.Attribute) and n.value is target and n.attr == "errno":
@@ -338,6 +339,67 @@ def test_no_cleared_app_logs_the_text_of_a_stop_it_was_handed():
 def test_a_stop_handed_on_is_seen_in_a_log_call(value, caught):
     tree = ast.parse("def list_changed(self, stop):\n    log.info('again: %%s', %s)\n" % value)
     assert bool(list(_logs_of_a_stop_handed_on(tree))) is caught
+
+
+# The apps whose list stops carry the check that stopped them as `code`
+# (failure.list_code), and what a code may be built from besides words written
+# at the raise: a name each app hands on, which holds its own fixed words.
+CODED = ("alpaca", "amazonvisa", "bbva", "bilt", "bwbank", "cetera", "chasebusiness", "coinbase",
+         "direkt1822", "dkb", "firsthorizon", "hanseatic", "irs", "kaiser")
+CODED_STOPS = {"ListStopped", "CardListUnread", "NoReadFlag", "MedicalListError", "PostboxError",
+               "ZipNotKept", "TooManyPages"}
+HANDED_WORDS = {"what", "why", "kind", "code"}
+
+
+def _fixed_code(node):
+    """True when a code is written in the source: a string, a constant's
+    name, one of the names above or another stop's own code."""
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, str) and bool(node.value)
+    if isinstance(node, ast.Name):
+        return node.id in HANDED_WORDS or node.id.isupper()
+    if isinstance(node, ast.Attribute):
+        return node.attr == "code"
+    if isinstance(node, ast.BinOp):
+        return _fixed_code(node.left) and _fixed_code(node.right)
+    if isinstance(node, ast.BoolOp):
+        return all(map(_fixed_code, node.values))
+    if isinstance(node, ast.JoinedStr):
+        return all(_fixed_code(v.value if isinstance(v, ast.FormattedValue) else v) for v in node.values)
+    return isinstance(node, ast.Call) and getattr(node.func, "id", "") == "_zip_code"
+
+
+def _stops_without_a_fixed_code(tree):
+    for call in ast.walk(tree):
+        if isinstance(call, ast.Call) and (getattr(call.func, "id", "") or getattr(
+                call.func, "attr", "")) in CODED_STOPS:
+            code = [k.value for k in call.keywords if k.arg == "code"]
+            if not code or not _fixed_code(code[0]):
+                yield call
+
+
+def test_every_list_stop_names_its_check_in_fixed_words():
+    lines, seen = [], 0
+    for app in CODED:
+        for path in sorted((APPS / app).glob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            lines += [f"{path.relative_to(APPS)}:{c.lineno}" for c in _stops_without_a_fixed_code(tree)]
+            seen += 1
+    assert seen >= 2 * len(CODED)
+    assert not lines, "Give these stops a code of fixed words:\n" + "\n".join(lines)
+
+
+@pytest.mark.parametrize("raised, found", [
+    ("ListStopped('a row reads %r' % label)", True),
+    ("ListStopped('x', code=str(e))", True),
+    ("ListStopped('x', code='a row reads %s' % label)", True),
+    ("ListStopped('x', code=f'read {e}')", True),
+    ("ListStopped(code='a row reads no month')", False),
+    ("site.ListStopped('x', code='%s is turned off' % what)", False),
+    ("ListStopped(str(stop), docs, code=stop.code)", False),
+])
+def test_a_stop_with_no_fixed_code_is_found(raised, found):
+    assert bool(list(_stops_without_a_fixed_code(ast.parse(raised)))) is found
 
 
 def test_no_core_log_call_is_handed_a_file_folder_or_address():

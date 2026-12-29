@@ -732,3 +732,48 @@ def test_a_long_run_of_empty_extra_fields_is_scanned_without_copying_the_rest():
     # Cutting the rest off at every field copies it again and again, a
     # quadratic amount of work; a scan by offset cuts nothing.
     assert Counting.cuts == 0
+
+
+SIGN_IN_AGAIN = "Sign in to BW-Bank, open the Posteingang with no row selected"
+
+
+@pytest.mark.parametrize("error, said, signs_in", [
+    (site.PostboxError("SECRETWORDS", code="Clear the selected Postfach rows before changing pages."),
+     "(clear the selected postfach rows before changing pages)", True),
+    (site.PostboxError("SECRETWORDS", code="the zip came too slowly"), "(the zip came too slowly)", True),
+    (site.ZipNotKept("SECRETWORDS", code="the zip was too large"), "(the zip was too large)", False),
+    (site.ZipNotKept(code="BW-Bank's ZIP holds no PDF."), "(bw banks zip holds no pdf)", False),
+    (site.TooManyPages(code="The mailbox exceeded the page safety limit."),
+     "(the mailbox exceeded the page safety limit)", False),
+])
+def test_a_batch_that_stops_says_to_sign_in_only_where_that_helps(
+        tmp_path, monkeypatch, capsys, error, said, signs_in):
+    import json
+    import bwbank_docs as docs
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"output_dir": str(tmp_path / "out"), "owner": "Jane",
+                                  "profile_dir": str(tmp_path / "profile")}), encoding="utf-8")
+
+    def stops(*_a):
+        raise error
+    monkeypatch.setattr(site, "run", stops)
+    monkeypatch.setattr(docs.App, "page", lambda self: None)
+    assert docs.main(["--config", str(config), "--batch-pilot"]) == 2
+    out = " ".join(capsys.readouterr().out.split())
+    assert "did not finish %s." % said in out, out
+    assert (SIGN_IN_AGAIN in out) is signs_in
+    assert ("saves the documents one at a time" in out) is not signs_in
+    assert "SECRETWORDS" not in out
+    [file] = (tmp_path / "out").rglob("failure-*.json")
+    held = json.loads(file.read_text(encoding="utf-8"))["extra"]["list_stop"]
+    assert "(%s)" % held == said
+
+
+def test_a_zip_that_cannot_be_kept_is_told_from_a_batch_a_sign_in_mends(tmp_path):
+    empty = tmp_path / "empty.zip"
+    with ZipFile(empty, "w") as z:
+        z.writestr("readme.txt", "none")
+    with pytest.raises(site.ZipNotKept, match="holds no PDF"):
+        site.check_zip(empty)
+    assert site._zip_code("The downloaded archive was larger than a document may be (101 MB)") == (
+        "the zip was too large")

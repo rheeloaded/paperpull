@@ -383,9 +383,7 @@ class App:
             raw = site.collect_documents(page, keep=scope.period_filter(self.args, self.config),
                                          config=self.config)
         except site.ListStopped as e:
-            listing.read_again_stopped(self, (
-                "The Hanseatic Bank Postbox could not be read whole (%s), so this run stops here."
-                % type(e).__name__))
+            self.list_changed(e, "read the postbox", "could not be read whole")
         except site.SessionExpired as e:
             _say_restore_access(e)
             self.stats["session_expired"] = 1
@@ -488,9 +486,7 @@ class App:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
             except site.ListStopped as e:
-                listing.read_again_stopped(self, (
-                    "The Hanseatic Bank Postbox could not be read again whole (%s), so this run stops here."
-                    % type(e).__name__))
+                self.list_changed(e, "read the postbox again", "could not be read again whole")
             except site.SessionExpired as e:
                 _say_restore_access(e)
                 self.stats["session_expired"] = 1
@@ -503,6 +499,15 @@ class App:
                 self._record(doc, State.FAILED, notes=kind)
                 self.stats["failed"] += 1
             self._delay()
+
+    def list_changed(self, stop, step: str, what: str) -> None:
+        """Stop the run because the Postbox could not be read. The check that
+        stopped it is said and goes in the failure file, in fixed words, and
+        so is what the person does about it."""
+        code = failure.list_code(stop)
+        self.write_failure(step, "the postbox list stopped", extra=failure.list_stop(code))
+        said = "The Hanseatic Bank Postbox %s (%s), so this run stops here." % (what, code)
+        listing.read_again_stopped(self, " ".join([said, site.next_step(stop)]).strip())
 
     def _left_for_you(self, doc: Document, why: str) -> None:
         """This one document is left with a note and the run goes on. A

@@ -469,7 +469,7 @@ class App:
         # under another date stops the list, with nothing written, and the
         # record stands as it was. A record kept with no date is filled below.
         if any(held != doc.date for held in self._held_dates(doc.key)):
-            raise site.ListStopped("Bilt showed one statement id under two dates")
+            raise site.ListStopped(code="Bilt showed one statement id under two dates")
         if self.discovery.get(doc.key) is None:
             rec = doc.to_dict()
             rec["state"] = State.DISCOVERED.value
@@ -498,7 +498,7 @@ class App:
         return held
 
     def _read_list(self, page) -> tuple:
-        """What the site layer listed, and the kind of the stop that ended
+        """What the site layer listed, and the fixed words for the stop that ended
         the list early, "" when it was read to its end."""
         try:
             return site.collect_download_docs(page, self.run), ""
@@ -507,7 +507,7 @@ class App:
         except site.ListStopped as stop:
             # What was listed is kept, and the listing stays noted as one
             # that stopped, so neither this run nor a Resume calls it whole.
-            return stop.docs, type(stop).__name__
+            return stop.docs, failure.list_code(stop)
 
     def cmd_discover(self, quiet: bool = False) -> int:
         # A listing that stops on the way, however it stops, is noted as one
@@ -532,13 +532,14 @@ class App:
             # An id a record holds under another date. That record stands as
             # it was, what was listed before it is kept, and the list stops
             # the same way.
-            stopped = type(stop).__name__
+            stopped = failure.list_code(stop)
         self.discovery.save()
         if stopped:
             print(f"\n!! The Bilt statement list stopped partway ({stopped}).")
             print(f"   The {kept} statement(s) listed before it stopped are kept,")
             print("   and this run stops rather than call the list read. Run it again.")
-            self.write_failure("read the documents list", "the list stopped partway")
+            self.write_failure("read the documents list", "the list stopped partway",
+                               extra=failure.list_stop(stopped))
             raise SystemExit(1)
         log.info("statements: %d listed, %d new", len(docs), n_new)
 
