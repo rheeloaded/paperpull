@@ -51,6 +51,7 @@ from __future__ import annotations
 import argparse
 import bisect
 import csv
+import hashlib
 import io
 import json
 import os
@@ -1101,13 +1102,26 @@ def _holds(provider: str, accounts: List[dict], chosen: List[dict], counted: Dic
     return said
 
 
-def _named_for(chosen: List[dict]) -> str:
+def _named_for(chosen: List[dict], accounts: List[dict]) -> str:
     """The chosen accounts as a file name says them, so a file of some
-    accounts never replaces the one of them all."""
+    accounts never replaces the one of them all, nor one of other accounts.
+
+    A name that does not say the choice in full, or that another choice
+    could read as, ends in a short hash of the accounts themselves. That is
+    a name cut to fit or with a character no file name holds, a label with
+    a comma of its own, and one that differs from another account's only in
+    its capitals, which Windows and a Mac take for one file. The hash is of
+    each account's folder and its site's name for it, so the same choice
+    has the same name each time."""
     names = ", ".join(a["label"] for a in chosen)
+    said = sanitize_component(names, 80)
+    folded = [a["label"].casefold() for a in accounts]
+    if said == names and not any(", " in a["label"] or folded.count(a["label"].casefold()) > 1 for a in chosen):
+        return said
     if len(chosen) > 1 and len(names) > 80:
-        names = "%s and %d more" % (sanitize_component(chosen[0]["label"], 60), len(chosen) - 1)
-    return sanitize_component(names, 80)
+        said = "%s and %d more" % (sanitize_component(chosen[0]["label"], 50), len(chosen) - 1)
+    keys = json.dumps(sorted([a["key"][0].name, a["key"][1]] for a in chosen))
+    return "%s %s" % (sanitize_component(said, 69), hashlib.sha256(keys.encode("ascii")).hexdigest()[:10])
 
 
 class Cache:
@@ -1253,7 +1267,7 @@ def export(root: Path, out: Optional[Path] = None, provider: Optional[str] = Non
         except ImportError:
             have_openpyxl = False
             as_csv = True
-    stem = (provider or "All") + (" - " + _named_for(chosen) if chosen else "") + " Transactions"
+    stem = (provider or "All") + (" - " + _named_for(chosen, there) if chosen else "") + " Transactions"
     if out is None:
         out = root / (stem + (".csv" if as_csv else ".xlsx"))
     elif as_csv and out.suffix.lower() == ".xlsx":

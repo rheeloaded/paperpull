@@ -1405,7 +1405,7 @@ def api_export_transactions_accounts(provider: str = ""):
     try:
         return {"accounts": _transactions_module(tool).provider_accounts(apps_root(), provider.strip())}
     except Exception as e:
-        return {"accounts": [], "reason": (str(e).splitlines() or [type(e).__name__])[0][:120]}
+        return {"accounts": [], "reason": "%s while reading the records" % type(e).__name__}
 
 
 def _event(data="", name: Optional[str] = None) -> str:

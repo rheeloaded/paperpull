@@ -5,6 +5,7 @@ account, statement and amount here is made up."""
 import csv
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -234,8 +235,54 @@ def test_many_accounts_make_a_file_name_that_can_be_saved(read):
     names = ["Account Number %d With A Long Name" % n for n in range(6)]
     _bank(read, [("%d.pdf" % n, name, {}) for n, name in enumerate(names)])
     r = _export(read, names)
-    assert Path(r["path"]).name == "A Bank - %s and 5 more Transactions.csv" % names[0]
+    assert re.fullmatch(r"A Bank - %s and 5 more [0-9a-f]{10} Transactions\.csv" % names[0], Path(r["path"]).name)
     assert len({row["Account Name"] for row in _rows(r)}) == 6
+
+
+def _named_apart(root, *choices):
+    """Each choice exported twice has one name both times, no two choices
+    have one name, capitals aside, and no file replaced another."""
+    names = []
+    for chosen in choices:
+        first, again = (Path(_export(root, chosen)["path"]) for _ in range(2))
+        assert first == again
+        assert {row["Account Name"] for row in _rows({"path": first})} == set(chosen)
+        names.append(first.name)
+    assert len({n.casefold() for n in names}) == len(choices)
+    assert len(list(root.glob("*Transactions.csv"))) == len(choices)
+    return names
+
+
+def test_two_choices_with_one_first_account_and_count_have_files_of_their_own(read):
+    names = ["%s Account With A Long Name (...%d)" % (kind, n) for kind, n in (
+        ("Checking", 1111), ("Savings", 2222), ("Card", 3333), ("Savings", 4444), ("Card", 5555))]
+    _bank(read, [("%d.pdf" % n, name, {}) for n, name in enumerate(names)])
+    a, b = _named_apart(read, sorted(names[:3]), sorted([names[0], *names[3:]]))
+    assert " and 2 more " in a and " and 2 more " in b
+
+
+def test_two_long_names_alike_in_their_first_80_characters_have_files_of_their_own(read):
+    long = "A" * 85
+    _bank(read, [("a.pdf", long + " One", {}), ("b.pdf", long + " Two", {})])
+    _named_apart(read, [long + " One"], [long + " Two"])
+    assert Path(_export(read)["path"]).name == "A Bank Transactions.csv"
+
+
+@pytest.mark.parametrize("one, other", [
+    ("Joint: 1", "Joint 1"), ("Kid", "KID"), ("Joint, Kid", "Joint")],
+    ids=["a character no file name holds", "capitals", "a comma"])
+def test_two_names_a_file_name_could_not_tell_apart_have_files_of_their_own(read, one, other):
+    _bank(read, [("a.pdf", one, {}), ("b.pdf", other, {}), ("c.pdf", "Kid", {})])
+    _named_apart(read, [one], [other], *([["Joint", "Kid"]] if "," in one else []))
+
+
+def test_a_shortened_name_is_the_same_wherever_the_installs_are(read, tmp_path):
+    long, names = "A" * 85, []
+    for root in (read, tmp_path / "moved"):
+        root.mkdir(exist_ok=True)
+        _bank(root, [("a.pdf", long, {})])
+        names.append(Path(_export(root, [long])["path"]).name)
+    assert names[0] == names[1]
 
 
 def test_the_command_line_lists_the_accounts_and_takes_the_ones_named(read, capsys, monkeypatch):

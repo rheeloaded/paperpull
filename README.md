@@ -668,7 +668,9 @@ With none chosen, every account is taken, as before. The accounts go by
 the names your `account_aliases` give them, or else the ones the site
 does. A file of chosen accounts has them in its name, so it never replaces
 the full one, an Account Name column, and in Excel an Accounts sheet of what
-is in and what is not. The export also says which accounts it holds, how
+is in and what is not. Where the names are too long for a file name, it is
+shortened and ends in a short code, the same for the same accounts each
+time and different for others. The export also says which accounts it holds, how
 many statements each gave and which were left out. A statement goes in
 whole, so one that covers two accounts brings both. Statements with no
 account recorded are left out of a choice, with their number said, and can
@@ -1148,7 +1150,7 @@ and [SECURITY.md](SECURITY.md).
 - ✅ All **one hundred thirty** apps pass their tests, the one hundred three that are
   supported, the nineteen still waiting for a tester and the CIBC, MBNA,
   Progressive, Office Depot, Sam's Club, Rocket Mortgage, Huntington Bank and
-  1&1 shells, 71,584 of them
+  1&1 shells, 71,591 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).

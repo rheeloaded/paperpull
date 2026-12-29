@@ -87,6 +87,14 @@ def test_the_panel_hands_the_tool_only_accounts_it_lists(root):
     assert Path(result["path"]).parent == root
 
 
+def test_why_the_accounts_could_not_be_read_names_no_path(root, monkeypatch):
+    def broken(tool):
+        raise PermissionError(13, "Permission denied", str(root / "progress.json"))
+    monkeypatch.setattr(app_module, "_transactions_module", broken)
+    assert app_module.api_export_transactions_accounts("A Bank") == {
+        "accounts": [], "reason": "PermissionError while reading the records"}
+
+
 def test_what_a_file_holds_is_taken_from_the_marked_line_alone():
     mark = run_result.new_mark()
 
