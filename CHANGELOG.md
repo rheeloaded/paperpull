@@ -52,6 +52,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
   folders when the documents folder becomes its parent with kind folders off,
   and no longer mistakes a folder of a kind for a naming pattern's folder of
   the same name. Nothing is deleted or replaced, as before.
+- **Costco's item lists no longer miss items without saying so (#483, thanks
+  @irashad05).** A warehouse item with a number under five digits, as much of
+  the fresh food has, was left out of the order history. An online item with a
+  discount of its own was listed at its price before it, and now has it taken
+  off when the prices add up to the order's subtotal and the discounts to its
+  discount. When the items read do not add up to the subtotal on the receipt,
+  the run says so and the Notes column gives both amounts. The PDFs, dates and
+  totals were right and do not change, and neither do receipts already saved.
 
 ## [0.83.0] - 2026-12-27
 
