@@ -2901,6 +2901,34 @@ class _Known:
         return out
 
 
+def accounts_of_rows(progress, discovery, rows) -> List[set]:
+    """The accounts each row's document was listed under, as the site names
+    them, one set for each of `rows`, for the transactions export (#404).
+
+    `progress` and `discovery` are the two stores' records, and which record
+    a row is, is told as Rename tells it (_Known). A record's account is the
+    one written down when its file was saved, and a combined statement has
+    the others it was listed under as well (storage.SHARED_WITH). The index
+    row's own Account column comes first, as it does for the Move, in an app
+    that has one. An empty set is a row whose account was never recorded, or
+    whose file is one that cannot be told to be a single document's. Each
+    path has to be absolute, or read from the folder this runs in."""
+    from types import SimpleNamespace
+    from .storage import SHARED_WITH, account_names
+    known = _Known(SimpleNamespace(progress=SimpleNamespace(data=progress),
+                                   discovery=SimpleNamespace(data=discovery)), rows)
+    out = []
+    for row in rows:
+        saved, now = known.record_for(row, saved=True), known.record_for(row)
+        if saved is None or now is None:
+            out.append(set())
+            continue
+        account = _text(row.get("Account")) or saved.get("account") or now.get("account")
+        out.append(account_names([{"account": account, SHARED_WITH: saved.get(SHARED_WITH)},
+                                  {SHARED_WITH: now.get(SHARED_WITH)}]))
+    return out
+
+
 def _one_file(a: str, b: str) -> bool:
     """Whether two spellings are one file on disk now. Two that read alike
     after _same_file are two files where a folder tells case apart, so a

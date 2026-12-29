@@ -9,6 +9,16 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- **Bank transactions can take some of a provider's accounts (#404, thanks
+  @tobintax).** Choose one provider on the Spreadsheets page and tick the
+  accounts to export, or name them with `--account` on the command line, where
+  `--list-accounts` lists them. They go by the names your `account_aliases` give
+  them where set. The file has the accounts in its name, so it never replaces the
+  full one, and the export says which accounts it holds, how much each gave and
+  what was left out. With none chosen, the file takes every account, as before.
+
 ### Fixed
 
 - Poppins Payroll saves the setup forms (SS-4, 2848, IL-2848 and the Illinois

@@ -3,6 +3,9 @@
 
     python export_transactions.py                        every statement archive
     python export_transactions.py --provider USAA        one provider
+    python export_transactions.py --list-accounts        the accounts there are to choose from
+    python export_transactions.py --provider USAA --account "Checking 1111"
+                                                         one account, or more with --account again
     python export_transactions.py --csv                  a .csv instead of .xlsx
     python export_transactions.py --root "D:\\installs"  where the installs are
 
@@ -27,6 +30,13 @@ negative, for a bank account and a card alike (a card payment is negative,
 a purchase positive, which is how the card prints them). Descriptions and
 every other text are written as text, never as a formula, since a merchant
 chooses the name a statement prints (paperpull_core.sheets).
+
+With accounts chosen (#404), the file holds the statements PaperPull filed
+under those accounts and no others, has a name of its own, and says which
+accounts it holds. An account goes by the name account_aliases gives it, or
+else the one its site does. A statement is taken whole, so one covering two
+accounts brings the other's transactions, and the export says so when
+PaperPull recorded both.
 
 Reading a PDF takes a moment, and an archive can hold hundreds, so every
 reading is cached beside the installs by file size and modification time.
@@ -57,11 +67,14 @@ _CORE = Path(__file__).resolve().parents[1] / "core"
 if (_CORE / "paperpull_core").is_dir() and str(_CORE) not in sys.path:
     sys.path.insert(0, str(_CORE))
 try:
-    from paperpull_core import pdf_reader  # noqa: E402
+    from paperpull_core import naming, pdf_reader  # noqa: E402
     from paperpull_core import shared_folder  # noqa: E402
     from paperpull_core.characters import whole_json  # noqa: E402
+    from paperpull_core.ports import is_example  # noqa: E402
+    from paperpull_core.renaming import accounts_of_rows  # noqa: E402
     from paperpull_core.run_reporting import MARK_ENV, marked, one_line  # noqa: E402
     from paperpull_core.sheets import csv_value, keep_text, read_stored_row, xlsx_value  # noqa: E402
+    from paperpull_core.storage import sanitize_component, with_home  # noqa: E402
 except ImportError as e:
     raise ImportError("export_transactions.py needs PaperPull's core folder beside its tools folder") from e
 
@@ -921,6 +934,182 @@ def _index_rows(path: Path) -> List[dict]:
         return [read_stored_row(r) for r in csv.DictReader(fh)]
 
 
+# -- the accounts of a provider (#404) --------------------------------------------
+
+# What the statements with no account recorded go by, so they can be chosen
+# too, and are never left out unsaid.
+NOT_RECORDED = "No account recorded"
+
+
+def _records(path: Path) -> dict:
+    """One of an app's record files, {} when it is not there or cannot be
+    read, whose statements then have no account recorded."""
+    try:
+        data = whole_json(json.loads(shared_folder.read_text(path, "utf-8-sig")))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _same_folder_key(path) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+def _aliases(root: Path) -> Dict[str, dict]:
+    """The account_aliases of each folder of records under root. A second
+    person's config is beside the first's and names their folder in its
+    output_dir, so every config is read for the folder it names. A map a
+    run would refuse is not used here either."""
+    out: Dict[str, dict] = {}
+    for folder in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+        if not folder.is_dir() or folder.name.startswith("."):
+            continue
+        for config in [folder / "config.json"] + sorted(folder.glob("config.*.json")):
+            if is_example(config):
+                continue
+            settings = _records(config)
+            where = settings.get("output_dir")
+            if not isinstance(where, str) or not where:
+                continue
+            aliases, _, _ = naming.read_account_aliases(settings.get(naming.ALIASES_KEY))
+            out.setdefault(_same_folder_key(folder / with_home(where)), aliases)
+    return out
+
+
+def _filed(root: Path, indexes: List[Tuple[str, Path]]) -> Tuple[List[dict], Dict[Path, list]]:
+    """The accounts one provider's statements on disk belong to, and each
+    index's rows, each with the accounts it belongs to.
+
+    An account is told by the folder its records are in and the name its
+    site gives it, so two people's accounts of one name are two. Its label
+    is the name PaperPull shows, with the folder added when the provider has
+    more than one, and with the site's name when an alias alone would read
+    like another account. No two labels are the same."""
+    aliases = _aliases(root)
+    accounts: Dict[tuple, dict] = {}
+    filed: Dict[Path, list] = {}
+    folders = {index.parent for _, index in indexes}
+    for _, index in indexes:
+        home = index.parent
+        rows = _index_rows(index)
+
+        def placed(raw) -> str:
+            return str(pdf_path(index, {"PDF Full Path": raw})) if isinstance(raw, str) and raw else ""
+
+        stores = []
+        for name in ("progress.json", "discovery.json"):
+            stores.append({k: dict(r, pdf_path=placed(r.get("pdf_path")))
+                           for k, r in _records(home / name).items() if isinstance(r, dict)})
+        named = accounts_of_rows(stores[0], stores[1], [
+            dict(row, **{"PDF Full Path": placed(row.get("PDF Full Path"))}) for row in rows])
+        filed[index] = []
+        for row, sites in zip(rows, named):
+            keys = [(home, site) for site in sorted(sites or {""})]
+            filed[index].append((row, keys))
+            if not shared_folder.file_there(pdf_path(index, row)):
+                continue
+            for key in keys:
+                site = key[1]
+                shown = naming.alias_of(site, aliases.get(_same_folder_key(home), {}))
+                entry = accounts.setdefault(key, {
+                    "key": key, "site": site, "shown": one_line(shown or NOT_RECORDED), "pdfs": 0})
+                entry["pdfs"] += 1
+    listed = sorted(accounts.values(), key=lambda a: (
+        not a["site"], a["shown"].casefold(), a["site"], str(a["key"][0])))
+    for a in listed:
+        a["label"] = a["shown"] + (", " + one_line(a["key"][0].name) if len(folders) > 1 else "")
+    said = [a["label"] for a in listed]
+    for a in listed:
+        if said.count(a["label"]) > 1 and a["site"] and one_line(a["site"]) != a["shown"]:
+            a["label"] += " (%s)" % one_line(a["site"])
+    taken: set = set()
+    for a in listed:
+        label, n = a["label"], 2
+        while a["label"] in taken:
+            a["label"], n = "%s (%d)" % (label, n), n + 1
+        taken.add(a["label"])
+    return listed, filed
+
+
+def provider_accounts(root: Path, provider: str) -> List[dict]:
+    """The accounts of a provider an export can be made for, by label, each
+    with how many of its statement PDFs are on disk."""
+    indexes = [(p, f) for p, f in find_indexes(root) if p.lower() == provider.lower()]
+    return [{"account": a["label"], "pdfs": a["pdfs"], "recorded": bool(a["site"])}
+            for a in _filed(root, indexes)[0]]
+
+
+def choose(names: List[str], accounts: List[dict], provider: str) -> List[dict]:
+    """The accounts `names` name, by label, or by the name shown or the
+    site's where that is one account alone, capitals as typed first. A name
+    that is none of them, or more than one, is refused, so no account is
+    ever left out of a file, or put in one, by a guess."""
+    if not accounts:
+        raise RuntimeError("No statement PDFs are on disk for %s, so there is no account to choose."
+                           % one_line(provider))
+    there = "Accounts at %s: %s." % (one_line(provider), "; ".join(a["label"] for a in accounts))
+    chosen = []
+    for name in names:
+        found: List[dict] = []
+        for fold in (str, str.casefold):
+            for field in ("label", "shown", "site"):
+                found = found or [a for a in accounts if a[field]
+                                  and fold(a[field]) == fold(name.strip())]
+        if len(found) != 1:
+            raise RuntimeError("%s is %s. Nothing was written. %s" % (
+                one_line(name.strip()) or "An empty name",
+                "more than one account, so name one as it is listed here" if found
+                else "not an account with statements on disk", there))
+        if found[0] not in chosen:
+            chosen.append(found[0])
+    return [a for a in accounts if a in chosen]
+
+
+def _many(n: int, one: str) -> str:
+    return "%d %s%s" % (n, one, "" if n == 1 else "s")
+
+
+def _holds(provider: str, accounts: List[dict], chosen: List[dict], counted: Dict[tuple, dict],
+           others: Dict[tuple, int], missing: int) -> List[str]:
+    """What a file of chosen accounts holds and leaves out, a sentence each."""
+    known = sum(1 for a in chosen if a["site"])
+    said = ["This file holds %d of %s at %s." % (
+        known, _many(sum(1 for a in accounts if a["site"]), "account"), one_line(provider)) if known
+        else "This file holds only the statements at %s with no account recorded." % one_line(provider)]
+    for a in chosen:
+        c = counted[a["key"]]
+        line = "%s: %s from %s" % (a["label"], _many(c["transactions"], "transaction"),
+                                   _many(c["statements"], "statement"))
+        if c["unread"]:
+            line += ", %d of which could not be read" % c["unread"]
+        said.append(line + ".")
+    left = [a for a in accounts if a not in chosen]
+    for a in left:
+        if others.get(a["key"]):
+            said.append("%s of these also cover%s %s, so its transactions there are in this file too." % (
+                _many(others[a["key"]], "statement"), "s" if others[a["key"]] == 1 else "", a["label"]))
+    if missing:
+        said.append("%s of these accounts %s not on disk, so not in this file." % (
+            _many(missing, "statement"), "is" if missing == 1 else "are"))
+    named = [a["label"] for a in left if a["site"]]
+    if named:
+        said.append("Left out: %s." % "; ".join(named))
+    unknown = sum(a["pdfs"] for a in left if not a["site"])
+    if unknown:
+        said.append("Also left out: %s with no account recorded, which may belong to any of them."
+                    % _many(unknown, "statement"))
+    return said
+
+
+def _named_for(chosen: List[dict]) -> str:
+    """The chosen accounts as a file name says them, so a file of some
+    accounts never replaces the one of them all."""
+    names = ", ".join(a["label"] for a in chosen)
+    if len(chosen) > 1 and len(names) > 80:
+        names = "%s and %d more" % (sanitize_component(chosen[0]["label"], 60), len(chosen) - 1)
+    return sanitize_component(names, 80)
+
+
 class Cache:
     def __init__(self, root: Path):
         self.path = root / CACHE_NAME
@@ -961,10 +1150,15 @@ TXN_COLUMNS = ["Provider", "Account", "Date", "Description", "Amount", "Balance"
                "Statement Date", "Statement", "Reconciled"]
 STMT_COLUMNS = ["Provider", "Account", "Statement Date", "Statement", "Period Start", "Period End",
                 "Beginning Balance", "Ending Balance", "Transactions", "Sum of Amounts", "Status"]
+ACCOUNT_COLUMNS = ["Provider", "Account", "In This File", "Statements", "Statements On Disk"]
 
 
 def export(root: Path, out: Optional[Path] = None, provider: Optional[str] = None,
-           as_csv: bool = False, log=print) -> dict:
+           as_csv: bool = False, log=print, accounts: Optional[List[str]] = None) -> dict:
+    """Every statement's transactions in one file, of one provider when it
+    is named, and of `accounts` of that provider alone when any are."""
+    if accounts and not provider:
+        raise RuntimeError("Accounts are chosen at one provider, so name the provider too.")
     try:
         import pdfplumber  # noqa: F401
     except ImportError:
@@ -975,20 +1169,32 @@ def export(root: Path, out: Optional[Path] = None, provider: Optional[str] = Non
         indexes = [(p, f) for p, f in indexes if p.lower() == provider.lower()]
         if indexes:
             provider = indexes[0][0]
+    there: List[dict] = []
+    chosen: List[dict] = []
+    filed: Dict[Path, list] = {}
+    if accounts:
+        there, filed = _filed(root, indexes)
+        chosen = choose(accounts, there, provider)
+    picked = {a["key"] for a in chosen}
+    label_of = {a["key"]: a["label"] for a in there}
+    counted = {key: {"statements": 0, "transactions": 0, "unread": 0} for key in picked}
+    others: Dict[tuple, int] = {}
     cache = Cache(root)
     txn_rows: List[dict] = []
     stmt_rows: List[dict] = []
     per_provider: Dict[str, int] = {}
     read = missing = 0
     for prov, index in indexes:
-        for row in _index_rows(index):
+        for row, keys in filed.get(index) or [(r, []) for r in _index_rows(index)]:
+            if picked and not picked.intersection(keys):
+                continue
             p = pdf_path(index, row)
             if not shared_folder.file_there(p):
                 missing += 1
                 continue
             parsed = cache.get(p)
+            refused = False
             if parsed is None:
-                refused = False
                 try:
                     parsed = parse_statement(pdf_lines(p), (row.get("Document Date") or "").strip() or None)
                 except Exception as e:
@@ -1016,12 +1222,20 @@ def export(root: Path, out: Optional[Path] = None, provider: Optional[str] = Non
             stmt_date = row.get("Document Date") or parsed.get("period_end") or ""
             name = statement_name(index, p)
             reconciled = parsed["status"].startswith("reconciled")
+            filed_under = {"Account Name": "; ".join(label_of.get(k) or one_line(k[1]) for k in keys)} if picked else {}
+            for key in keys:
+                if key in picked:
+                    counted[key]["statements"] += 1
+                    counted[key]["transactions"] += len(parsed["transactions"])
+                    counted[key]["unread"] += bool(refused or parsed["status"].startswith("could not read"))
+                else:
+                    others[key] = others.get(key, 0) + 1
             for t in parsed["transactions"]:
-                txn_rows.append({"Provider": prov, "Account": account, "Date": t["date"],
+                txn_rows.append({"Provider": prov, "Account": account, **filed_under, "Date": t["date"],
                                  "Description": t["description"], "Amount": t.get("amount"),
                                  "Balance": t.get("balance"), "Statement Date": stmt_date,
                                  "Statement": name, "Reconciled": "yes" if reconciled else "no"})
-            stmt_rows.append({"Provider": prov, "Account": account, "Statement Date": stmt_date,
+            stmt_rows.append({"Provider": prov, "Account": account, **filed_under, "Statement Date": stmt_date,
                               "Statement": name, "Period Start": parsed.get("period_start"),
                               "Period End": parsed.get("period_end"),
                               "Beginning Balance": parsed.get("beginning"), "Ending Balance": parsed.get("ending"),
@@ -1039,7 +1253,7 @@ def export(root: Path, out: Optional[Path] = None, provider: Optional[str] = Non
         except ImportError:
             have_openpyxl = False
             as_csv = True
-    stem = (provider or "All") + " Transactions"
+    stem = (provider or "All") + (" - " + _named_for(chosen) if chosen else "") + " Transactions"
     if out is None:
         out = root / (stem + (".csv" if as_csv else ".xlsx"))
     elif as_csv and out.suffix.lower() == ".xlsx":
@@ -1051,9 +1265,14 @@ def export(root: Path, out: Optional[Path] = None, provider: Optional[str] = Non
     if stmt_rows:
         try:
             if as_csv:
-                _write_csv(out, txn_rows)
+                _write_csv(out, txn_rows, bool(chosen))
             else:
-                _write_xlsx(out, txn_rows, stmt_rows)
+                _write_xlsx(out, txn_rows, stmt_rows, [
+                    {"Provider": provider, "Account": a["label"],
+                     "In This File": "yes" if a in chosen else "in part" if a["key"] in others else "no",
+                     "Statements": counted[a["key"]]["statements"] if a in chosen else others.get(a["key"], 0),
+                     "Statements On Disk": a["pdfs"]}
+                    for a in (there if chosen else [])])
         except PermissionError:
             raise PermissionError(f"{out.name} is open in another program, Excel most likely. "
                                   "Close it and build again.") from None
@@ -1063,21 +1282,31 @@ def export(root: Path, out: Optional[Path] = None, provider: Optional[str] = Non
             "statements": len(stmt_rows), "reconciled": reconciled, "providers": per_provider,
             "read": read, "cached": len(stmt_rows) - read, "missing": missing,
             "openpyxl_missing": not have_openpyxl,
+            "accounts": [a["label"] for a in chosen],
+            "holds": _holds(provider, there, chosen, counted, others, missing) if chosen and written else [],
             "written_at": datetime.now().isoformat(timespec="seconds")}
 
 
-def _write_csv(path: Path, rows: List[dict]) -> None:
+def _with_account_name(columns: List[str]) -> List[str]:
+    """The columns of a file of chosen accounts, each row naming the
+    account it was filed under after the statement's own words for it."""
+    at = columns.index("Account") + 1
+    return columns[:at] + ["Account Name"] + columns[at:]
+
+
+def _write_csv(path: Path, rows: List[dict], chosen: bool = False) -> None:
     """Descriptions, accounts and the rest are written as text a spreadsheet
     will not take for a formula (paperpull_core.sheets). Amounts are numbers."""
     # On PaperPull Server never written through a link left at its name.
     with shared_folder.open_to_write(path, "w", encoding="utf-8-sig", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=TXN_COLUMNS)
+        w = csv.DictWriter(fh, fieldnames=_with_account_name(TXN_COLUMNS) if chosen else TXN_COLUMNS)
         w.writeheader()
         for r in rows:
             w.writerow({k: csv_value(v) for k, v in r.items()})
 
 
-def _write_xlsx(path: Path, txns: List[dict], stmts: List[dict]) -> None:
+def _write_xlsx(path: Path, txns: List[dict], stmts: List[dict], accounts: Optional[List[dict]] = None) -> None:
+    """`accounts`, given when some were chosen, is a sheet saying which."""
     from openpyxl import Workbook
     from openpyxl.styles import Font
     from openpyxl.utils import get_column_letter
@@ -1103,15 +1332,32 @@ def _write_xlsx(path: Path, txns: List[dict], stmts: List[dict]) -> None:
                 for cell in ws[letter][1:]:
                     cell.number_format = "#,##0.00;[Red]-#,##0.00"
 
-    sheet(wb.active, TXN_COLUMNS, txns,
-          {"Description": 58, "Account": 34, "Statement": 60, "Provider": 16, "Date": 11},
+    named = _with_account_name if accounts else list
+    sheet(wb.active, named(TXN_COLUMNS), txns,
+          {"Description": 58, "Account": 34, "Account Name": 34, "Statement": 60, "Provider": 16, "Date": 11},
           {"Amount", "Balance"})
     wb.active.title = "Transactions"
-    sheet(wb.create_sheet("Statements"), STMT_COLUMNS, stmts,
-          {"Account": 34, "Statement": 60, "Status": 34, "Provider": 16},
+    sheet(wb.create_sheet("Statements"), named(STMT_COLUMNS), stmts,
+          {"Account": 34, "Account Name": 34, "Statement": 60, "Status": 34, "Provider": 16},
           {"Beginning Balance", "Ending Balance", "Sum of Amounts"})
+    if accounts:
+        sheet(wb.create_sheet("Accounts"), ACCOUNT_COLUMNS, accounts,
+              {"Account": 44, "Provider": 16, "Statements On Disk": 20}, set())
     with shared_folder.open_to_write(path, "wb") as fh:
         wb.save(fh)
+
+
+def _list_accounts(root: Path, provider: Optional[str]) -> int:
+    names = [p["provider"] for p in providers(root)
+             if not provider or p["provider"].lower() == provider.lower()]
+    if not names:
+        print("No statement PDFs found under", one_line(root))
+        return 1
+    for name in names:
+        print(one_line(name))
+        for a in provider_accounts(root, name):
+            print("  %s (%s)" % (a["account"], _many(a["pdfs"], "PDF")))
+    return 0
 
 
 def main(argv=None) -> int:
@@ -1120,8 +1366,15 @@ def main(argv=None) -> int:
                     help="folder holding the installs (default: this file's folder)")
     ap.add_argument("--out", help="where to write (default: '<root>/All Transactions.xlsx')")
     ap.add_argument("--provider", help="one provider only, e.g. USAA")
+    ap.add_argument("--account", action="append", metavar="NAME",
+                    help="only this account of the provider, as --list-accounts names it. "
+                         "Give it again for more. Left out, every account is taken")
+    ap.add_argument("--list-accounts", action="store_true",
+                    help="list the accounts there are to choose from, and write nothing")
     ap.add_argument("--csv", action="store_true", help="write a .csv instead of .xlsx")
     args = ap.parse_args(argv)
+    if args.account and not args.provider:
+        ap.error("--account needs --provider, since accounts are chosen at one provider")
     root = Path(args.root).expanduser()
     # A provider's name is its index file's name, and that and the folders
     # above it are names from the disk, which on Linux and macOS may hold a
@@ -1130,8 +1383,11 @@ def main(argv=None) -> int:
     if not root.is_dir():
         print(f"Not a folder: {one_line(root)}", file=sys.stderr)
         return 2
+    if args.list_accounts:
+        return _list_accounts(root, args.provider)
     try:
-        r = export(root, Path(args.out) if args.out else None, args.provider, args.csv)
+        r = export(root, Path(args.out) if args.out else None, args.provider, args.csv,
+                   accounts=args.account)
     except (PermissionError, RuntimeError) as e:
         print(one_line(e), file=sys.stderr)
         return 2
@@ -1146,11 +1402,16 @@ def main(argv=None) -> int:
           f"{r['read']} read now, {r['cached']} from the cache, {r['missing']} PDF(s) not on disk.")
     if r["openpyxl_missing"]:
         print("openpyxl is not installed, so this is a .csv. `pip install openpyxl` for .xlsx.")
+    for said in r.get("holds") or []:
+        print(said)
     print("Wrote", one_line(r["path"]))
     # For the control panel, which takes the file it offers from this line
     # alone, the one carrying the mark it gave this run.
     if os.environ.get(MARK_ENV):
-        print(marked("PAPERPULL_EXPORT_RESULT ", {"path": r["path"]}), flush=True)
+        payload = {"path": r["path"]}
+        if r.get("holds"):
+            payload["holds"] = r["holds"]
+        print(marked("PAPERPULL_EXPORT_RESULT ", payload), flush=True)
     return 0
 
 

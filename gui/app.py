@@ -49,7 +49,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 import time
-from typing import Optional
+from typing import Annotated, List, Optional
 import sys
 from pathlib import Path
 
@@ -57,7 +57,7 @@ import run_result
 from paperpull_core import ubuntu
 
 from anyio import from_thread, sleep as async_sleep, to_thread
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import MutableHeaders
@@ -1377,14 +1377,35 @@ def api_export_transactions_providers():
     tool = _transactions_tool()
     if tool is None:
         return {"available": False, "providers": [], "reason": "This copy of PaperPull is missing export_transactions.py. Download PaperPull again to repair it."}
-    import importlib.util
     try:
-        spec = importlib.util.spec_from_file_location("paperpull_export_tx", tool)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return {"available": True, "providers": mod.providers(apps_root())}
+        return {"available": True, "providers": _transactions_module(tool).providers(apps_root())}
     except Exception as e:
         return {"available": False, "providers": [], "reason": str(e).splitlines()[0][:120]}
+
+
+def _transactions_module(tool: Path):
+    """The tool loaded in the panel, for what it can say without opening a
+    PDF."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("paperpull_export_tx", tool)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@app.get("/api/export/transactions/accounts", dependencies=[Depends(_same_origin_only), Depends(_terms_first)])
+def api_export_transactions_accounts(provider: str = ""):
+    """The accounts of one provider a transactions workbook can be made for
+    (#404), by the names PaperPull shows them under. Why there are none
+    when they could not be read, which the page says, since a file made
+    then takes every account."""
+    tool = _transactions_tool()
+    if tool is None:
+        return {"accounts": [], "reason": "This copy of PaperPull is missing export_transactions.py."}
+    try:
+        return {"accounts": _transactions_module(tool).provider_accounts(apps_root(), provider.strip())}
+    except Exception as e:
+        return {"accounts": [], "reason": (str(e).splitlines() or [type(e).__name__])[0][:120]}
 
 
 def _event(data="", name: Optional[str] = None) -> str:
@@ -1402,9 +1423,13 @@ def _event(data="", name: Optional[str] = None) -> str:
 
 
 @app.get("/api/export/transactions", dependencies=[Depends(_same_origin_only), Depends(_terms_first)])
-def api_export_transactions(provider: str = "", csv: str = ""):
+def api_export_transactions(provider: str = "", csv: str = "",
+                            account: Annotated[Optional[List[str]], Query()] = None):
     """Build the transactions workbook, streaming the tool's progress the
-    way a run streams. Only a provider the tool itself lists may be named."""
+    way a run streams. Only a provider the tool itself lists may be named,
+    and only its accounts as listed (#404). With no account named, every
+    one is taken. One that is no longer there is refused rather than left
+    out, and so is an empty name, which would otherwise read as none."""
     tool = _transactions_tool()
     if tool is None:
         raise HTTPException(404, "This copy of PaperPull is missing export_transactions.py. Download PaperPull again to repair it.")
@@ -1415,9 +1440,18 @@ def api_export_transactions(provider: str = "", csv: str = ""):
         if provider.lower() not in known:
             raise HTTPException(400, f"No statements saved for {provider} yet. Get new documents first.")
         provider = known[provider.lower()]
+    accounts = list(dict.fromkeys(account or []))
+    if accounts:
+        if not provider:
+            raise HTTPException(400, "Choose a provider before choosing its accounts.")
+        listed = {a["account"] for a in api_export_transactions_accounts(provider)["accounts"]}
+        if not listed.issuperset(accounts):
+            raise HTTPException(400, "The accounts at %s have changed. Reload this page and choose again." % provider)
     cmd = [sys.executable, str(tool), "--root", str(apps_root())]
     if provider:
         cmd += ["--provider", provider]
+    # One word each, so a name that starts with a dash is never an option.
+    cmd += ["--account=" + a for a in accounts]
     if csv in ("1", "true", "yes"):
         cmd += ["--csv"]
 
@@ -1450,7 +1484,7 @@ def api_export_transactions(provider: str = "", csv: str = ""):
                 yield _event("[failed to start] %s" % e)
                 yield _event(1, "done")
                 return
-            wrote = None
+            wrote, holds = None, []
             try:
                 while True:
                     line = await to_thread.run_sync(proc.stdout.readline)
@@ -1458,7 +1492,7 @@ def api_export_transactions(provider: str = "", csv: str = ""):
                         break
                     said = run_result.exported(line.rstrip("\r\n"), mark)
                     if said is not None:
-                        wrote = said
+                        wrote, holds = said, run_result.export_holds(line.rstrip("\r\n"), mark)
                         continue
                     yield _event(line.rstrip())
                 code = await to_thread.run_sync(proc.wait)
@@ -1466,7 +1500,7 @@ def api_export_transactions(provider: str = "", csv: str = ""):
                 # anywhere else is not its spreadsheet.
                 if code == 0 and wrote and Path(wrote).resolve().parent == apps_root().resolve():
                     _LAST_EXPORT = Path(wrote)
-                    yield _event(json.dumps({"path": wrote}), "result")
+                    yield _event(json.dumps({"path": wrote, "holds": holds}), "result")
                 yield _event(code, "done")
             finally:
                 if proc.poll() is None:

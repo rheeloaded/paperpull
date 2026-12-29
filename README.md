@@ -655,6 +655,25 @@ remembered in a cache beside the installs, so the first build of a big
 archive takes minutes and the next takes seconds. The panel's Spreadsheets
 page has this too, as Bank transactions, showing its progress.
 
+One login often holds several people's accounts. To export some of a
+provider's accounts and not the others, choose the provider in the panel
+and tick them, or name them on the command line.
+
+```
+python tools/export_transactions.py --root "C:\path\to\your\installs" --list-accounts
+python tools/export_transactions.py --root "C:\path\to\your\installs" --provider Chase --account "Checking 1111" --account "Savings 2222"
+```
+
+With none chosen, every account is taken, as before. The accounts go by
+the names your `account_aliases` give them, or else the ones the site
+does. A file of chosen accounts has them in its name, so it never replaces
+the full one, an Account Name column, and in Excel an Accounts sheet of what
+is in and what is not. The export also says which accounts it holds, how
+many statements each gave and which were left out. A statement goes in
+whole, so one that covers two accounts brings both. Statements with no
+account recorded are left out of a choice, with their number said, and can
+be chosen as "No account recorded".
+
 ## Naming your files your way
 
 Files are named `2026-03-09 Target Coffee Receipt.pdf` unless you say
@@ -1129,7 +1148,7 @@ and [SECURITY.md](SECURITY.md).
 - ✅ All **one hundred thirty** apps pass their tests, the one hundred three that are
   supported, the nineteen still waiting for a tester and the CIBC, MBNA,
   Progressive, Office Depot, Sam's Club, Rocket Mortgage, Huntington Bank and
-  1&1 shells, 71,555 of them
+  1&1 shells, 71,584 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).

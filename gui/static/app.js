@@ -2669,6 +2669,37 @@ async function loadTransactionProviders() {
   $('txnote').textContent = provs.length ? 'From the statement PDFs saved for ' + provs.map(p => p.provider).join(', ') + '.'
     : (d.reason || 'No statements saved yet. Get new documents from a bank or card first.');
   $('txbuild').disabled = !provs.length;
+  loadTransactionAccounts();
+}
+// The accounts of the one provider chosen (#404), none ticked, which takes
+// them all as a file of every provider does. The button waits for the
+// list, so a file is never made for a provider whose accounts are not shown.
+let TX_ACCOUNTS = 0;
+async function loadTransactionAccounts() {
+  const provider = $('txprovider').value, asked = ++TX_ACCOUNTS;
+  $('txaccounts').hidden = true; $('txaccountlist').innerHTML = ''; $('txaccountnote').textContent = '';
+  if (!provider) { if (!txes) $('txbuild').disabled = $('txprovider').options.length < 2; return; }
+  $('txbuild').disabled = true;
+  let d;
+  try { d = await (await fetch('/api/export/transactions/accounts?' + new URLSearchParams({provider}))).json(); }
+  catch (e) { d = {accounts: [], reason: 'PaperPull is not answering'}; }
+  if (asked !== TX_ACCOUNTS) return;
+  if (!txes) $('txbuild').disabled = false;
+  const accounts = d.accounts || [];
+  if (accounts.length > 1) {
+    $('txaccountlist').innerHTML = accounts.map(a => '<label class="checkline"><input type="checkbox" name="txaccount" value="' +
+      esc(a.account) + '">' + esc(a.account) + ' (' + many(a.pdfs, 'PDF') + ')</label>').join('');
+    $('txaccounts').hidden = false;
+    txAccountsSaid();
+  } else if (accounts.length && accounts[0].recorded) $('txaccountnote').textContent = 'Every statement is from ' + accounts[0].account + '.';
+  else if (accounts.length) $('txaccountnote').textContent = 'PaperPull has no account recorded for these statements, so the file takes them all.';
+  else $('txaccountnote').textContent = 'The accounts could not be read' + (d.reason ? ' (' + d.reason + ')' : '') + ', so the file takes every one.';
+}
+function txChosen() { return [...document.querySelectorAll('input[name=txaccount]:checked')].map(el => el.value); }
+function txAccountsSaid() {
+  const n = txChosen().length;
+  $('txaccountnote').textContent = n ? 'The file takes only the ' + (n === 1 ? 'account' : many(n, 'account')) + ' ticked, and its name says so.'
+    : 'With none ticked, the file takes every account.';
 }
 function fileDone(path, extra) {
   return '<div class="callout plain" style="padding:14px 16px">' + sv(P.file, 20) + '<div class="text"><b class="mono">' +
@@ -2684,21 +2715,29 @@ function buildTransactions() {
   $('txnow').textContent = 'Reading statements';
   $('txbuild').disabled = true;
   const q = new URLSearchParams({provider: $('txprovider').value, csv: asCsv ? '1' : ''});
-  let wrote = '';
+  for (const a of txChosen()) q.append('account', a);
+  let wrote = '', holds = [];
   txes = new EventSource('/api/export/transactions?' + q.toString());
   txes.onmessage = e => {
     log.textContent += e.data + '\n'; log.scrollTop = log.scrollHeight;
     const line = e.data.trim();
     if (line && !line.startsWith('$ ')) $('txnow').textContent = line.length > 90 ? line.slice(0, 90) + '…' : line;
   };
-  txes.addEventListener('result', e => { try { wrote = JSON.parse(e.data).path; } catch (x) { wrote = ''; } });
+  txes.addEventListener('result', e => { try { const r = JSON.parse(e.data); wrote = r.path; holds = r.holds || []; } catch (x) { wrote = ''; } });
   txes.addEventListener('done', e => {
     txes.close(); txes = null;
     $('txbuild').disabled = false; $('txstate').hidden = true;
     if (e.data !== '0') { log.textContent += '(ended with code ' + e.data + ')\n'; $('txdone').innerHTML = '<p class="hint bad">That did not finish. The technical details say why.</p>'; return; }
-    $('txdone').innerHTML = wrote ? fileDone(wrote, 'Made just now') : '';
+    $('txdone').innerHTML = wrote ? fileDone(wrote, 'Made just now') +
+      (holds.length ? '<ul class="hint" id="txholds">' + holds.map(h => '<li>' + esc(h) + '</li>').join('') + '</ul>' : '') : '';
   });
-  txes.onerror = () => { if (txes) { txes.close(); txes = null; } $('txbuild').disabled = false; $('txstate').hidden = true; };
+  // A request the panel refuses, an account gone since the page was drawn
+  // say, ends here too, so it is said rather than leaving no file unsaid.
+  txes.onerror = () => {
+    if (txes) { txes.close(); txes = null; }
+    $('txbuild').disabled = false; $('txstate').hidden = true;
+    $('txdone').innerHTML = '<p class="hint bad">The file was not made. Reload this page and try again.</p>';
+  };
 }
 async function buildSpreadsheet() {
   const asCsv = document.querySelector('input[name=xlfmt]:checked').value === 'csv';
@@ -3679,6 +3718,8 @@ document.addEventListener('change', e => {
   else if (t.id === 'bw-pick') brNote(bwPicked(), t.dataset.was, $('bw-note'));
   else if (t.id === 'hxfile') planHistory();
   else if (t.id === 'nmapp') loadNaming();
+  else if (t.id === 'txprovider') loadTransactionAccounts();
+  else if (t.name === 'txaccount') txAccountsSaid();
   else if (t.name === 'nmscope') { if (NM) { $('nmpattern').value = (nmScopeValue() === 'own' ? NM.own : '') || NM.shared || NM.default; nmFromText(); } }
   else if (t.id === 'nmsep' && NM_PARTS) { NM_PARTS.sep = t.value; nmToText(); }
   else if (t.id === 'nmdate' && NM_PARTS) { for (const p of NM_PARTS.parts) if (p.field === 'date') p.fmt = t.value; nmToText(); }
