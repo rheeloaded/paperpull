@@ -139,6 +139,25 @@ def _run(page, tmp_path, monkeypatch, *argv):
         return ("stopped", stop.code)
 
 
+@pytest.fixture
+def reasons(monkeypatch):
+    """The reason of every list stop made in the test. The run names only
+    the kind of a stop and never its text, so it is read here."""
+    made = []
+
+    def init(self, why=""):
+        made.append(why)
+        RuntimeError.__init__(self, why)
+    monkeypatch.setattr(site.ListStopped, "__init__", init, raising=False)
+    return made
+
+
+def _stopped_for(reasons, words, said):
+    assert any(words in why for why in reasons), reasons
+    assert "could not be read again whole (ListStopped)" in said
+    assert words not in said
+
+
 def _each_file_holds_its_own_pdf(tmp_path):
     """The files kept as saved, each checked to hold its own row's PDF. A
     file set aside in Manual Review is not one of them."""
@@ -204,7 +223,7 @@ def test_an_open_the_bank_finishes_late_is_saved_once_and_as_its_own(
 
 
 def test_a_second_download_of_one_open_stops_the_run_and_is_never_saved(
-        bank, tmp_path, monkeypatch, capsys):
+        bank, tmp_path, monkeypatch, capsys, reasons):
     """The second comes 300 ms after the first, well inside the settle, so
     which order the run meets them in does not matter."""
     page, _ = bank(twice=300, twice_row=0)
@@ -212,7 +231,7 @@ def test_a_second_download_of_one_open_stops_the_run_and_is_never_saved(
     assert result != 0
     assert not list((tmp_path / "out").rglob("*.pdf"))
     assert page.evaluate("window.opens") == 1
-    assert "no open was waiting for" in capsys.readouterr().out
+    _stopped_for(reasons, "no open was waiting for", capsys.readouterr().out)
 
 
 def _assert_copy_kept_nowhere(page, tmp_path, monkeypatch, capsys):
@@ -272,7 +291,7 @@ def test_a_late_copy_that_is_the_next_documents_only_download_is_never_saved(
 
 
 def test_a_held_open_that_lands_after_the_stop_never_reaches_resume(
-        bank, tmp_path, monkeypatch, capsys):
+        bank, tmp_path, monkeypatch, capsys, reasons):
     """B's held open is pressed again and saved, the run stops before C, and
     B's held open lands 11.5 s after approval, past the window the run waits
     for it after the second open. Resume must not take it for C (the round 3
@@ -281,7 +300,7 @@ def test_a_held_open_that_lands_after_the_stop_never_reaches_resume(
     page, _ = bank(held="held", late=11500, slow=3000)
     first = _run(page, tmp_path, monkeypatch, "--all", "--yes")
     assert first != 0
-    assert "may still send" in capsys.readouterr().out
+    _stopped_for(reasons, "may still send", capsys.readouterr().out)
     _run(page, tmp_path, monkeypatch, "--all", "--yes")
     _each_file_holds_its_own_pdf(tmp_path)
     assert "2026-11-01" in _completed(tmp_path)
@@ -289,7 +308,7 @@ def test_a_held_open_that_lands_after_the_stop_never_reaches_resume(
 
 
 def test_a_download_on_its_way_before_the_first_open_stops_the_run(
-        bank, tmp_path, monkeypatch, capsys):
+        bank, tmp_path, monkeypatch, capsys, reasons):
     """A download from before this run lands while the run listens before
     its first open. Nothing is opened or saved."""
     page, _ = bank()
@@ -298,11 +317,11 @@ def test_a_download_on_its_way_before_the_first_open_stops_the_run(
     assert result != 0
     assert page.evaluate("window.opens") == 0
     assert not list((tmp_path / "out").rglob("*.pdf"))
-    assert "no open was waiting for" in capsys.readouterr().out
+    _stopped_for(reasons, "no open was waiting for", capsys.readouterr().out)
 
 
 def test_an_open_dropped_for_the_prompt_is_opened_once_more_and_then_the_run_stops(
-        bank, tmp_path, monkeypatch, capsys):
+        bank, tmp_path, monkeypatch, capsys, reasons):
     """The bank drops the open that brought the prompt up and delivers on the
     next. The first open could still arrive, so the run takes no further row
     and stops as a list stop, and the next run takes the rest."""
@@ -311,7 +330,8 @@ def test_an_open_dropped_for_the_prompt_is_opened_once_more_and_then_the_run_sto
     # A list stop, not the exit of a session that ended (R3-M1).
     assert result not in (0, ("stopped", 2))
     out = capsys.readouterr().out
-    assert "may still send" in out and '"list_not_read": 1' in out
+    _stopped_for(reasons, "may still send", out)
+    assert '"list_not_read": 1' in out
     saved = _each_file_holds_its_own_pdf(tmp_path)
     assert [f.name[:10] for f in saved] == ["2026-11-02", "2026-11-03"]
     assert _run(page, tmp_path, monkeypatch, "--all", "--yes") == 0

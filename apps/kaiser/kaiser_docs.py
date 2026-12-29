@@ -452,10 +452,8 @@ class App:
             if not isinstance(stop, site.SessionExpired) and (
                     page is None or not site.looks_signed_out(page)):
                 self.write_failure("read my documents", "my documents did not answer")
-                # A browser's own message can quote the page, so only the
-                # list's fixed words are said.
-                said = str(stop) if isinstance(stop, site.ListStopped) else site.OPEN_BILL_LIST
-                print(f"Kaiser Permanente document discovery stopped. {said}")
+                print(f"Kaiser Permanente document discovery stopped ({type(stop).__name__}). "
+                      f"{site.OPEN_BILL_LIST}")
                 raise SystemExit(0)
             docs = None
         except pressing.Stop:
@@ -609,7 +607,7 @@ class App:
         log.info("Kaiser Permanente bill download stopped before the selected document was saved")
         self.write_failure("read my documents again", "my documents did not answer")
         listing.read_again_stopped(self, (
-            f"Kaiser Permanente bill download stopped. {stop}"))
+            f"Kaiser Permanente bill download stopped ({type(stop).__name__})."))
 
     def _known_pdfs(self) -> dict[str, Path]:
         """Find completed PDFs already saved by the connector, including earlier views."""

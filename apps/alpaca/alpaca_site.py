@@ -622,6 +622,8 @@ class Run:
         self.limit_s = limit_s
         self.first_navigation: Optional[float] = None
         self.counts: dict = {}
+        # Where a list too short to be called whole begins (ListTooShort).
+        self.list_start = ""
         # The run's own start date (--start-date or default_start_date), as
         # an ISO date, or None. The list must reach back to it (reaches_back).
         self.floor: Optional[str] = None
@@ -1315,6 +1317,7 @@ def collect_download_docs(page, run: Optional[Run] = None) -> List[RawDoc]:
         if not window_whole(opened.listed, today):
             raise WindowNotWhole()
         if not reaches_back(opened.listed, run.floor, today):
+            run.list_start = opened.listed.start
             raise ListTooShort(opened.listed.start)
         pages = cross_check(page, run, opened.listed.items, opened.state)
         # A second list answer that came while the rows were read means the

@@ -894,6 +894,8 @@ _TABS_GONE = ("the Postbox showed no account tabs where it showed them before. "
 _HOME_MOVED = ("the Postbox opens on another account than it did before, so no "
                "account is read as the first. If you renamed that account in ING, "
                "take ing-accounts.json out of the output folder and run this again")
+_HOME_TAKEN = "home_account_folder matches another account's folder"
+_HOME_WAS_THERE = "another account's folder matches an earlier home account folder"
 _NOT_TOLD = "which account tab is selected cannot be told"
 _SECTION_MIXED = "a row of account tabs also holds a link to a Postbox section"
 _TAB_WHY = {
@@ -926,6 +928,25 @@ def tab_stop_facts(why) -> dict:
     if not code:
         return {}
     return {"why": code, **_why_facts.get(str(why), _last_facts)}
+
+
+# What the person does about a stop only they can clear, by its reason.
+_NEXT_STEP = {
+    _TABS_GONE: ("The account tabs shown before are gone. When no account but your own is left in ING,",
+                 "take ing-accounts.json out of the output folder."),
+    _HOME_MOVED: ("The Postbox opens on another account than before. If you renamed that account in ING,",
+                  "take ing-accounts.json out of the output folder and run this again."),
+    _HOME_TAKEN: ("Another account in ING already has the folder home_account_folder names. Choose",
+                  "another name for it in the settings and run this again."),
+    _HOME_WAS_THERE: ("Another account's folder matches an earlier home_account_folder, which may still",
+                      "hold your own documents. Nothing is mixed into it."),
+}
+
+
+def next_step(stop) -> tuple:
+    """The fixed lines that say what to do about a stop, or () for one that
+    has no step of its own. Never the stop's text."""
+    return _NEXT_STEP.get(str(stop), ())
 
 
 def _noted(why: str) -> str:
@@ -2305,7 +2326,7 @@ def _all_rows(page, config: Optional[dict] = None, fresh: bool = False,
                 or key != _guarded_batch["key"]):
             raise ListStopped("cannot replace the complete listing during guarded downloads")
         if reserved.intersection(_listing.get("account_folders", ())):
-            raise ListStopped("another account's folder matches an earlier home account folder")
+            raise ListStopped(_HOME_WAS_THERE)
         return _guarded_batch["rows"]
     now = _time.monotonic()
     if (navigate and not fresh and _listing.get("rows") is not None
@@ -2343,9 +2364,9 @@ def _all_rows(page, config: Optional[dict] = None, fresh: bool = False,
                     if navigate else [""])
         if home_folder and any(tab and folder_key(tab_folder(tab)) == folder_key(home_folder)
                                for tab in accounts):
-            raise ListStopped("home_account_folder matches another account's folder")
+            raise ListStopped(_HOME_TAKEN)
         if any(tab and folder_key(tab_folder(tab)) in reserved for tab in accounts):
-            raise ListStopped("another account's folder matches an earlier home account folder")
+            raise ListStopped(_HOME_WAS_THERE)
         for tab in accounts:
             area = _read_area(page, source, config, navigate=navigate, scroll=navigate,
                               again=navigate, tab=tab, just_opened=navigate and not tab,

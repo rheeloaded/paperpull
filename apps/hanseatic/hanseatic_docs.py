@@ -116,6 +116,14 @@ class Document:
         return cls(**d)
 
 
+def _say_restore_access(e, then: str = "press Resume to carry on from where this stopped") -> None:
+    """What to do when the bank wants a sign-in or a verification, with the
+    kind of the stop and never its text."""
+    print(f"\n!! Hanseatic Bank is waiting for a sign-in or an approval ({type(e).__name__}), so the run")
+    print("   stopped here. Everything saved is kept. Complete it in the browser, then")
+    print(f"   {then}.")
+
+
 class App:
     _journal = None
     _requests = None
@@ -375,9 +383,11 @@ class App:
             raw = site.collect_documents(page, keep=scope.period_filter(self.args, self.config),
                                          config=self.config)
         except site.ListStopped as e:
-            listing.read_again_stopped(self, str(e))
+            listing.read_again_stopped(self, (
+                "The Hanseatic Bank Postbox could not be read whole (%s), so this run stops here."
+                % type(e).__name__))
         except site.SessionExpired as e:
-            print(f"\n!! {e}")
+            _say_restore_access(e)
             self.stats["session_expired"] = 1
             raise SystemExit(2) from e
         # Rows that nothing tells apart are taken by none, and the rest of
@@ -478,9 +488,11 @@ class App:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
             except site.ListStopped as e:
-                listing.read_again_stopped(self, str(e))
+                listing.read_again_stopped(self, (
+                    "The Hanseatic Bank Postbox could not be read again whole (%s), so this run stops here."
+                    % type(e).__name__))
             except site.SessionExpired as e:
-                print(f"\n!! {e}")
+                _say_restore_access(e)
                 self.stats["session_expired"] = 1
                 raise SystemExit(2) from e
             except pressing.Stop:
@@ -492,12 +504,12 @@ class App:
                 self.stats["failed"] += 1
             self._delay()
 
-    def _left_for_you(self, doc: Document, e: Exception) -> None:
+    def _left_for_you(self, doc: Document, why: str) -> None:
         """This one document is left with a note and the run goes on. A
         Resume lists nothing, so it is counted here."""
         if not getattr(self, "_listed", False):
             self.stats["alike"] = self.stats.get("alike", 0) + 1
-        print(f"  !! The Postbox entry dated {doc.date} {e}, so it is not "
+        print(f"  !! The Postbox entry dated {doc.date} {why}, so it is not "
               "opened. Save it by hand from the Postbox.")
 
     def download_one(self, page, doc: Document, filename: str):
@@ -518,7 +530,9 @@ class App:
                                            catcher=catcher)
         except site.LeftForYou as e:
             receipt_pdf.remove_unkept(out_path, missing_ok=True)
-            self._left_for_you(doc, e)
+            self._left_for_you(doc, "names an action rather than a document"
+                               if isinstance(e, site.LinkRefused) else
+                               "now has an entry beside it that looks the same")
             return
         except (Exception, KeyboardInterrupt):
             receipt_pdf.remove_unkept(out_path, missing_ok=True)
@@ -1010,7 +1024,7 @@ class App:
         try:
             site.await_approval(page)
         except site.SessionExpired as e:
-            print(f"\n!! {e}")
+            _say_restore_access(e, "record again")
             raise SystemExit(NOTHING_RECORDED) from e
         if record_session(page, site, self.paths.diagnostics,
                           provider='Hanseatic Bank',

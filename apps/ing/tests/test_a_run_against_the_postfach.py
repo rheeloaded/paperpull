@@ -279,11 +279,23 @@ class Home:
             code = docs.main(["--config", str(self.cfg), *flags])
         except SystemExit as stop:
             self.stopped, code = stop, stop.code
-        said = " ".join(self.capsys.readouterr().out.split())
+        said = self.said = " ".join(self.capsys.readouterr().out.split())
         assert self.bank.acted == []
         # Only the two lists are ever opened, by their own addresses.
         assert set(self.bank.gotos) <= {POSTBOX, ARCHIVE}
         return code, said
+
+    @property
+    def why(self) -> str:
+        """Why the list stopped the last run, read from the stop itself. The
+        run names only the kind of the stop and never its reason."""
+        at = self.stopped
+        while at is not None and not isinstance(at, site.ListStopped):
+            at = at.__context__
+        assert at is not None, "no list stop ended the run"
+        assert "(%s)" % type(at).__name__ in self.said
+        assert " ".join(str(at).split()) not in self.said
+        return str(at)
 
     def run_all(self, *flags):
         return self.run("--all", "--yes", *flags)
@@ -372,7 +384,8 @@ def test_discover_stops_when_a_statements_only_filter_replaces_the_rows(home, mo
             bank.lists["postbox"] = [statement("P1"), statement("P3", year=2020)]
 
     monkeypatch.setattr(bank, "expect_response", observe_filtered_rows)
-    assert "the filter changed during the manual read" in discover_stops(home)
+    discover_stops(home)
+    assert "the filter changed during the manual read" in home.why
 
 
 @pytest.mark.parametrize("when", ["shorter-only", "overlap", "during-row-read"])
@@ -554,7 +567,7 @@ def test_a_document_arriving_mid_run_moves_no_link_onto_its_neighbor(home):
     bank.after_first_fetch = lambda: bank.lists["postbox"].insert(0, tax("NEW", 2026))
     code, said = home.run_all()
     assert code == 0 and home.stopped is not None
-    assert not home.listed_whole() and "filtered list changed" in said, said
+    assert not home.listed_whole() and "filtered list changed" in home.why
     assert bank.fetched == ["P3"] and home.on_disk() == ["P3"]
     # A new discovery may safely continue. No completed document is fetched twice.
     code, said = home.run_all()
@@ -613,7 +626,7 @@ def test_a_document_with_no_date_this_app_reads_is_said_and_the_rest_saved(home)
 def test_a_list_where_no_document_has_a_date_this_app_reads_is_not_read(home):
     home.bank.lists["postbox"] = [dict(statement("H1", 2), date="Heute")]
     said = discover_stops(home)
-    assert "no document in the list carries a date this app can read" in said
+    assert "no document in the list carries a date this app can read" in home.why
 
 
 # -- the list is whole or it is not called whole --------------------------------
@@ -630,9 +643,9 @@ def test_a_list_not_read_whole_records_nothing_of_either_list(home, switch, word
     home.bank.lists["postbox"] = [statement("P1", 1)]
     home.bank.lists["archive"] = [statement("A1", 1, 2019)]
     getattr(home.bank, switch).add(area)
-    said = discover_stops(home)
+    discover_stops(home)
     where = "the Postbox archive" if area == "archive" else "the Postbox"
-    assert "!! The ING list could not be read whole, since %s %s" % (where, words) in said
+    assert "%s %s" % (where, words) in home.why
 
 
 def test_a_run_whose_list_is_not_read_whole_fetches_nothing(home):

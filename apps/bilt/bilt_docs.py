@@ -497,6 +497,18 @@ class App:
                 held.add(date)
         return held
 
+    def _read_list(self, page) -> tuple:
+        """What the site layer listed, and the kind of the stop that ended
+        the list early, "" when it was read to its end."""
+        try:
+            return site.collect_download_docs(page, self.run), ""
+        except site.SessionExpired:
+            self.session_ended()
+        except site.ListStopped as stop:
+            # What was listed is kept, and the listing stays noted as one
+            # that stopped, so neither this run nor a Resume calls it whole.
+            return stop.docs, type(stop).__name__
+
     def cmd_discover(self, quiet: bool = False) -> int:
         # A listing that stops on the way, however it stops, is noted as one
         # that stopped, for Resume (paperpull_core.listing).
@@ -510,15 +522,7 @@ class App:
         # tab of this run's own is opened there. Only "View balance summary" and
         # "View statements" are pressed.
         self.check_session(page)
-        stopped = None
-        try:
-            docs = site.collect_download_docs(page, self.run)
-        except site.SessionExpired:
-            self.session_ended()
-        except site.ListStopped as stop:
-            # What was listed is kept, and the listing stays noted as one
-            # that stopped, so neither this run nor a Resume calls it whole.
-            docs, stopped = stop.docs, stop
+        docs, stopped = self._read_list(page)
         kept = 0
         try:
             for r in docs:
@@ -528,10 +532,10 @@ class App:
             # An id a record holds under another date. That record stands as
             # it was, what was listed before it is kept, and the list stops
             # the same way.
-            stopped = stop
+            stopped = type(stop).__name__
         self.discovery.save()
-        if stopped is not None:
-            print(f"\n!! The Bilt statement list stopped partway, since {stopped}.")
+        if stopped:
+            print(f"\n!! The Bilt statement list stopped partway ({stopped}).")
             print(f"   The {kept} statement(s) listed before it stopped are kept,")
             print("   and this run stops rather than call the list read. Run it again.")
             self.write_failure("read the documents list", "the list stopped partway")

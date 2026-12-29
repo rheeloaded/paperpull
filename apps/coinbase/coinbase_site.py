@@ -871,7 +871,7 @@ def _get_json(page, url: str):
         raise RuntimeError("refusing to ask an address off the app's own list calls")
     resp = redirects.get(page.context.request, url, is_list_url, timeout=60000)
     if not resp.ok:
-        log.warning("%s answered %s", redact(url.split("?")[0]), resp.status)
+        log.warning("a tax list call answered %s", resp.status)
         return None
     try:
         # Never copied into the run past the limit (intake.json_of).

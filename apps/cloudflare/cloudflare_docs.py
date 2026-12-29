@@ -359,7 +359,8 @@ class App:
         except site.ListStopped as stop:
             self.write_failure("read the invoice list", "the invoice list did not answer",
                                stop=stop)
-            print(f"Cloudflare invoice discovery stopped. {stop}")
+            print(f"Cloudflare invoice discovery stopped ({type(stop).__name__}). Open Invoices and")
+            print("documents for your Cloudflare account in the browser, then run it again.")
             raise SystemExit(0)
         for r in docs:
             n_new += self._record_rawdoc(r, site.BILLING_URL)
@@ -515,7 +516,7 @@ class App:
         self.write_failure("read the invoices list again", "the invoices list did not answer",
                            stop=stop)
         listing.read_again_stopped(self, (
-            f"Cloudflare invoice download stopped. {stop}"))
+            f"Cloudflare invoice download stopped ({type(stop).__name__})."))
 
     # What a refusal of download_bill is recorded and said as, by
     # site.last_refusal(): the record's note, the failure file's step and

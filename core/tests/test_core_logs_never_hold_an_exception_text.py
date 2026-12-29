@@ -22,26 +22,6 @@ LOG_NAMES = {"log", "logger", "logging", "_log", "LOG"}
 
 # This list may only shrink. Drop an app as soon as the census is clear.
 APPS_STILL_LOGGING_EXCEPTIONS = {
-    "aliexpress",
-    "alpaca",
-    "amazonvisa",
-    "bbva",
-    "bestbuy",
-    "bilt",
-    "bwbank",
-    "cetera",
-    "chasebusiness",
-    "cloudflare",
-    "coinbase",
-    "consorsbank",
-    "direkt1822",
-    "dkb",
-    "fedex",
-    "firsthorizon",
-    "hanseatic",
-    "ing",
-    "irs",
-    "kaiser",
     "marcus",
     "marinwater",
     "mercury",
@@ -328,6 +308,36 @@ def test_apps_outside_the_list_keep_exception_text_out(app_offenders):
 def test_every_app_on_the_list_still_has_an_offending_line(app_offenders):
     stale = sorted(APPS_STILL_LOGGING_EXCEPTIONS - app_offenders.keys())
     assert not stale, "Drop these apps from the list: " + ", ".join(stale)
+
+
+# What an app names a stop or an error it hands to a function of its own, such
+# as list_changed(self, stop), where no except clause shows what it is.
+HANDED_ON = {"stop", "e", "exc", "err", "error"}
+
+
+def _logs_of_a_stop_handed_on(tree):
+    """Log calls that hold the text of a stop or an error the function took."""
+    for f in ast.walk(tree):
+        if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            took = {a.arg for a in [*f.args.posonlyargs, *f.args.args, *f.args.kwonlyargs]} & HANDED_ON
+            for c in _in_scope(f):
+                if isinstance(c, ast.Call) and _is_log_call(c) and any(
+                        _holds_bare(a, name) for a in _args_of(c) for name in took):
+                    yield c
+
+
+def test_no_cleared_app_logs_the_text_of_a_stop_it_was_handed():
+    lines = [f"{path.relative_to(APPS)}:{call.lineno}" for path in sorted(APPS.glob("*/*.py"))
+             if path.parent.name not in APPS_STILL_LOGGING_EXCEPTIONS
+             for call in _logs_of_a_stop_handed_on(ast.parse(path.read_text(encoding="utf-8")))]
+    assert not lines, "Use the exception kind on these lines:\n" + "\n".join(lines)
+
+
+@pytest.mark.parametrize("value, caught", [("stop", True), ("str(stop)", True),
+                                           ("type(stop).__name__", False)])
+def test_a_stop_handed_on_is_seen_in_a_log_call(value, caught):
+    tree = ast.parse("def list_changed(self, stop):\n    log.info('again: %%s', %s)\n" % value)
+    assert bool(list(_logs_of_a_stop_handed_on(tree))) is caught
 
 
 def test_no_core_log_call_is_handed_a_file_folder_or_address():

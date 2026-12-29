@@ -360,7 +360,8 @@ class App:
             raise SystemExit(0)
         except site.ListStopped as stop:
             self.write_failure("read the invoice list", "the invoice list did not answer")
-            print(f"AliExpress invoice discovery stopped. {stop}")
+            print(f"AliExpress invoice discovery stopped ({type(stop).__name__}). Look at the AliExpress")
+            print("window, wait a few minutes in case it is limiting requests, then run it again.")
             raise SystemExit(0)
         for r in docs:
             n_new += self._record_rawdoc(r, site.ORDERS_URL)
@@ -494,7 +495,7 @@ class App:
         log.info("AliExpress invoice download stopped before the selected document was saved")
         self.write_failure("read the invoices list again", "the invoices list did not answer")
         listing.read_again_stopped(self, (
-            f"AliExpress invoice download stopped. {stop}"))
+            f"AliExpress invoice download stopped ({type(stop).__name__})."))
 
     # What a refusal of download_bill is recorded and said as, by
     # site.last_refusal(): the record's note, the failure file's step and

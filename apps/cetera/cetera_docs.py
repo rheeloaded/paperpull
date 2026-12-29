@@ -488,11 +488,13 @@ class App:
         except site.ListStopped as stop:
             # What was listed is kept, and the listing stays noted as one
             # that stopped, so neither this run nor a Resume calls it whole.
-            for r in stop.docs:
-                self._record_rawdoc(r, site.BILLING_URL)
+            kept = 0
+            for read in stop.docs:
+                self._record_rawdoc(read, site.BILLING_URL)
+                kept += 1
             self.discovery.save()
-            print(f"\n!! The Cetera document list stopped partway, since {stop}.")
-            print(f"   The {len(stop.docs)} document(s) listed before it stopped are kept,")
+            print(f"\n!! The Cetera document list stopped partway ({type(stop).__name__}).")
+            print(f"   The {kept} document(s) listed before it stopped are kept,")
             print("   and this run stops rather than call the list read. Run it again.")
             self.write_failure("read the documents list", "the list stopped partway")
             raise SystemExit(1)
@@ -637,7 +639,7 @@ class App:
         document was sought. Nothing is recorded against the document, and
         the run leaves as one whose list did not end whole, which only a run
         that lists carries on from (listing.read_again_stopped)."""
-        log.info("the list could not be read again: %s", stop)
+        log.info("the list could not be read again: %s", type(stop).__name__)
         self.write_failure("read the documents list again", "the list changed or stopped")
         listing.read_again_stopped(self, (
             "The Cetera document list could not be read again, so this "

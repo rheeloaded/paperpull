@@ -60,6 +60,13 @@ All notable changes to PaperPull are recorded here. Versioning follows
   discount. When the items read do not add up to the subtotal on the receipt,
   the run says so and the Notes column gives both amounts. The PDFs, dates and
   totals were right and do not change, and neither do receipts already saved.
+- **Twenty more apps keep an error's own text out of their logs and messages
+  (#308).** AliExpress, Alpaca, Amazon Visa, BBVA, Best Buy, Bilt, BW-Bank,
+  Cetera, Chase business, Cloudflare, Coinbase, Consorsbank, 1822direkt, DKB,
+  FedEx, First Horizon, Hanseatic Bank, ING, the IRS and Kaiser Permanente say
+  that a list stopped, how many documents were kept and what to do next, and
+  name only the kind of the error. An error's text can carry a file path, an
+  address or a page's words, and a log can be shared.
 
 ## [0.83.0] - 2026-12-27
 

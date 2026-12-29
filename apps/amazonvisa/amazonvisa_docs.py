@@ -465,7 +465,7 @@ class App:
             # Nothing of this listing is recorded, and the listing stays
             # noted as one that stopped, so neither this run nor a Resume
             # calls it whole.
-            print(f"\n!! The Amazon Visa list could not be read whole, since {stop}.")
+            print(f"\n!! The Amazon Visa list could not be read whole ({type(stop).__name__}).")
             print("   Nothing from this listing is recorded, and this run stops rather than")
             print("   call the list read. Look at the browser window, then run it again.")
             self.write_failure("read the documents list", "the list stopped partway")
@@ -635,7 +635,8 @@ class App:
                  failure.error_kind(stop))
         self.write_failure("read the documents list again", "the list stopped partway")
         listing.read_again_stopped(self, (
-            "The Amazon Visa list could not be read again whole (%s), so this run stops here." % stop))
+            "The Amazon Visa list could not be read again whole (%s), so this run stops here."
+            % type(stop).__name__))
 
     def download_one(self, page, doc: Document, filename: str):
         """Download one document PDF straight to its final path.

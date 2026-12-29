@@ -1623,7 +1623,7 @@ def _catch_statement(page, run: Run, target: Target, out_path: Path,
     _still_on_bilt(page)
     why = bind(data, target, out_path, trace, own_files)
     if why:
-        log.info("the PDF of the statement dated %s was not kept: %s", target.date, why)
+        log.info("the PDF of a statement was not kept: %s", why)
         raise _stop("The statement's PDF was not kept, since %s." % why, "the pdf is not this statement")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     shared_folder.write_bytes(out_path, data)
