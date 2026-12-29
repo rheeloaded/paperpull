@@ -146,6 +146,52 @@ def test_a_map_that_is_no_mapping_stops_the_run(tmp_path, raw):
         stopped.value)
 
 
+# -- set once for every provider --------------------------------------------------------
+
+def test_the_shared_names_name_a_kind_when_the_config_has_none_of_its_own(tmp_path, capsys):
+    cfg = load(tmp_path, shared_kind_aliases=GERMAN)
+    assert named("Statement").startswith("Kontoauszüge/")
+    assert cfg["shared_kind_aliases"] == GERMAN and "kind_aliases" not in cfg
+    assert capsys.readouterr().out == ""
+
+
+def test_a_providers_own_names_win_over_the_shared_ones_whole(tmp_path):
+    """Never mixed, so the kind the own map leaves out keeps its usual name,
+    and no kind of one map can end up with the name of a kind of the other."""
+    load(tmp_path, {"Statement": "Steuerbescheinigungen"}, shared_kind_aliases=GERMAN)
+    assert named("Statement").startswith("Steuerbescheinigungen/")
+    assert named("Tax Document").startswith("Tax Document/")
+
+
+@pytest.mark.parametrize("own", [{}, None])
+def test_an_empty_map_of_its_own_is_none(tmp_path, own):
+    load(tmp_path, shared_kind_aliases=GERMAN, kind_aliases=own)
+    assert named("Statement").startswith("Kontoauszüge/")
+
+
+@pytest.mark.parametrize("kinds,entry,why", REFUSED)
+def test_shared_names_that_cannot_be_used_stop_the_run_by_their_setting(
+        tmp_path, kinds, entry, why):
+    with pytest.raises(SystemExit) as stopped:
+        load(tmp_path, shared_kind_aliases=kinds)
+    said = str(stopped.value)
+    assert ("Entry %d of shared_kind_aliases in config.json" % entry) in said, said
+    assert naming.kind_aliases() == {}
+
+
+def test_a_refused_own_map_stops_the_run_and_never_takes_the_shared_names(tmp_path):
+    with pytest.raises(SystemExit) as stopped:
+        load(tmp_path, {"Statement": "Be/lege"}, shared_kind_aliases=GERMAN)
+    assert "Entry 1 of kind_aliases in config.json" in str(stopped.value)
+    assert naming.kind_aliases() == {}
+
+
+def test_a_shared_name_off_one_line_stops_the_run_by_its_place(tmp_path):
+    with pytest.raises(SystemExit) as stopped:
+        load(tmp_path, shared_kind_aliases={"Statement": "Kon\nto"})
+    assert "Entry 1 of shared_kind_aliases in config.json holds a line break" in str(stopped.value)
+
+
 def test_one_kind_written_twice_with_one_name_is_taken(tmp_path, capsys):
     load(tmp_path, {"Statement": "Belege", "statement ": "Belege"})
     assert named("Statement").startswith("Belege/")
@@ -202,6 +248,17 @@ def test_the_kind_names_travel_with_the_naming_pattern(tmp_path):
     assert exported["kind_aliases"] == GERMAN
     assert migrate.settings_to_apply(install, {}, exported, check_pattern=naming.check) == {
         "kind_aliases": GERMAN, "filename_pattern": PATTERN}
+
+
+def test_the_shared_kind_names_travel_and_one_a_run_would_refuse_does_not(tmp_path):
+    migrate = _tool("migrate")
+    install = _install(tmp_path)
+    exported = migrate.settings_of(install, {"shared_kind_aliases": GERMAN})
+    assert migrate.settings_to_apply(install, {}, exported) == {"shared_kind_aliases": GERMAN}
+    left_out = []
+    assert migrate.settings_to_apply(
+        install, {}, {"shared_kind_aliases": {"Statement": "Be/lege"}}, left_out=left_out) == {}
+    assert left_out == ["shared_kind_aliases"]
 
 
 @pytest.mark.parametrize("kinds", [{"Statement": "Belege", "Tax Document": "belege"},

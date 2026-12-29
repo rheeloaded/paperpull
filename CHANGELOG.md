@@ -11,6 +11,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Added
 
+- **Your own names for the kinds of document, set once for every provider
+  (#300, thanks @MelleD).** The File names page has a box for each kind,
+  `Kontoauszüge` for `Statement` say, and saves the names for every provider
+  or only the one chosen. They are written to each config.json as
+  `shared_kind_aliases`, and a provider's own `kind_aliases` still wins. The
+  preview shows them before they are saved. Saving renames nothing, and the
+  files already saved change only through the Rename preview the page offers
+  afterwards.
 - **Bank transactions can take some of a provider's accounts (#404, thanks
   @tobintax).** Choose one provider on the Spreadsheets page and tick the
   accounts to export, or name them with `--account` on the command line, where

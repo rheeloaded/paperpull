@@ -350,6 +350,9 @@ ROUTES = {
     ("POST", "/api/naming/save"): dict(body={"app": SHOP, "scope": "own",
                                              "pattern": "{date} {provider}"},
                                        desktop="changes", server="changes"),
+    ("POST", "/api/naming/kinds"): dict(body={"app": SHOP, "scope": "shared",
+                                              "kinds": {"Receipt": "Beleg"}},
+                                        desktop="changes", server="changes"),
     ("GET", "/api/documents"): dict(ask="/api/documents?app=Shop%20Receipts",
                                     desktop="reads", server="reads"),
     # A folder inside the data folder, which the server takes too.

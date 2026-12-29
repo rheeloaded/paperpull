@@ -2840,7 +2840,9 @@ function openNames() {
   loadNaming();
 }
 function nmScopeValue() { return document.querySelector('input[name=nmscope]:checked').value; }
-async function loadNaming() {
+// keep leaves kind names typed and not saved yet as they are, for a reload
+// after the pattern beside them was saved.
+async function loadNaming(keep) {
   const app = $('nmapp').value;
   if (!app) return;
   let d;
@@ -2857,7 +2859,67 @@ async function loadNaming() {
   document.querySelector('input[name=nmscope][value=' + (d.own ? 'own' : 'shared') + ']').checked = true;
   $('nmpattern').value = d.own || d.shared || d.default;
   $('nmnote').textContent = '';
+  if (!keep || !NMK_TYPED) {
+    $('nmkownlabel').textContent = 'Only ' + d.provider;
+    document.querySelector('input[name=nmkscope][value=' + (d.kinds.own.length ? 'own' : 'shared') + ']').checked = true;
+    $('nmknote').textContent = '';
+    nmkFill();
+  }
   nmFromText();
+}
+// Your own names for each kind (#300). NMK holds [kind, name] in the order
+// shown, and NMK_TYPED says they hold something not saved yet, which the
+// preview then shows. Until then it reads the saved names, as a run does.
+let NMK = [], NMK_TYPED = false;
+const nmkKey = kind => kind.normalize('NFC').split(/\s+/).filter(Boolean).join(' ').toLowerCase();
+function nmkScope() { return document.querySelector('input[name=nmkscope]:checked').value; }
+function nmkFill() {
+  const own = nmkScope() === 'own';
+  const from = own && NM.kinds.own.length ? NM.kinds.own : NM.kinds.shared;
+  const names = new Map(from.map(([k, v]) => [nmkKey(k), v]));
+  NMK = NM.kinds.known.map(k => [k, names.get(nmkKey(k)) || '']);
+  NMK_TYPED = false;
+  const has = NM.kinds.own.length > 0;
+  $('nmkwins').hidden = !own && !has;
+  $('nmkwins').textContent = own
+    ? 'These are used for ' + NM.provider + ' instead of the names every provider shares. Empty them all to go back to those. ' +
+      'To keep every usual name here, type one of them as it is.'
+    : NM.provider + ' has names of its own, which win over these.';
+  nmkRender();
+}
+function nmkRender() {
+  $('nmkrows').innerHTML = NMK.map(([k, v], i) => '<label class="field">' + esc(k) +
+    '<input type="text" autocomplete="off" spellcheck="false" data-nmk="' + i + '" value="' + esc(v) + '" placeholder="' + esc(k) + '"></label>').join('');
+}
+function nmkAdd() {
+  const kind = $('nmknew').value.trim();
+  if (!kind) { $('nmknew').focus(); return; }
+  let i = NMK.findIndex(([k]) => nmkKey(k) === nmkKey(kind));
+  if (i < 0) { NMK.push([kind, '']); i = NMK.length - 1; nmkRender(); }
+  $('nmknew').value = '';
+  document.querySelector('[data-nmk="' + i + '"]').focus();
+}
+async function nmkSave() {
+  if (NM_RENAMING) { $('nmknote').textContent = NM_WAIT; return; }
+  const app = $('nmapp').value;
+  let r, d;
+  try {
+    r = await fetch('/api/naming/kinds', {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({app, scope: nmkScope(), kinds: Object.fromEntries(NMK)})});
+    d = await r.json();
+  } catch (e) { $('nmknote').textContent = 'PaperPull is not answering. Check that it is still running, then reload this page.'; return; }
+  if (!r.ok) { $('nmknote').textContent = d.detail || 'Not saved. Reload the page and try again.'; return; }
+  if (d.changed.length) nmOffer(d.changed);
+  let fresh;
+  try { fresh = await (await fetch('/api/naming?app=' + encodeURIComponent(app))).json(); } catch (e) { fresh = null; }
+  if (fresh && fresh.available && $('nmapp').value === app) {
+    // Only the kind names, so a pattern being written beside them stays.
+    NM.kinds = fresh.kinds;
+    nmkFill();
+    nmChanged();
+  }
+  $('nmknote').textContent = d.written ? 'Saved. New downloads use them.' : 'Nothing to change.';
 }
 function nmFromText() {
   const parsed = nmParse($('nmpattern').value);
@@ -2935,7 +2997,8 @@ async function nmPreview() {
   try {
     d = await (await fetch('/api/naming/preview', {method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({app: $('nmapp').value, pattern})})).json();
+      body: JSON.stringify({app: $('nmapp').value, pattern,
+        ...(NMK_TYPED ? {kinds: Object.fromEntries(NMK), kinds_scope: nmkScope()} : {})})})).json();
   } catch (e) { return; }
   const pr = $('nmproblem');
   pr.hidden = !d.problem;
@@ -2952,6 +3015,7 @@ async function nmPreview() {
       esc(n.new) + '</td></tr>').join('') + '</tbody></table>';
 }
 async function nmSave() {
+  if (NM_RENAMING) { $('nmnote').textContent = NM_WAIT; return; }
   let r, d;
   try {
     r = await fetch('/api/naming/save', {method: 'POST',
@@ -2961,15 +3025,22 @@ async function nmSave() {
     d = await r.json();
   } catch (e) { $('nmnote').textContent = 'PaperPull is not answering. Check that it is still running, then reload this page.'; return; }
   if (!r.ok) { $('nmnote').textContent = d.detail || 'Not saved. Reload the page and try again.'; return; }
-  await loadNaming();
+  await loadNaming(true);
   $('nmnote').textContent = d.written ? 'Saved. New downloads use it.' : 'Nothing to change.';
   if (d.changed && d.changed.length) nmOffer(d.changed);
 }
 // The offer to bring files already on disk into line, one app and one
 // account at a time, through the app's own --rename. Renaming is never
 // offered until a preview of the same apps has finished cleanly.
-let NM_OFFER = null, NM_PREVIEWED = false;
+// A save while files are being renamed would name the rest in a way no
+// preview showed, so it waits (NM_RENAMING). A save during a preview, or
+// before Rename, makes a new offer, which has to be previewed again.
+let NM_OFFER = null, NM_PREVIEWED = false, NM_RENAMING = false, NM_RENAMED = false;
+const NM_WAIT = 'Wait for the rename to finish, then save.';
 function nmOffer(apps) {
+  // Two saves in a row, a pattern and the kind names, are one offer.
+  if (apps && NM_OFFER && !NM_RENAMED) apps = [...new Set([...NM_OFFER, ...apps])];
+  NM_RENAMED = false;
   NM_OFFER = apps; NM_PREVIEWED = false;
   $('nmoffer').hidden = !apps;
   if (!apps) return;
@@ -2998,11 +3069,18 @@ function nmRename(apply) {
   log.textContent = ''; log.hidden = false;
   $('nmprevbtn').disabled = true; $('nmapplybtn').disabled = true;
   let i = 0, proposed = false;
+  const offer = NM_OFFER;
+  NM_RENAMING = apply;
   const next = (code) => {
+    if (!apply && NM_OFFER && NM_OFFER !== offer) {
+      $('nmofferstate').textContent = 'The names changed during this preview. Preview again.';
+      return;
+    }
     if (code !== undefined && code !== '0') {
       $('nmofferstate').textContent = 'Stopped at ' + providerName(pairs[i - 1][0]) + (pairs[i - 1][1] === 'primary' ? '' : ', ' + pairs[i - 1][1]) +
         ', which did not finish. The list below says why.';
       $('nmprevbtn').disabled = false;
+      NM_RENAMING = false;
       return;
     }
     // A preview can finish successfully with no files to rename.
@@ -3012,7 +3090,8 @@ function nmRename(apply) {
     if (i >= pairs.length) {
       if (apply) {
         $('nmofferstate').textContent = 'Renamed. The list below names each file.';
-        loadNaming();
+        NM_RENAMING = false; NM_RENAMED = true;
+        loadNaming(true);
       } else {
         NM_PREVIEWED = proposed;
         $('nmapplybtn').disabled = !NM_PREVIEWED; $('nmprevbtn').disabled = false;
@@ -3028,6 +3107,7 @@ function nmRename(apply) {
     if (!startRun(r, action, {stay: true, sink: 'nmlog', append: true, onDone: next})) {
       $('nmofferstate').textContent = 'Wait for the run going now to finish first.';
       $('nmprevbtn').disabled = false;
+      NM_RENAMING = false;
     }
   };
   $('nmofferstate').textContent = apply ? 'Renaming…' : 'Previewing…';
@@ -3670,6 +3750,8 @@ const DO = {
   'nm-save': () => nmSave(),
   'nm-default': () => { $('nmpattern').value = NM ? NM.default : ''; nmFromText(); },
   'nm-clear': () => { $('nmpattern').value = ''; NM_PARTS = {parts: [], sep: $('nmsep').value || ' '}; renderParts(); $('nmtext').open = true; $('nmpattern').focus(); nmChanged(); },
+  'nmk-add': () => nmkAdd(),
+  'nmk-save': () => nmkSave(),
   'nm-add': el => openPicklist(el),
   'nm-pick': el => nmPick(el.dataset.field),
   'nm-remove': el => { NM_PARTS.parts.splice(+el.dataset.i, 1); nmToText(); },
@@ -3721,12 +3803,14 @@ document.addEventListener('change', e => {
   else if (t.id === 'txprovider') loadTransactionAccounts();
   else if (t.name === 'txaccount') txAccountsSaid();
   else if (t.name === 'nmscope') { if (NM) { $('nmpattern').value = (nmScopeValue() === 'own' ? NM.own : '') || NM.shared || NM.default; nmFromText(); } }
+  else if (t.name === 'nmkscope') { if (NM) { nmkFill(); nmChanged(); } }
   else if (t.id === 'nmsep' && NM_PARTS) { NM_PARTS.sep = t.value; nmToText(); }
   else if (t.id === 'nmdate' && NM_PARTS) { for (const p of NM_PARTS.parts) if (p.field === 'date') p.fmt = t.value; nmToText(); }
 });
 document.addEventListener('input', e => {
   if (e.target.id === 'w-search') { W.search = e.target.value; renderTiles(); }
   else if (e.target.id === 'h-find') applyFind();
+  else if (e.target.dataset && e.target.dataset.nmk) { NMK[+e.target.dataset.nmk][1] = e.target.value; NMK_TYPED = true; nmChanged(); }
   else if (e.target.id === 'nmpattern') { NM_PARTS = nmParse(e.target.value); $('nmtextonly').hidden = Boolean(NM_PARTS) || !e.target.value;
     $('nmsep').disabled = $('nmdate').disabled = !NM_PARTS; renderParts(); nmChanged(); }
 });
