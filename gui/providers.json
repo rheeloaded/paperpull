@@ -9,6 +9,7 @@
     "insurance": "Insurance and health"
   },
   "providers": {
+    "expressscripts": {"gets": "Prescription claims", "group": "insurance", "tested": false, "note": "Each prescription claim's details, one person's account"},
     "welcomelink": {"gets": "HOA statements", "group": "bills", "tested": false, "note": "HOA e-Statements for FirstService Residential, Brown Community Management and others"},
     "municipalonlinepayments": {"gets": "Utility bills", "group": "bills", "tested": false, "note": "Set base_url in config.json to your city's portal address, then open Transactions"},
     "aafmaa": {"gets": "Annual statements, policy and insurance documents", "group": "insurance"},

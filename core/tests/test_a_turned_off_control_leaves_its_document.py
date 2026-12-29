@@ -57,6 +57,12 @@ HELPERS = {"press_once", "click", "check", "click_when_clear"}
 # many presses there are of that, so another press added beside one is not
 # taken for it.
 STOPS = {
+    ("expressscripts", "_press_page", "click", "open the claims"): (1,
+        "a page number under Claim History reaches the claims every document is taken from, "
+        "so a turned off one there would leave every claim on the pages after it"),
+    ("expressscripts", "open_claim", "click", "open a claim"): (1,
+        "a claim's View claim details is the only control that opens its details, and it "
+        "was never seen turned off, so one that is stops the run rather than guess"),
     ("santanderus", "_turn", "click_when_clear", "page the table"): (1,
         "the page arrow of the bank list, read as turned on before it is pressed, reaches "
         "the rows of every other page, so a turned off one would leave every document there"),
