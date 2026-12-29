@@ -329,6 +329,32 @@ now. Capitals and the spaces around and between its words do not count.
 }
 ```
 
+The names can be set once for every provider. On the **File names** page,
+**Your own names for each kind** has a box for each kind, and **Every
+provider** or **Only** the one chosen. A box left empty keeps the usual
+name. The preview above shows the names while they are typed. **Save these
+names** writes them to every account's config.json as
+`"shared_kind_aliases"`, receipts and statements providers alike, or to
+the chosen provider's as `"kind_aliases"`, with a copy of each config it
+changes in that app's `Backups` folder first. Both hold the same kind of
+map, and everything below is true of both.
+
+* **A provider's own names win over the shared ones,** as its own
+  `filename_pattern` does. They win whole. A kind its own map leaves out
+  keeps its usual name and does not take the shared one, since two maps
+  mixed could give two kinds one name. Emptying every box under **Only**
+  the provider takes its own map out, and the shared names are used
+  again. An own map that cannot be used stops the run, and the shared
+  names are not used in its place.
+* **Saving renames nothing.** The page then offers the same **1. Preview**
+  and **2. Rename** as after a pattern is saved, for the providers whose
+  names the save changed, and a provider with names of its own is left out
+  of a shared change. Another save, during the preview or after it, needs a
+  new preview before **2. Rename** is offered, and nothing can be saved
+  there while files are being renamed.
+* **A provider set up later does not have the shared names yet,** nor a
+  shared pattern. Open the page on a provider that has them and press
+  **Save these names** again, and the new one gets them.
 * **Only the name changes.** The records keep the kind as the app knows
   it, so adding or changing a name never downloads a document again, and
   **Rename** moves the files already saved to their new names and
@@ -352,7 +378,7 @@ now. Capitals and the spaces around and between its words do not count.
   misread. Login and the Support report still run, without the map, and
   say so.
 * **The map travels with the file naming pattern.** Import history
-  carries it, and only a map a run there would use whole. Unlike
+  carries both maps, and only one a run there would use whole. Unlike
   `account_aliases`, a person added with Add a person keeps it, since it
   names no account of anyone's. The File names preview shows each name.
 * **What a shared failure file or recording keeps of a name.** A word of

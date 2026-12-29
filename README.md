@@ -750,7 +750,8 @@ file naming pattern, `Blue Card 1111` for a site's `Blue Card (...1111)`
 say, and Rename moves the files saved before, see
 [file naming](docs/file-naming.md#a-name-of-your-own-for-each-account).
 `"kind_aliases"` does the same for the kind `{kind}` writes,
-`Kontoauszüge` for `Statement` say, see
+`Kontoauszüge` for `Statement` say, and the File names page sets those names
+once for every provider, see
 [file naming](docs/file-naming.md#a-name-of-your-own-for-each-kind).
 
 ## Moving to another computer
