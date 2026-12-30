@@ -50,6 +50,13 @@ list, carried on through a listing that stops and through a scoped one, so
 the panel can say when a provider was last checked. A Resume reads no list,
 and a Verify or a Rename reads none either, so none of them is a check, and
 a card that said "checked" after one said something nobody had done (#148).
+
+A site can show its list for a period its holder chooses, so a list read
+whole at one year is not the whole list once ten are chosen. An app that can
+tell which period its list covered says so with covers() before
+read_whole(), and the note keeps it as that of the last whole list, through
+a listing that stops and a scoped one. Its Resume compares last_period()
+with what the site shows now. An app that never says one notes none (#378).
 """
 from __future__ import annotations
 
@@ -89,6 +96,9 @@ NAMES_FILE = "account-names.json"
 # How many listings read whole say such a name before it counts as known.
 TIMES_SAID = 3
 
+# In the note, the period the last whole list covered, in the app's own words.
+PERIOD = "period"
+
 log = logging.getLogger(__name__)
 
 
@@ -127,6 +137,30 @@ def _whole_at(app):
         return whole_at(json.loads(app.paths.last_listing.read_text(encoding="utf-8")))
     except Exception:
         return None
+
+
+def covers(app, period: str) -> None:
+    """The list being read covers this period, a fixed word of the app's
+    own. Said before read_whole(), which writes it down."""
+    app._listing_period = period
+
+
+def last_period(app) -> str:
+    """The period the last whole list covered, or "" when that was never
+    noted. A listing that stopped since does not take it away, so a note of
+    one still says what its app can compare with."""
+    try:
+        got = whole_json(json.loads(app.paths.last_listing.read_text(encoding="utf-8")))
+    except Exception:
+        return ""
+    period = got.get(PERIOD) if isinstance(got, dict) else None
+    return period if isinstance(period, str) else ""
+
+
+def _kept_period(app) -> dict:
+    """The note's period to carry into the next note, nothing without one."""
+    period = last_period(app)
+    return {PERIOD: period} if period else {}
 
 
 def _old_mark(app):
@@ -201,9 +235,11 @@ def started(app) -> None:
     try:
         app._listing_before = _NOT_STARTED
         app._listing_partial = False
+        app._listing_period = ""
     except Exception:
         pass
-    if _note(app, False, before=before, scoped=_listing_scoped(app), **{WHOLE_AT: _whole_at(app)}):
+    if _note(app, False, before=before, scoped=_listing_scoped(app),
+             **{WHOLE_AT: _whole_at(app)}, **_kept_period(app)):
         try:
             app._listing_before = before
         except Exception:
@@ -229,14 +265,18 @@ def read_whole(app) -> None:
     _say_new_unaliased(unaliased)
     if not _listing_scoped(app):
         at = now_iso()
-        _write(app, {"complete": True, "at": at, WHOLE_AT: at})
+        note = {"complete": True, "at": at, WHOLE_AT: at}
+        period = getattr(app, "_listing_period", "")
+        if period:
+            note[PERIOD] = period
+        _write(app, note)
         return
     before = getattr(app, "_listing_before", _NOT_STARTED)
     if before is _NOT_STARTED:
         return
     app._listing_before = _NOT_STARTED
     if isinstance(before, bool):
-        _note(app, before, **{WHOLE_AT: _whole_at(app)})
+        _note(app, before, **{WHOLE_AT: _whole_at(app)}, **_kept_period(app))
         return
     if getattr(app, "listing_scope_flags", ()):
         _note(app, False, scoped=True, before=None, scope_digest=_scope_digest(app))
@@ -649,11 +689,15 @@ def say_waiting(waiting: int) -> None:
         print(f"{waiting} {noun} left for another run because of the document limit.")
 
 
-def resume(app, remaining, process, noun: str = "documents", *, waiting: int = 0) -> None:
+def resume(app, remaining, process, noun: str = "documents", *, waiting: int = 0,
+           cut_short=None) -> None:
     """Resume, carrying on with `remaining`, the documents in scope that the
     last lists hold and that are not done, by handing them to `process`.
-    `waiting` counts the documents left out by this run's limit."""
-    cut_short = before_resume(app, noun)
+    `waiting` counts the documents left out by this run's limit.
+    `cut_short` is what before_resume() answered, from an app that asked it
+    itself and has read no list since, so that it is not said twice."""
+    if cut_short is None:
+        cut_short = before_resume(app, noun)
     if not remaining and not cut_short and not waiting:
         # Not "saved", since a document done with may be one set aside for a
         # look or one the provider had no file for.

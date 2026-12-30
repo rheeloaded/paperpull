@@ -26,6 +26,13 @@ All notable changes to PaperPull are recorded here. Versioning follows
   them where set. The file has the accounts in its name, so it never replaces the
   full one, and the export says which accounts it holds, how much each gave and
   what was left out. With none chosen, the file takes every account, as before.
+- **ING's Resume notices when you switch the Postbox to ten years (#378, thanks
+  @dasHorst99).** A list read to its end now notes whether it covered one year
+  or ten, as ING's own period control showed it. When you have applied another
+  period since, Resume reads the lists again before it calls anything complete,
+  also after a run that stopped while listing and for a list from before this
+  was noted. PaperPull only reads the control. You still choose the period and
+  press Apply yourself.
 
 ### Fixed
 

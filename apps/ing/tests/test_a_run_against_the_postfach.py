@@ -138,6 +138,7 @@ class Bank(SupervisedPage):
             return self.list_session.navigate(url)
         self.gotos.append(url)
         self.version += 1
+        self.reset_period()
         self.url = url
         if url in LISTS.values():
             self.filtered.discard(site._list_area(url))
@@ -160,7 +161,7 @@ class Bank(SupervisedPage):
         return _Locator(self, selector)
 
     def evaluate(self, js, arg=None):
-        if js in ("() => performance.timeOrigin", site._FILTER_STATE_JS):
+        if js in ("() => performance.timeOrigin", site._FILTER_STATE_JS, site._PERIOD_JS):
             return self.supervised_evaluate(js, arg)
         if isinstance(arg, dict) and "rowSelectors" in arg:
             return self._rows()

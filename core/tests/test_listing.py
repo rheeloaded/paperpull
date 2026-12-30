@@ -49,6 +49,69 @@ def test_a_listing_that_starts_again_is_stopped_again_until_it_ends(tmp_path):
     assert listing.last(app) == listing.STOPPED
 
 
+def _noted(app) -> dict:
+    return json.loads(app.paths.last_listing.read_text(encoding="utf-8"))
+
+
+def test_the_period_of_the_last_whole_list_is_kept_through_stops_and_scopes(tmp_path):
+    app = _app(tmp_path)
+    assert listing.last_period(app) == ""
+    listing.started(app)
+    listing.covers(app, "one_year")
+    assert listing.last_period(app) == "", "a list still being read covers nothing yet"
+    listing.read_whole(app)
+    assert listing.last_period(app) == "one_year"
+    # Two listings that stop, the second after it said a period.
+    listing.started(app)
+    listing.started(app)
+    listing.covers(app, "ten_years")
+    assert listing.last(app) == listing.STOPPED and listing.last_period(app) == "one_year"
+    # A scoped one read whole says nothing of the whole list.
+    app.args = SimpleNamespace(year=2025)
+    listing.started(app)
+    listing.covers(app, "ten_years")
+    listing.read_whole(app)
+    assert listing.last(app) == listing.STOPPED and listing.last_period(app) == "one_year"
+    app.args = None
+    listing.started(app)
+    listing.covers(app, "ten_years")
+    listing.read_whole(app)
+    assert listing.last(app) == listing.COMPLETE and listing.last_period(app) == "ten_years"
+
+
+def test_an_app_that_says_no_period_notes_none(tmp_path):
+    app = _app(tmp_path)
+    listing.started(app)
+    assert "period" not in _noted(app)
+    listing.read_whole(app)
+    assert set(_noted(app)) == {"complete", "at", "whole_at"}
+    # Nor is an earlier whole list's taken for this one's.
+    listing.started(app)
+    listing.covers(app, "one_year")
+    listing.read_whole(app)
+    listing.started(app)
+    listing.read_whole(app)
+    assert listing.last_period(app) == ""
+
+
+@pytest.mark.parametrize("body", ["", "not json", "[]", "null", "{}", '{"period": 10}'])
+def test_a_period_that_cannot_be_read_is_none(tmp_path, body):
+    app = _app(tmp_path)
+    app.paths.last_listing.parent.mkdir(parents=True)
+    app.paths.last_listing.write_text(body, encoding="utf-8")
+    assert listing.last_period(app) == ""
+
+
+def test_what_a_stopped_listing_means_is_said_once_by_an_app_that_asked_first(tmp_path, capsys):
+    app = _app(tmp_path, known=["a"])
+    listing.started(app)
+    cut_short = listing.before_resume(app)
+    assert cut_short is True
+    with pytest.raises(SystemExit):
+        listing.resume(app, [], None, cut_short=cut_short)
+    assert _said(capsys).count("The last run stopped before it read") == 1
+
+
 @pytest.mark.parametrize("body", ["", "not json", "[]", "null", '{"complete": "yes"}', "{}"])
 def test_a_note_that_cannot_be_read_is_no_note(tmp_path, body):
     app = _app(tmp_path)

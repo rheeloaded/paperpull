@@ -1707,6 +1707,58 @@ def _filter_is_max(page) -> bool:
         return False
 
 
+# The period a list covers, as last-listing.json keeps it for Resume.
+ONE_YEAR = "one_year"
+TEN_YEARS = "ten_years"
+UNKNOWN_PERIOD = "unknown"
+_PERIOD_FIELD = "erweiterterFilter:zeitraum:zeitraum"
+# ING's choices by their value and by their words. MONATE120 is mapped from
+# the form (#403) and the words from its menu (#378). MONATE12 is taken from
+# how ING writes the others.
+_PERIODS = {"MONATE12": ONE_YEAR, "1 jahr": ONE_YEAR,
+            "MONATE120": TEN_YEARS, "max. zeitraum (10 jahre)": TEN_YEARS}
+# Reads the control and changes nothing. `loaded` says whether the choice is
+# still the one the page came with.
+_PERIOD_JS = r"""name => {
+  const found = Array.from(document.getElementsByName(name));
+  if (found.length !== 1 || found[0].tagName !== "SELECT" || found[0].multiple) return null;
+  const options = Array.from(found[0].options);
+  const now = options[found[0].selectedIndex];
+  if (!now) return null;
+  const marked = options.filter(o => o.defaultSelected);
+  const first = marked.length ? marked[marked.length - 1] : options[0];
+  return {value: now.value, label: now.textContent || "", loaded: now === first};
+}"""
+
+
+def period_shown(page, just_loaded: bool = False) -> str:
+    """The period ING's own control shows as selected, ONE_YEAR, TEN_YEARS
+    or UNKNOWN_PERIOD for any other, a control that is not there or one
+    whose value and words disagree. Nothing is pressed or chosen.
+
+    The control changes when the holder chooses, before they apply it. So
+    for a list just opened (`just_loaded`) only the choice the page came
+    with says what the rows cover. A filter the holder applied replaces the
+    rows and not the page, so on a page as it stands ten years counts either
+    way, and one year only as the page came. A year put back there may stand
+    over ten years of rows."""
+    try:
+        seen = page.evaluate(_PERIOD_JS, _PERIOD_FIELD)
+    except Exception as e:
+        log.info("the period could not be read: %s", type(e).__name__)
+        return UNKNOWN_PERIOD
+    if (not isinstance(seen, dict) or type(seen.get("loaded")) is not bool
+            or any(type(seen.get(k)) is not str for k in ("value", "label"))):
+        return UNKNOWN_PERIOD
+    said = {_PERIODS[k] for k in (seen["value"], _flat(seen["label"]).lower()) if k in _PERIODS}
+    if len(said) != 1:
+        return UNKNOWN_PERIOD
+    period = said.pop()
+    if not seen["loaded"] and (just_loaded or period != TEN_YEARS):
+        return UNKNOWN_PERIOD
+    return period
+
+
 def _document_origin(page):
     v = page.evaluate("() => performance.timeOrigin")
     if type(v) not in (int, float) or not 0 < v < 1e15:
@@ -2315,7 +2367,7 @@ def _all_rows(page, config: Optional[dict] = None, fresh: bool = False,
             and now - _listing.get("at", 0) < LISTING_SECONDS):
         return _listing["rows"]
     _listing.update(undated=0, skipped=dict.fromkeys(SKIPS, 0), accounts=[],
-                    account_folders=(), no_tabs=[])
+                    account_folders=(), no_tabs=[], periods=())
     if navigate:
         _listing.pop("rows", None)
         _listing.pop("page", None)
@@ -2334,6 +2386,7 @@ def _all_rows(page, config: Optional[dict] = None, fresh: bool = False,
     undated_rows = 0
     passed = dict.fromkeys(SKIPS, 0)
     counts: Dict[str, int] = {}
+    periods = set()
     snapshots = {}
     on_screen = None
     for source in sources:
@@ -2354,8 +2407,12 @@ def _all_rows(page, config: Optional[dict] = None, fresh: bool = False,
                 view_key = _view_key(page, source, tab, config)
                 snapshots[view_key] = area["manual_sample"]
                 on_screen = (view_key, area["manual_view"])
+                # The holder's ten-year filter, confirmed by its own request.
+                periods.add(TEN_YEARS)
             else:
                 on_screen = None
+                if navigate:
+                    periods.add(period_shown(page, just_loaded=True))
             rows += [_row_of(c, source, serial, tab) for c in area["rows"]]
             undated_rows += area["undated"]
             for k, n_passed in area["skipped"].items():
@@ -2371,8 +2428,16 @@ def _all_rows(page, config: Optional[dict] = None, fresh: bool = False,
                     account_folders=tuple(folder_key(tab_folder(tab)) for tab in counts if tab))
     if navigate:
         _listing.update(rows=rows, at=now, key=key, reserved_home_folders=reserved)
-        _listing.update(page=page, manual_views=snapshots, manual_on_screen=on_screen)
+        _listing.update(page=page, manual_views=snapshots, manual_on_screen=on_screen,
+                        periods=tuple(periods))
     return rows
+
+
+def period_read() -> str:
+    """The period every list of the last listing covered, UNKNOWN_PERIOD
+    when one could not be told or they differ."""
+    periods = _listing.get("periods") or ()
+    return periods[0] if len(periods) == 1 else UNKNOWN_PERIOD
 
 
 def undated() -> int:

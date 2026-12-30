@@ -88,6 +88,7 @@ class Page(SupervisedPage):
             return self.list_session.navigate(url)
         self.gotos.append(url)
         self.version += 1
+        self.reset_period()
         self.url = self.lands.get(url, url)
 
     def wait_for_timeout(self, _ms):
@@ -101,7 +102,7 @@ class Page(SupervisedPage):
                       selector == site._PARTS["wrapper"] else 0, self)
 
     def evaluate(self, js, arg=None):
-        if js in ("() => performance.timeOrigin", site._FILTER_STATE_JS):
+        if js in ("() => performance.timeOrigin", site._FILTER_STATE_JS, site._PERIOD_JS):
             return self.supervised_evaluate(js, arg)
         if isinstance(arg, dict) and "rowSelectors" in arg:
             area = site._list_area(self.url)
