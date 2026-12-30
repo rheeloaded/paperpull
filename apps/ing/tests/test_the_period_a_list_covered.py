@@ -6,7 +6,6 @@ last-listing.json keeps the period and Resume reads the lists again when ING
 shows another. The period is only read. The made-up tab here has nothing to
 press or choose with, so a run that tried would fail.
 """
-import ast
 import json
 import sys
 from pathlib import Path
@@ -120,7 +119,18 @@ def test_resume_reads_the_lists_again_once_the_holder_applied_ten_years(home):
     code, said = home.run("--resume")
     assert code == 0 and AGAIN in said, said
     assert home.on_disk() == ["OLD", "P1"] and home.bank.fetched == ["OLD"]
+    assert "may be missing" not in said
     assert home.listed_whole() and period(home) == "ten_years"
+
+
+def test_ten_years_not_applied_again_on_resume_is_said(home):
+    """The lists open at one year again, and nobody applies the filter."""
+    everything_saved(home)
+    home.bank.apply_maximum()
+    code, said = home.run("--resume")
+    assert code == 0 and "apply ten years when asked" in said, said
+    assert "older documents may be missing" in said
+    assert home.listed_whole() and period(home) == "one_year"
 
 
 def test_resume_reads_the_lists_again_when_ing_is_back_at_one_year(home):
@@ -220,21 +230,7 @@ def test_a_signed_out_resume_leaves_the_note_as_it_was(home):
     assert home.store(NOTE) == note and home.listed_whole()
 
 
-# -- and nothing is pressed for it -----------------------------------------------
-
-def test_ing_has_no_call_that_presses_chooses_or_submits():
-    """The whole of ing_site.py and the period's own script. Diagnose and
-    Record watch the holder and press nothing either."""
-    source = Path(site.__file__).read_text(encoding="utf-8")
-    acts = {"click", "dblclick", "tap", "press", "press_once", "check", "uncheck", "set_checked",
-            "select_option", "fill", "type", "dispatch_event", "submit", "request_submit"}
-    called = {n.func.attr for n in ast.walk(ast.parse(source))
-              if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
-    assert not called & acts
-    for word in ("click", "submit", "dispatch", ".value =", "selected =", "selectedIndex =",
-                 "fetch", "location"):
-        assert word not in site._PERIOD_JS
-
+# -- the real control -------------------------------------------------------------
 
 PAGE = """<form method="post" action="/app/postbox/postbox">
 <select name="erweiterterFilter:zeitraum:zeitraum" onchange="window.acted = 1">

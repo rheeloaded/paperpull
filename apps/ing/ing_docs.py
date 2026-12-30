@@ -1288,10 +1288,11 @@ class App:
         self.process(docs, dry_run=self.args.dry_run)
         self._finish_partial_download()
 
-    def _another_period(self) -> bool:
-        """Whether the last whole list may not cover the period ING shows
-        now, so that nothing left to download does not mean nothing left.
-        True as well when either period is not known. Reads the Postbox on
+    def _another_period(self) -> str:
+        """The period ING shows now, when the last whole list may not cover
+        it, so that nothing left to download does not mean nothing left, or
+        "" when it is the same. A period not known on either side counts as
+        another. Reads the Postbox on
         screen as it stands, opening it only when neither list is shown. A
         session that has ended stops here, before the note is touched."""
         page = self.page()
@@ -1299,10 +1300,12 @@ class App:
         self.check_session(page)
         shown, noted = site.period_shown(page), listing.last_period(self)
         if shown == noted and shown != site.UNKNOWN_PERIOD:
-            return False
+            return ""
         print("\nThe last list may not cover the period ING shows now, so the lists are")
         print("read again first.")
-        return True
+        if shown == site.TEN_YEARS:
+            print("Each list opens at ING's own period again, so apply ten years when asked.")
+        return shown
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
@@ -1312,8 +1315,13 @@ class App:
             # A dry run asks nothing of the browser.
             cut_short = listing.before_resume(self)
             # A pending download may need the holder's filter again.
-            if docs or self._another_period():
+            shown = "" if docs else self._another_period()
+            if docs or shown:
                 self.cmd_discover(quiet=True, finish=False)
+                if shown == site.TEN_YEARS and site.period_read() != shown:
+                    print("\n!! ING showed ten years before this run, and not every list was read at")
+                    print("   ten years, so older documents may be missing. Run Discover and apply")
+                    print("   ten years for each list when asked.")
                 docs, waiting = listing.resume_batch(self)
                 cut_short = None
         self._finish_partial_download(lambda: listing.resume(

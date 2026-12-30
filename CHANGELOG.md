@@ -32,7 +32,7 @@ All notable changes to PaperPull are recorded here. Versioning follows
   period since, Resume reads the lists again before it calls anything complete,
   also after a run that stopped while listing and for a list from before this
   was noted. PaperPull only reads the control. You still choose the period and
-  press Apply yourself.
+  press Apply yourself, again for each list when Resume asks.
 
 ### Fixed
 

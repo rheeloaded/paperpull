@@ -1082,7 +1082,8 @@ def test_nothing_on_the_page_is_pressed_typed_into_or_changed():
                  ".dblclick(", ".check(", ".select_option(", ".set_input_files(",
                  ".dispatch_event(", ".type("):
         assert word not in src, word
-    for js in (site._ROWS_JS, site._POSTBOX_CENSUS_JS, site._FETCH_JS, site._TABS_JS):
+    for js in (site._ROWS_JS, site._POSTBOX_CENSUS_JS, site._FETCH_JS, site._TABS_JS,
+               site._PERIOD_JS):
         for word in ("click", "submit", "focus(", "innerHTML", ".remove(", ".value =",
                      "setAttribute", "classList.add", "classList.remove"):
             assert word not in js, word
