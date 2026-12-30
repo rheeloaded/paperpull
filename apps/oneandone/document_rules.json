@@ -1,5 +1,5 @@
 {
-  "_comment": "Editable rules mapping 1&1 document titles to filename summaries. Case-insensitive regexes matched against the title. Document kinds wait on the recording (#306).",
+  "_comment": "Editable rules mapping 1&1 document titles to filename summaries. Case-insensitive regexes matched against the title. The app takes invoices only and names each by its number, so nothing here is used yet (#306).",
   "tax_rules": [],
   "insurance_rules": [],
   "statement_rules": [],

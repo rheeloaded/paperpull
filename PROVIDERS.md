@@ -10,7 +10,7 @@ telecoms, payroll systems, and retailers real people actually use.
   [provider request](https://github.com/rheeloaded/paperpull/issues/new/choose)
   so someone with that account can pick it up.
 
-## Supported (103, plus twenty built and waiting for a tester, and seven first shells)
+## Supported (103, plus twenty-one built and waiting for a tester, and six first shells)
 
 | App | Provider | Country | Documents | Category |
 |-----|----------|---------|-----------|----------|
@@ -91,7 +91,7 @@ telecoms, payroll systems, and retailers real people actually use.
 | [`norisbank`](apps/norisbank) | norisbank | Germany | Account statements and the other PDFs of Nachrichten that you have already opened, each taken by its own row's Herunterladen menu entry once its title, date and account match one row of the list. A row shown as unread waits until you open it at norisbank, and a Postfach showing a further page or a show-more control stops the list. UNTESTED beyond the contributor's own account, contributed by @MelleD, whose Pilot saved one PDF (#294) | Bank |
 | [`nwnatural`](apps/nwnatural) | NW Natural (natural gas, Oregon and Washington) | United States | Monthly bills from its Paymentus payment portal, the whole history it keeps, read and fetched from inside the tab the account holder signed in with, nothing clicked. One account at a time. Built and run on a contributor's own account, 84 bills | Utility |
 | [`officedepot`](apps/officedepot) | Office Depot | United States | Receipts. UNTESTED, built without an account. A first shell that opens the site for you to sign in and nothing more, and downloads nothing yet. Have an account? Sign in, record a trip to a document, then check the recording for private details and attach it to issue #370 | Retail |
-| [`oneandone`](apps/oneandone) | 1&1 | Germany | UNTESTED, a first shell for sign-in and Record steps. Sign in, record one trip to a document, then check the recording for private details and attach it to issue #306 | Telecom |
+| [`oneandone`](apps/oneandone) | 1&1 | Germany | Invoices (Rechnungen) from the Control-Center's invoice archive, every year it gives, asked for at the addresses that page itself uses, with nothing pressed. UNTESTED, built from a tester's recording and never run on an account. The mailbox and its attachments are not read. Have an account? Run Check what's there and say on issue #306 how it went | Telecom |
 | [`paylocity`](apps/paylocity) | Paylocity | United States | Pay statements | Payroll |
 | [`pge`](apps/pge) | PG&E (Pacific Gas and Electric) | United States | Billing statements. Contributed by @appchamp. Repaired in 0.37.1 and confirmed on a real account by @watling777 (#33) | Utility |
 | [`poppins`](apps/poppins) | Poppins Payroll (household employers) | United States | Pay stubs, W-2, W-3, Schedule H and setup forms, every year the account holds, each a GET of its own address with nothing clicked, and a PDF of the federal and state tax Payment History tables, the only record Poppins keeps of the quarterly withdrawals. Built and run on a contributor's own employer account | Payroll |

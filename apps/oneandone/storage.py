@@ -21,7 +21,12 @@ DOCUMENT_INDEX_COLUMNS = [
     "Downloaded At", "Verified At", "Processing Status", "Notes",
 ]
 
-# The shell lists and files nothing. Document kinds wait on the recording.
+# Invoices are all this app downloads. The core's word for a bill is
+# "Statement", and the folder and the file names say Rechnung, as 1&1 does.
+STATEMENT = "Statement"
+ALL_KINDS = [STATEMENT]
+INVOICE = "Rechnung"
+# The one kind the first shell wrote in every config, before any was known.
 OTHER = "Other Document"
 
 SPEC = AppSpec(
@@ -30,18 +35,17 @@ SPEC = AppSpec(
     project_dir=Path(__file__).resolve().parent,
     kind=DOCUMENT,
     folders=[
-        Folder("oneandone_documents", "Documents"),
+        Folder("statements", "Rechnungen"),
         *INFRASTRUCTURE_FOLDERS,
     ],
-    routes={},
-    default_route="oneandone_documents",
+    routes={STATEMENT: "statements"},
+    default_route="statements",
     csv_files=[
         CsvSpec("document_index_csv", "1&1 Document Index.csv", DOCUMENT_INDEX_COLUMNS),
     ],
     config_defaults={
         "pilot_count": 5,
-        # Which kinds a run downloads, once it can download anything.
-        "document_types": [OTHER],
+        "document_types": list(ALL_KINDS),
     },
     base_url="https://control-center.1und1.de/",
     rules_filename="document_rules.json",
