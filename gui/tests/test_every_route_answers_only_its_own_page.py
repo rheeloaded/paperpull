@@ -271,6 +271,8 @@ ROUTES = {
     ("POST", "/api/export"): dict(body={"csv": True}, desktop="changes", server="changes"),
     ("GET", "/api/export/providers"): dict(desktop="reads", server="reads"),
     ("GET", "/api/export/transactions/providers"): dict(desktop="reads", server="reads"),
+    ("GET", "/api/export/transactions/accounts"): dict(
+        ask="/api/export/transactions/accounts?provider=Bank", desktop="reads", server="reads"),
     ("GET", "/api/export/transactions"): dict(ask="/api/export/transactions?csv=1",
                                               desktop="changes", server="changes"),
     ("POST", "/api/export/reveal"): dict(body={}, desktop="changes", server="reads"),
@@ -348,6 +350,9 @@ ROUTES = {
     ("POST", "/api/naming/save"): dict(body={"app": SHOP, "scope": "own",
                                              "pattern": "{date} {provider}"},
                                        desktop="changes", server="changes"),
+    ("POST", "/api/naming/kinds"): dict(body={"app": SHOP, "scope": "shared",
+                                              "kinds": {"Receipt": "Beleg"}},
+                                        desktop="changes", server="changes"),
     ("GET", "/api/documents"): dict(ask="/api/documents?app=Shop%20Receipts",
                                     desktop="reads", server="reads"),
     # A folder inside the data folder, which the server takes too.

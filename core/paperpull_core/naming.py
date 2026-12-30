@@ -95,6 +95,10 @@ _ACCOUNT_ALIASES: dict = {}
 # stops a second download stay as they were, and Rename moves each file
 # to its new name.
 KIND_ALIASES_KEY = "kind_aliases"
+# The same map set once for every provider. The control panel writes it into
+# every account's config, as it writes a shared filename pattern, and an
+# account's own kind_aliases wins over it whole (kind_aliases_of).
+SHARED_KIND_ALIASES_KEY = "shared_kind_aliases"
 KIND_FILENAME_PATTERNS_KEY = "kind_filename_patterns"
 
 # The "(1 of 3)" that marks one file of several for a document. Rename reads
@@ -647,6 +651,24 @@ def kind_alias_of(kind: str, aliases: Optional[dict] = None) -> str:
 def _kind_key(kind: str) -> str:
     import unicodedata
     return " ".join(unicodedata.normalize("NFC", str(kind)).split()).casefold()
+
+
+def kind_aliases_of(cfg) -> tuple:
+    """Which map of kind names a config names files with, as (key, map).
+
+    Its own kind_aliases when it has one, else shared_kind_aliases, the way
+    an app's own filename_pattern wins over the shared one. The two are
+    never mixed, since two maps that each keep every kind apart could give
+    two kinds one name together. An own map that is {} or null is none.
+    An own map that cannot be used is still the one chosen, so a run stops
+    on it and never quietly takes the shared names instead."""
+    own = cfg.get(KIND_ALIASES_KEY)
+    if own is not None and own != {}:
+        return KIND_ALIASES_KEY, own
+    shared = cfg.get(SHARED_KIND_ALIASES_KEY)
+    if shared is not None and shared != {}:
+        return SHARED_KIND_ALIASES_KEY, shared
+    return KIND_ALIASES_KEY, own
 
 
 def read_kind_aliases(raw) -> tuple:

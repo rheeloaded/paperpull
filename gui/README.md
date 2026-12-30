@@ -236,7 +236,11 @@ from the statement PDFs on disk. One row per transaction, and a Statements
 sheet that says whether each statement reconciles to its own printed
 balances. The first build of a big archive takes a few minutes and shows its
 progress. Each PDF is read once and remembered, so the next build takes
-seconds. Only archives with PDFs on disk are offered.
+seconds. Only archives with PDFs on disk are offered. Choose one provider
+and its accounts are listed too, by the names your `account_aliases` give
+them where set. Tick some for a file of those alone, named for them, and
+the page says which accounts it holds and which it leaves out. With none
+ticked, the file takes every account.
 
 ## File names
 

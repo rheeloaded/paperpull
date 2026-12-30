@@ -9,8 +9,29 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- **Your own names for the kinds of document, set once for every provider
+  (#300, thanks @MelleD).** The File names page has a box for each kind,
+  `Kontoauszüge` for `Statement` say, and saves the names for every provider
+  or only the one chosen. They are written to each config.json as
+  `shared_kind_aliases`, and a provider's own `kind_aliases` still wins. The
+  preview shows them before they are saved. Saving renames nothing, and the
+  files already saved change only through the Rename preview the page offers
+  afterwards.
+- **Bank transactions can take some of a provider's accounts (#404, thanks
+  @tobintax).** Choose one provider on the Spreadsheets page and tick the
+  accounts to export, or name them with `--account` on the command line, where
+  `--list-accounts` lists them. They go by the names your `account_aliases` give
+  them where set. The file has the accounts in its name, so it never replaces the
+  full one, and the export says which accounts it holds, how much each gave and
+  what was left out. With none chosen, the file takes every account, as before.
+
 ### Fixed
 
+- Fidelity no longer stops listing documents when a tax form carries an unset
+  date. The hub sends a negative epoch for it, which crashed the run with "year
+  0 is out of range". Such a date is now ignored and the tax year stands in.
 - Poppins Payroll saves the setup forms (SS-4, 2848, IL-2848 and the Illinois
   unemployment insurance power of attorney). Poppins stores them under names
   with no .pdf at the end, which the app refused, so each one failed on every
