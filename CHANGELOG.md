@@ -9,6 +9,24 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- **Your own names for the kinds of document, set once for every provider
+  (#300, thanks @MelleD).** The File names page has a box for each kind,
+  `Kontoauszüge` for `Statement` say, and saves the names for every provider
+  or only the one chosen. They are written to each config.json as
+  `shared_kind_aliases`, and a provider's own `kind_aliases` still wins. The
+  preview shows them before they are saved. Saving renames nothing, and the
+  files already saved change only through the Rename preview the page offers
+  afterwards.
+- **Bank transactions can take some of a provider's accounts (#404, thanks
+  @tobintax).** Choose one provider on the Spreadsheets page and tick the
+  accounts to export, or name them with `--account` on the command line, where
+  `--list-accounts` lists them. They go by the names your `account_aliases` give
+  them where set. The file has the accounts in its name, so it never replaces the
+  full one, and the export says which accounts it holds, how much each gave and
+  what was left out. With none chosen, the file takes every account, as before.
+
 ### Fixed
 
 - American Express can read a sign-in where two cards end in the same five
@@ -19,6 +37,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
   its whole label, never its digits alone, and a card is chosen only by its own
   option id, so a card left out is never taken for the one read. Two such cards
   both left in still stop the run (#461).
+- Fidelity no longer stops listing documents when a tax form carries an unset
+  date. The hub sends a negative epoch for it, which crashed the run with "year
+  0 is out of range". Such a date is now ignored and the tax year stands in.
 - Poppins Payroll saves the setup forms (SS-4, 2848, IL-2848 and the Illinois
   unemployment insurance power of attorney). Poppins stores them under names
   with no .pdf at the end, which the app refused, so each one failed on every
@@ -60,6 +81,14 @@ All notable changes to PaperPull are recorded here. Versioning follows
   folders when the documents folder becomes its parent with kind folders off,
   and no longer mistakes a folder of a kind for a naming pattern's folder of
   the same name. Nothing is deleted or replaced, as before.
+- **Costco's item lists no longer miss items without saying so (#483, thanks
+  @irashad05).** A warehouse item with a number under five digits, as much of
+  the fresh food has, was left out of the order history. An online item with a
+  discount of its own was listed at its price before it, and now has it taken
+  off when the prices add up to the order's subtotal and the discounts to its
+  discount. When the items read do not add up to the subtotal on the receipt,
+  the run says so and the Notes column gives both amounts. The PDFs, dates and
+  totals were right and do not change, and neither do receipts already saved.
 
 ## [0.83.0] - 2026-12-27
 

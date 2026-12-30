@@ -148,3 +148,13 @@ def exported(line, mark):
     data = _marked(line, EXPORT_PREFIX, mark)
     path = data.get("path") if data is not None else None
     return path if isinstance(path, str) and path else None
+
+
+def export_holds(line, mark):
+    """What the export's own line says a file of chosen accounts holds and
+    leaves out (#404), a sentence each, [] for one of every account."""
+    data = _marked(line, EXPORT_PREFIX, mark)
+    holds = data.get("holds") if data is not None else None
+    if not isinstance(holds, list):
+        return []
+    return [one_line(said) for said in holds if isinstance(said, str) and said]

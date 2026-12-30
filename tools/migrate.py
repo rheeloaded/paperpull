@@ -32,7 +32,7 @@ done, and anything the target install already knew about it is kept.
 Each person's settings come along too, the ones somebody chose rather than
 the ones that name a computer. That is every key the provider's
 config.example.json lists, the file name patterns and the account names they
-write (account_aliases), and nothing in
+write (account_aliases), the names of the kinds, and nothing in
 MACHINE_KEYS, the download folder, the documents folders, the browser profile,
 the browser and its debugging port, which the new machine decides for itself.
 An import writes settings only into a provider or person it sets up, never
@@ -382,8 +382,9 @@ NAMING_KEYS = ("filename_pattern", "filename_pattern_receipts",
 # {account} names the same folders on the new computer and Rename there
 # moves nothing back. Taken only as a map a run would use whole
 # (naming.read_account_aliases). The names {kind} writes for each kind
-# (#300) travel the same way (naming.read_kind_aliases).
-ALIAS_KEYS = ("account_aliases", "kind_aliases")
+# (#300), an account's own and the ones shared by every provider, travel the
+# same way (naming.read_kind_aliases).
+ALIAS_KEYS = ("account_aliases", "kind_aliases", "shared_kind_aliases")
 # What load_config gives every app, so an install made before its
 # config.example.json existed still carries them.
 CORE_SETTINGS = ("owner", "owner_in_filename", "default_start_date", "min_pdf_bytes",
@@ -635,13 +636,14 @@ def _same_kind(ref, value) -> bool:
 
 
 def _aliases_kept(value, key: str = "account_aliases") -> bool:
-    """Whether account_aliases, or kind_aliases, from a file is a map a run
+    """Whether account_aliases, or a map of kind names, from a file is one a run
     would use whole. One it would refuse would stop every download run on
     the new computer, so it is not taken."""
     from paperpull_core import naming
     if not isinstance(value, dict) or not value:
         return False
-    read = naming.read_kind_aliases if key == "kind_aliases" else naming.read_account_aliases
+    read = (naming.read_account_aliases if key == naming.ALIASES_KEY
+            else naming.read_kind_aliases)
     _aliases, _entry, why = read(value)
     return not why
 
