@@ -614,15 +614,30 @@ def _turn(page, target, config=None, shown=None):
             return _settled(page, target)
         if now["number"] != shown:
             raise ListStopped("The Postfach page changed while its page press was held.") from None
+        if why == "unknown":
+            facts = stop.facts or {}
+            snapshot_is_safe = (
+                facts.get("attached") is True
+                and facts.get("another_button") is False
+                and facts.get("visible") is True
+                and facts.get("enabled") is True
+                and facts.get("moved") is False
+                and facts.get("dialog_over_button") is False
+            )
+            snapshot_was_lost = facts.get("pager_state_read") is False
+            if not snapshot_is_safe and not (
+                    snapshot_was_lost and target in now["offered"]):
+                raise
         _press_turn(page, target, path)
     return _settled(page, target)
 
 
 # What Playwright said held a press it never began
 # (paperpull_core.pressing.waited_on), for which a page turn is pressed once
-# more. "unknown" is safe here only because _turn reads the stable active
-# page before it can press again. "unsure", "not found" and "no call log"
-# are never pressed again.
+# more. "unknown" is safe here only after _turn reads the stable active
+# page and confirms the original button is still safe (or that a newly read
+# page still offers the target button). "unsure", "not found" and "no call
+# log" are never pressed again.
 _PRESSED_AGAIN_FOR = frozenset(("not visible", "not still", "not enabled", "off screen",
                                 "covered", "detached", "unknown"))
 
