@@ -133,6 +133,40 @@ def test_ten_years_not_applied_again_on_resume_is_said(home):
     assert home.listed_whole() and period(home) == "one_year"
 
 
+def one_left_pending(home, ten=False):
+    """A Run All that read both lists whole at one period and saved one of
+    two documents."""
+    home.bank.apply_filter = ten
+    home.bank.lists["postbox"] = [statement("P1", 1), statement("P2", 2)]
+    code, said = home.run_all("--max-docs", "1")
+    assert code == 0 and home.listed_whole(), said
+    assert period(home) == ("ten_years" if ten else "one_year")
+    assert len(home.on_disk()) == 1
+
+
+@pytest.mark.parametrize("ten", [False, True], ids=["one-year", "ten-years"])
+def test_ten_years_not_applied_again_is_said_with_a_document_pending(home, ten):
+    """Whichever period the last whole list covered."""
+    one_left_pending(home, ten)
+    home.bank.apply_filter = False
+    home.bank.apply_maximum()
+    code, said = home.run("--resume")
+    assert code == 0 and "apply ten years when asked" in said, said
+    assert "older documents may be missing" in said
+    assert home.on_disk() == ["P1", "P2"]
+    assert home.listed_whole() and period(home) == "one_year"
+
+
+def test_ten_years_applied_again_with_a_document_pending_warns_of_nothing(home):
+    one_left_pending(home)
+    holder_applies_ten_years(home)
+    code, said = home.run("--resume")
+    assert code == 0 and "apply ten years when asked" in said, said
+    assert "may be missing" not in said
+    assert home.on_disk() == ["OLD", "P1", "P2"]
+    assert home.listed_whole() and period(home) == "ten_years"
+
+
 def test_resume_reads_the_lists_again_when_ing_is_back_at_one_year(home):
     everything_saved(home, ten=True)
     home.bank.apply_filter = False
