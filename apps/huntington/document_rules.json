@@ -1,6 +1,13 @@
 {
-  "_comment": "Editable rules mapping Huntington Bank document titles to filename summaries. Case-insensitive regexes matched against the title. Document kinds wait on the recording (#421).",
-  "tax_rules": [],
+  "_comment": "Editable rules mapping Huntington Bank document titles to filename summaries. Case-insensitive regexes matched against the title. The site says itself what kind each document is, so these only word a tax form's name (#421).",
+  "tax_rules": [
+    {"pattern": "\\b1098\\b", "summary": "1098 Tax Form"},
+    {"pattern": "1099-?INT\\b", "summary": "1099-INT Tax Form"},
+    {"pattern": "1099-?MISC\\b", "summary": "1099-MISC Tax Form"},
+    {"pattern": "1099-?C\\b", "summary": "1099-C Tax Form"},
+    {"pattern": "\\b1099\\b", "summary": "1099 Tax Form"},
+    {"pattern": "\\b5498\\b", "summary": "5498 Tax Form"}
+  ],
   "insurance_rules": [],
   "statement_rules": [],
   "skip_patterns": [

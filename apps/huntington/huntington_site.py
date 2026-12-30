@@ -1,95 +1,94 @@
-"""Huntington Bank's site, as far as this first shell knows it.
+"""Huntington Bank's site.
 
 When the site changes, repair this file only.
 
-STATUS, NOT BUILT (#421). This is the shell a tester signs in with and
-Records in. It opens Huntington Bank's own front page in a browser profile of its own,
-the person presses its Sign in link and signs in there themselves, and
-Record and Diagnose watch the tab they leave open. Where the documents are
-listed and how their PDFs arrive wait on the recording. Discover and
-every download raise NotBuilt, which says to Record one trip to a document,
-since a recording is what the real app is written from
-(docs/testing-a-provider.md).
+STATUS (#421). Written and run by a contributor on one sign-in with a checking
+account and a mortgage.
 
-What this shell does know is how to tell a sign-in page, by its address or a
-password field. Record also looks for a sign-out control before it starts.
-The layout of the account pages waits for the recording. Every address it
-acts on is on one of the provider's own domains, and a recording shows
-which of its hosts draw the form.
+  The list. Service Center > View Statements and Documents is at
+  /rol/Retail/AccountServices/ViewStatements on onlinebanking.huntington.com.
+  The page is a web component that asks two addresses of its own host, one for
+  the accounts and one for each account's records, and both answer in JSON
+  with everything they have. There are no pages to turn.
+  A record. Its type is statement, taxDocument or correspondence. A monthly
+  statement is titled by its period (05/14/2031 - 06/13/2031), and an escrow
+  analysis is a statement titled with a date and those two words.
+  A document. A third address on the same host answers with the PDF. The
+  record id in it comes from the list already percent-encoded and is used as
+  it came.
+  Not known. What an account with no documents answers (an empty list is taken
+  as one, anything else stops the run), and other kinds of account.
 
 SAFETY. A bank account, with payments and transfers.
-  Strictly READ-ONLY, and in this shell nothing is pressed at all. No
-  function here clicks, types, selects, submits a form or confirms a dialog.
-  The one navigation is opening the front page, in a tab this run opened
-  itself, when no tab of the person's is on Huntington Bank's site. Record
-  uses the guard below to mark each control a person pressed. Every host
-  outside the provider's own domains is refused.
+  Strictly READ-ONLY, and nothing is pressed at all. No function here clicks,
+  types, selects, submits a form or confirms a dialog. The pages loaded are
+  the front page, in a tab this run opened itself, and the documents page. The
+  lists and the PDFs are asked for with GET from inside that page, only on
+  onlinebanking.huntington.com, following no redirect. Record uses the guard
+  below to mark each control a person pressed. Every host outside the
+  provider's own domain is refused.
 """
 from __future__ import annotations
 
 import logging
 import re
-from typing import List, Optional
+from hashlib import sha256
+from pathlib import Path
+from typing import List, Optional, Tuple
 from urllib.parse import unquote, urlsplit
 
-from paperpull_core import redirects
+from playwright.sync_api import Error as BrowserError
+
+from paperpull_core import intake, redirects, refused, shared_folder
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
+from paperpull_core.dates import checked as _checked_date
+from paperpull_core.failure import error_kind
 # Everything on its way into a diagnostic file goes through here.
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
-from paperpull_core.run_reporting import after_sign_in
 from paperpull_core.urls import is_safe_url as _host_allows, sign_in_address
 
 log = logging.getLogger("huntington_docs.site")
 
-# The provider's own domains. A recording will show which hosts draw the
-# sign-in and the account pages.
+# The provider's own domains.
 ALLOWED_HOSTS = ("huntington.com",)
 
 BASE = "https://www.huntington.com"
+# The one host the lists and the PDFs are asked of.
+BANKING_HOST = "onlinebanking.huntington.com"
+BANKING = "https://" + BANKING_HOST
+_DOCUMENTS_PATH = "/rol/Retail/AccountServices/ViewStatements"
 URLS = {
     "home": BASE + "/",
-    # login.bat opens the site's own front page, and the person presses its
-    # own Sign in link. Where that link leads waits for a recording.
+    # login.bat opens the site's own front page, and the person signs in there.
     "login": BASE + "/",
+    "documents": BANKING + _DOCUMENTS_PATH,
 }
+_ACCOUNTS = "/rol/Retail/api/documents/1.0/statements/accounts"
 
-RECORDING_ADVICE = ("Then check the recording for private details and attach it "
-                    "to issue #421.")
-
-# Diagnose writes this down, so a survey file says it came from a shell.
-NOT_MAPPED = ("Huntington Bank is not built yet. This first build only opens "
-              "the site for a sign-in, and Record and Diagnose. " + RECORDING_ADVICE)
-
-
-def not_built_words() -> str:
-    """What Discover, Pilot, Run All and every download say instead of
-    guessing, in the words of where the run is. Plain words, no address,
-    nothing from a page."""
-    return (
-        "Huntington Bank is not built yet, so this run lists and downloads "
-        "nothing. This first build opens the site for you to sign in, and "
-        f"nothing more. To help build it, sign in, then {after_sign_in(record=True)}, "
-        "and click your way to one document the way you always do, then stop "
-        f"the recording. {RECORDING_ADVICE} Every run but the "
-        "sign-in, Record and the support report stops until it is built.")
-
-
-# The words as a terminal reads them, for anything that wants them without
-# asking where the run is.
-NOT_BUILT = not_built_words()
-
-
-class NotBuilt(RuntimeError):
-    """Asked for a list or a document this first build cannot read."""
-
-    def __init__(self, what: str = ""):
-        super().__init__(not_built_words())
-        self.what = what
+# Diagnose counts these in a failure file. Shapes only, never a word.
+COMPONENT = "olb-feat-viewstatements"
+FALLBACK = {"documents_page": COMPONENT}
 
 
 class SessionExpired(RuntimeError):
-    """Huntington Bank answered with a sign-in page instead of a document.
-    Nothing in this shell raises it yet. The engine stops a run on it."""
+    """Huntington Bank needs the person to sign in again."""
+
+
+class ListStopped(RuntimeError):
+    """The documents list could not be read whole. It carries no text, and
+    last_stop() says why in our own words, never the site's."""
+
+    def __init__(self, why: str = ""):
+        super().__init__()
+        _STOP["why"] = why
+
+
+_STOP = {"why": ""}
+
+
+def last_stop() -> str:
+    """Why the list last stopped, or ''."""
+    return _STOP["why"]
 
 
 def is_safe_url(url: str) -> bool:
@@ -149,10 +148,10 @@ SECURITY_CHALLENGE_MARKERS = [
     "your session has expired", "session timed out", "too many attempts",
 ]
 
-# Lowercased route fragments of a sign-in page. The address of a first
-# shell's sign-in is not known, so these are the routes sites commonly draw
-# one on. The password field below notices any sign-in form these miss.
-LOGIN_URL_MARKERS = ["/login", "/logon", "/signin", "/sign-in", "/sign_in", "/identity/",
+# Lowercased route fragments of a sign-in page. The first is online banking's
+# own, and the rest are the routes sites commonly draw one on. The password
+# field below notices any sign-in form these miss.
+LOGIN_URL_MARKERS = ["/rol/retail/auth/", "/login", "/logon", "/signin", "/sign-in", "/sign_in", "/identity/",
                      "/oauth", "/authorize"]
 # Route steps that ask for consent or a sign-in, wherever they sit.
 AUTH_ROUTE_WORDS = frozenset(("oauth", "oauth2", "authorize", "login", "logon", "signin",
@@ -334,17 +333,312 @@ def open_sign_in(page) -> bool:
     return redirects.open_sign_in(page, URLS["login"], is_safe_url)
 
 
-# -- what this first build cannot do yet ---------------------------------------
+# -- the documents page ----------------------------------------------------------
 
-def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[dict]:
-    """The list of documents, which this first build cannot read."""
-    raise NotBuilt("the list of documents")
+PAGE_WAIT_MS = 10000
 
 
-def download_document(page, *args, **kwargs) -> bool:
-    """Save one document. Not built, so this refuses rather than press or
-    fetch anything."""
-    raise NotBuilt("a document's PDF")
+def is_documents_url(url: str) -> bool:
+    if not is_safe_url(url):
+        return False
+    parts = urlsplit(url)
+    return (parts.hostname == BANKING_HOST
+            and parts.path.rstrip("/").lower() == _DOCUMENTS_PATH.lower())
+
+
+def on_documents(page) -> bool:
+    """Whether the tab is on the documents page and not signed out. Whether
+    the session holds is for the list itself to say."""
+    try:
+        return is_documents_url(page.url or "") and not looks_signed_out(page)
+    except Exception:
+        return False
+
+
+def open_documents(page) -> None:
+    """Load the documents page by its address and give its component a while
+    to draw. The caller asks whether it arrived."""
+    try:
+        page.goto(URLS["documents"], wait_until="domcontentloaded", timeout=60000)
+        page.locator(COMPONENT).first.wait_for(state="attached", timeout=PAGE_WAIT_MS)
+    except BrowserError as e:
+        # Never the error's words, which may hold an address.
+        log.info("The documents page was not drawn in time (%s)", error_kind(e))
+
+
+def _require_documents(page) -> None:
+    if looks_signed_out(page):
+        raise SessionExpired()
+    if not is_documents_url(page.url or ""):
+        raise ListStopped("The tab is not on Huntington's statements page.")
+
+
+# -- the list ---------------------------------------------------------------------
+
+# Only this host, only over https and only from its own page. A redirect is
+# never followed, so nothing off this address is ever asked.
+_TARGET = """
+    const target = new URL(path, location.href);
+    if (target.protocol !== 'https:' || target.hostname !== 'onlinebanking.huntington.com'
+            || target.username || target.password || (target.port && target.port !== '443')
+            || target.origin !== location.origin)
+        throw new Error('Refusing an off-host document request');
+"""
+_JSON_JS = "async path => {" + _TARGET + """
+    const r = await fetch(target.href, {redirect: 'manual', credentials: 'same-origin',
+        headers: {'Accept': 'application/json'}, signal: AbortSignal.timeout(30000)});
+    const html = /^(text\\/html|application\\/xhtml)/i.test(r.headers.get('content-type') || '');
+    let body = null;
+    if (r.status === 200 && !html) {
+        try { body = JSON.parse(await r.text()); } catch (e) { body = null; }
+    }
+    return {status: r.status, moved: r.type === 'opaqueredirect', html, body};
+}"""
+_PDF_JS = "async path => {" + _TARGET + """
+    const r = await fetch(target.href, {redirect: 'manual', credentials: 'same-origin',
+        signal: AbortSignal.timeout(60000)});
+    const html = /^(text\\/html|application\\/xhtml)/i.test(r.headers.get('content-type') || '');
+    const moved = r.type === 'opaqueredirect';
+    if (r.status !== 200 || html) return {status: r.status, moved, html, b64: ''};
+    const bytes = await ppRead(r);
+    let s = '';
+    for (let i = 0; i < bytes.length; i += 0x8000)
+        s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return {status: r.status, moved, html, b64: btoa(s)};
+}"""
+
+# What an id of the site's may be made of, so that it stays one part of an
+# address. The record ids come percent-encoded.
+_ID = re.compile(r"[A-Za-z0-9%._~=+-]+")
+_BUSY = "Huntington is limiting requests. Try again later."
+
+
+def _signed_out_answer(answer: dict) -> bool:
+    """A sign-in where the answer should be, as a redirect, a refusal or a
+    page."""
+    return bool(answer.get("moved") or answer.get("html")
+                or answer.get("status") in (401, 403))
+
+
+def _ask_list(page, path: str, field: str, what: str) -> List[dict]:
+    """The rows under `field` of one JSON answer. An answer that is not that
+    list never reads as an empty one."""
+    try:
+        answer = page.evaluate(_JSON_JS, path) or {}
+    except BrowserError as e:
+        log.info("the %s request got no answer (%s)", what, error_kind(e))
+        raise ListStopped("The %s request got no answer." % what) from None
+    status = answer.get("status")
+    if _signed_out_answer(answer):
+        raise SessionExpired()
+    if status == 429:
+        raise ListStopped(_BUSY)
+    if status != 200:
+        raise ListStopped("The %s request answered %d." % (what, int(status or 0)))
+    body = answer.get("body")
+    rows = body.get(field) if isinstance(body, dict) else None
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        raise ListStopped("The %s answer was not the list it was before." % what)
+    return rows
+
+
+def _tidy(value) -> str:
+    return re.sub(r"\s+", " ", str(value or "")).strip()
+
+
+def account_label(nickname: str, last4: str) -> str:
+    nickname, last4 = _tidy(nickname) or "Account", _tidy(last4)
+    return f"{nickname} (...{last4})" if last4 else nickname
+
+
+def list_accounts(page) -> List[dict]:
+    """Every account the documents page has, as {account_id, label}."""
+    out = []
+    for row in _ask_list(page, _ACCOUNTS, "statementAccounts", "accounts"):
+        account_id = _tidy(row.get("accountId"))
+        if not _ID.fullmatch(account_id):
+            raise ListStopped("An account in the list has no id this app can use.")
+        out.append({"account_id": account_id,
+                    "label": account_label(row.get("nickname") or row.get("productType"),
+                                           row.get("accountNumberLastFour"))})
+    if not out:
+        raise ListStopped("The accounts list was empty.")
+    # The name is part of what a document is known by, so two accounts of one
+    # name would be taken for one.
+    if len({a["label"].casefold() for a in out}) != len(out):
+        raise ListStopped("Two accounts have the same name and last four digits.")
+    return out
+
+
+def list_records(page, account_id: str) -> List[dict]:
+    rows = _ask_list(page, f"{_ACCOUNTS}/{account_id}/records", "records", "records")
+    for row in rows:
+        if not (_tidy(row.get("recordType")) and _ID.fullmatch(_tidy(row.get("recordId")))):
+            raise ListStopped("A record in the list has no type or no id this app can use.")
+    return rows
+
+
+STATEMENT = "Statement"
+ESCROW = "Escrow Analysis"
+TAX = "Tax Document"
+CORRESPONDENCE = "Correspondence"
+OTHER = "Other Document"
+
+_ESCROW_TITLE = re.compile(r"escrow\s+analysis", re.I)
+_PERIOD_TITLE = re.compile(r"\d{1,2}/\d{1,2}/\d{4}\s*-\s*\d{1,2}/\d{1,2}/\d{4}")
+_DATE = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b")
+_YEAR = re.compile(r"\b((?:19|20)\d{2})\b")
+
+
+def _title_date(title: str) -> str:
+    m = _DATE.search(title)
+    return (_checked_date("%s-%02d-%02d" % (m[3], int(m[1]), int(m[2])), None) or "") if m else ""
+
+
+def _day(value) -> str:
+    """A date of the site's own, 2031-06-13 with or without a time."""
+    text = _tidy(value)[:10]
+    return (_checked_date(text, None) or "") if re.fullmatch(r"\d{4}-\d\d-\d\d", text) else ""
+
+
+def classify_record(rec: dict) -> Tuple[str, str, str, str]:
+    """(category, date, period, title) of a record, by the type the site
+    gives it."""
+    kind, title = _tidy(rec.get("recordType")), _tidy(rec.get("title"))
+    start, end = _day(rec.get("startDate")), _day(rec.get("endDate"))
+    said = _title_date(title)
+    if kind == "statement":
+        if _ESCROW_TITLE.search(title):
+            return ESCROW, said or start or end, "", title
+        if _PERIOD_TITLE.fullmatch(title):
+            # Filed on the day it closes.
+            return STATEMENT, end or _title_date(title.partition("-")[2]), title, title
+        return STATEMENT, end or said or start, "", title or "Statement"
+    if kind == "taxDocument":
+        m = _YEAR.search(title)
+        year = m[1] if m else end[:4]
+        return TAX, end or (f"{year}-12-31" if year else ""), year, title or "Tax Form"
+    if kind == "correspondence":
+        # The end is when it was put on the site, a few days after its date.
+        return CORRESPONDENCE, said or start or end, "", title or "Correspondence"
+    return OTHER, said or end or start, "", title or "Document"
+
+
+# The list this run read, by what a document is, and the page it read it on.
+_RUN: dict = {}
+REFUSALS = ("refused", "unreadable", "wrong", "gone", "alike")
+_REFUSAL = {"why": ""}
+
+
+def forget_list() -> None:
+    _RUN.clear()
+    _REFUSAL["why"] = ""
+
+
+def last_refusal() -> str:
+    """Why the last download saved nothing, one of REFUSALS, or ''."""
+    return _REFUSAL["why"]
+
+
+def _what(d: dict) -> tuple:
+    return tuple(_tidy(d.get(k)) for k in ("account", "record_type", "title", "start", "end"))
+
+
+def collect_documents(page) -> List[dict]:
+    """Every record of every account. Raises rather than hand back a part of
+    it."""
+    forget_list()
+    _require_documents(page)
+    docs = []
+    for account in list_accounts(page):
+        for rec in list_records(page, account["account_id"]):
+            category, date, period, title = classify_record(rec)
+            docs.append({
+                "account": account["label"], "account_id": account["account_id"],
+                "record_type": _tidy(rec["recordType"]), "record_id": _tidy(rec["recordId"]),
+                "title": title, "category": category, "date": date, "period": period,
+                # As the site wrote them, since they are part of the key.
+                "start": _tidy(rec.get("startDate"))[:10],
+                "end": _tidy(rec.get("endDate"))[:10],
+            })
+    if len({(d["account_id"], d["record_id"]) for d in docs}) != len(docs):
+        raise ListStopped("The list showed one record twice.")
+    rows: dict = {}
+    for d in docs:
+        rows.setdefault(_what(d), []).append(d)
+    _RUN.update(page=page, rows=rows, files={})
+    return docs
+
+
+def list_ready(page) -> bool:
+    """Whether the accounts list answers."""
+    try:
+        _require_documents(page)
+        return bool(list_accounts(page))
+    except (SessionExpired, ListStopped):
+        return False
+
+
+# -- one PDF ------------------------------------------------------------------------
+
+def _fetch(page, row: dict) -> bytes:
+    """The bytes of one record, b"" when it gave none."""
+    _require_documents(page)
+    if not re.fullmatch(r"[A-Za-z]+", row["record_type"]):
+        return b""
+    path = "%s/%s/records/%s/view?type=%s" % (
+        _ACCOUNTS, row["account_id"], row["record_id"], row["record_type"])
+    try:
+        answer = intake.evaluate(page, _PDF_JS, path) or {}
+        log.info("A document's address answered %d", int(answer.get("status") or 0))
+        if _signed_out_answer(answer):
+            raise SessionExpired()
+        if answer.get("status") == 429:
+            raise ListStopped(_BUSY)
+        return intake.decode(answer.get("b64") or "")
+    except (BrowserError, intake.TooLarge) as e:
+        log.info("A document did not arrive (%s)", error_kind(e))
+        return b""
+
+
+def download_document(page, doc: dict, out_path: Path) -> bool:
+    """Save one document of the list, `doc` being its record. False when it
+    alone could not be had, and last_refusal() says why."""
+    _REFUSAL["why"] = ""
+    if _RUN.get("page") is not page:
+        collect_documents(page)
+    alike = _RUN["rows"].get(_what(doc), [])
+    named = [r for r in alike if r["record_id"] == doc.get("record_id")]
+    if not alike:
+        _REFUSAL["why"] = "gone"
+        return False
+    if not named and len(alike) > 1:
+        # Several of one title and period, and none under the id kept for
+        # this one. Refused rather than guessed.
+        _REFUSAL["why"] = "alike"
+        return False
+    row = (named or alike)[0]
+    try:
+        data = _fetch(page, row)
+    except SessionExpired:
+        # One refused document may be only that one. The list says whether
+        # the session is gone.
+        files = dict(_RUN["files"])
+        refused.list_again(lambda: collect_documents(page), SessionExpired, ListStopped)
+        _RUN.setdefault("files", {}).update(files)
+        _REFUSAL["why"] = "refused"
+        return False
+    if not data.startswith(b"%PDF-"):
+        _REFUSAL["why"] = "unreadable" if data else "refused"
+        return False
+    # Two statements are never one file. A letter may be sent twice as it was.
+    file, this = sha256(data).hexdigest(), (row["account_id"], row["record_id"])
+    if _RUN["files"].get(file, this) != this and row["category"] != CORRESPONDENCE:
+        _REFUSAL["why"] = "wrong"
+        return False
+    shared_folder.write_new(out_path, data)
+    _RUN["files"][file] = this
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -407,7 +701,7 @@ def _page_summary(page) -> dict:
 def survey(page, dwell_ms: int = 2000) -> dict:
     """What the page the person left open looks like, without following,
     pressing or downloading anything."""
-    report = {"pages": [], "responses": [], "mapped": False}
+    report = {"pages": [], "responses": [], "mapped": True}
     try:
         page.wait_for_timeout(dwell_ms)
     except Exception:
