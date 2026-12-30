@@ -313,7 +313,7 @@ def run(page, tmp_path, monkeypatch):
             return stop
 
     go.out = out
-    go.saved = lambda: sorted(str(p.relative_to(out)) for p in out.rglob("*.pdf"))
+    go.saved = lambda: sorted(p.relative_to(out).as_posix() for p in out.rglob("*.pdf"))
     go.read = lambda name: json.loads((out / name).read_text(encoding="utf-8"))
     return go
 
