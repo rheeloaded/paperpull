@@ -1304,9 +1304,10 @@ def select_card(page, card: dict) -> bool:
     opt = None
     opt_css = _SWITCHER_OPTION_SEL
     if tid:
-        opt_loc = page.locator(_by_test_id("=", tid))
-        if opt_loc.count() and opt_loc.first.is_visible():
-            opt = opt_loc.first
+        # A hidden copy for a narrow window can come first in the page.
+        shown = _first_visible(page.locator(_by_test_id("=", tid)))
+        if shown is not None and _shows(shown):
+            opt = shown
             opt_css = _by_test_id("=", tid)
     if not opt and digits in _shared_endings(page):
         # Another card ends in the same digits, so they cannot choose it.
@@ -1413,6 +1414,20 @@ def select_card(page, card: dict) -> bool:
     return True
 
 
+def account_name(account: str) -> str:
+    """The card name of a record's `account`, its ' (digits)' taken off."""
+    return re.sub(r"\s*\(\d+\)\s*$", "", account or "")
+
+
+def shows_left_out_card(page, leave_out) -> bool:
+    """Whether the card on show may be one `leave_out` names: its name is
+    one of them, or with any named, its name cannot be read."""
+    if not leave_out:
+        return False
+    name = _current_card_name(page)
+    return not name or card_name_key(name) in {card_name_key(n) for n in leave_out}
+
+
 def card_digits(account: str) -> str:
     """The digits a record's `account` gives its card by."""
     m = re.search(r"\((\d+)\)", account or "")
@@ -1467,8 +1482,17 @@ def ensure_card(page, account: str, leave_out=()) -> bool:
     cards = list_cards(page, leave_out)
     if not cards:
         # No switcher, or one that lists no card, as with a single card.
-        # The card on show is the one there is, as on main (list_cards).
-        return _current_card_digits(page) == digits
+        # The card on show is the one there is, as on main (list_cards). But
+        # with a card left out, or on an ending two cards share, its digits
+        # may be the left out card's, so it is taken only by its whole label.
+        if _current_card_digits(page) != digits:
+            return False
+        if not leave_out and digits not in _shared_endings(page):
+            return True
+        name = _current_card_name(page)
+        if not name or card_name_key(name) in {card_name_key(n) for n in leave_out}:
+            return False
+        return card_name_key(name) == card_name_key(account_name(account))
     shared = _shared_endings(page)
     for c in cards:
         if c.get("digits") == digits and not c.get("left_out") \

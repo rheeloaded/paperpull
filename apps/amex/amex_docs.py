@@ -385,6 +385,10 @@ class App:
         # A card leave_out_cards names is not read, nor are the documents an
         # earlier list holds of it.
         if doc.account and self._is_left_out(doc.account):
+            # Said in the summary, by name, as a card the listing passed over.
+            left_out = self.__dict__.setdefault("_cards_left_out", [])
+            if doc.account not in left_out:
+                left_out.append(doc.account)
             return False
         return True
 
@@ -393,8 +397,7 @@ class App:
         return read_leave_out_cards(self.config.get("leave_out_cards"))
 
     def _is_left_out(self, account: str) -> bool:
-        name = re.sub(r"\s*\(\d+\)$", "", account or "")
-        return site.card_name_key(name) in self._leave_out()
+        return site.card_name_key(site.account_name(account)) in self._leave_out()
 
     def _record_raw(self, r, tax_year: str = "") -> int:
         """Turn one scraped row into a discovery record. Returns 1 if new."""
@@ -500,8 +503,18 @@ class App:
                                      "The card switcher could not be read, and this archive "
                                      "holds statements filed by card.")
         if cards is None:
+            if site.shows_left_out_card(page, leave_out):
+                raise pressing.no_answer(
+                    "read the card switcher", "the card options did not show",
+                    "The card switcher could not be read, and the card on show may be one "
+                    "leave_out_cards names, so it was not read.")
             self._only_the_card_on_show(page)
             cards = []
+        if cards and all(c.get("left_out") for c in cards):
+            raise pressing.Stop("read the settings", "every card is left out", [
+                "Every card in the card switcher is named in leave_out_cards in this app's "
+                "config.json, so no card was read.",
+                "Take a card's name out of leave_out_cards to read it."])
         self._card_count = len(cards)
         total_controls = 0
         if len(cards) > 1 or (cards and (filed or not cards[0]["digits"]
@@ -1007,6 +1020,7 @@ class App:
 
     def cmd_pilot(self):
         self.stats["mode"] = "pilot"
+        self._leave_out()
         print("PILOT MODE - limited supervised test run.\n")
         self.cmd_discover()
         docs = self._select(limit=self.config.get("pilot_count", 5))
@@ -1056,6 +1070,9 @@ class App:
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
         self.stats["mode"] = mode_name
+        # A setting that cannot be read stops the run before the listing is
+        # noted as started, so the last list is not taken for one that stopped.
+        self._leave_out()
         self.cmd_discover()
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
@@ -1403,6 +1420,7 @@ def main(argv=None):
             app.cmd_login()
         elif args.discover:
             app.stats["mode"] = "discover"
+            app._leave_out()
             app.cmd_discover()
         elif args.pilot:
             app.cmd_pilot()

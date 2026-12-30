@@ -1811,3 +1811,113 @@ def test_a_card_of_a_shared_ending_is_told_on_show_by_its_name(monkeypatch, show
         assert site.shows_card(page, alpha) is expected
     finally:
         site._SHARED_ENDINGS.pop(id(page), None)
+
+
+@pytest.mark.parametrize("unread", [[], None], ids=["no-switcher", "switcher-unread"])
+@pytest.mark.parametrize("leave_out, shared, shown, expected", [
+    (["Corporate Card"], set(), "Alpha Card", True),
+    (["Corporate Card"], set(), "Corporate Card", False),
+    (["Corporate Card"], set(), "", False),
+    ([], {"11111"}, "Corporate Card", False),
+    ([], {"11111"}, "Alpha Card", True),
+    ([], set(), "", True),
+], ids=["left-out-set-twin-on-show", "left-out-on-show", "left-out-set-no-name",
+        "shared-other-on-show", "shared-this-on-show", "unique-ending-as-before"])
+def test_with_no_switcher_to_read_a_card_is_taken_by_its_whole_label_when_one_is_left_out(
+        monkeypatch, unread, leave_out, shared, shown, expected):
+    page = SimpleNamespace()
+    monkeypatch.setattr(site, "close_file_type_dialog", lambda page, quiet=False: None)
+    monkeypatch.setattr(site, "list_cards", lambda page, leave_out=(): unread)
+    monkeypatch.setattr(site, "_current_card_digits", lambda page: "11111")
+    monkeypatch.setattr(site, "_current_card_name", lambda page: shown)
+    if shared:
+        site._SHARED_ENDINGS[id(page)] = shared
+    try:
+        assert site.ensure_card(page, "Alpha Card (11111)", leave_out) is expected
+    finally:
+        site._SHARED_ENDINGS.pop(id(page), None)
+
+
+def test_resume_on_the_corporate_card_with_the_switcher_unread_presses_nothing(
+        switcher_run, tmp_path, monkeypatch):
+    # The corporate card is on show with the personal card's digits, and the
+    # switcher cannot be read, so the personal card's record is not taken.
+    monkeypatch.setattr(site, "list_cards", lambda page, leave_out=(): None)
+    out, pressed, captures = switcher_run([CORPORATE, A], resume=True,
+                                          settings=LEAVE_OUT_CORPORATE)
+    assert not pressed and not captures, out
+    assert not any(r["state"] == State.COMPLETED.value for r in saved(tmp_path).values())
+
+
+@pytest.mark.parametrize("on_show, read", [(CORPORATE, False), (A, True)],
+                         ids=["left-out-on-show", "twin-on-show"])
+def test_a_first_run_with_the_switcher_unread_never_reads_a_card_left_out(
+        switcher_run, tmp_path, monkeypatch, on_show, read):
+    monkeypatch.setattr(site, "list_cards", lambda page, leave_out=(): None)
+    out, pressed, captures = switcher_run([on_show], settings=LEAVE_OUT_CORPORATE)
+    assert not pressed
+    if read:
+        assert captures == [0], out
+        assert "could not be read, so only" in folded(out)
+    else:
+        assert panel_reads(out)["stopped"] == 1, out
+        assert "may be one leave_out_cards names" in folded(out)
+        assert not captures and records(tmp_path, "discovery.json") == {}
+
+
+def test_resume_names_the_card_left_out_whose_records_it_passed_over(switcher_run, tmp_path):
+    out, pressed, captures = switcher_run([A, CORPORATE], resume=True,
+                                          settings=LEAVE_OUT_CORPORATE)
+    assert not pressed and not captures, out
+    summary = (tmp_path / "out" / "run-summary.txt").read_text(encoding="utf-8")
+    assert "Cards left out by setting: Corporate Card (11111)" in summary
+
+
+def test_every_card_left_out_stops_and_names_the_setting(switcher_run, tmp_path):
+    out, pressed, captures = switcher_run(
+        [CORPORATE, A], settings={"leave_out_cards": ["Corporate Card", "Alpha Card"]})
+    assert panel_reads(out)["stopped"] == 1, out
+    assert "Every card in the card switcher is named in leave_out_cards" in folded(out)
+    assert "No statement download controls" not in out
+    assert not pressed and not captures
+
+
+def test_a_setting_that_cannot_be_read_leaves_the_last_list_noted_whole(switcher_run, tmp_path):
+    switcher_run([A, B])
+    assert noted_whole(tmp_path)
+    out, pressed, captures = switcher_run([A, B], settings={"leave_out_cards": "Bravo Card"})
+    assert panel_reads(out)["stopped"] == 1, out
+    assert noted_whole(tmp_path)
+
+
+def test_a_hidden_first_copy_of_a_card_option_is_passed_over_for_the_one_that_shows(monkeypatch):
+    tid = "simple_switcher_product_option_1"
+    hidden = SimpleNamespace(is_visible=lambda: False)
+    shown = SimpleNamespace(is_visible=lambda: True)
+    copies = Nodes([hidden, shown])
+    page = SimpleNamespace(wait_for_timeout=lambda ms: None,
+                           locator=lambda css: copies if css == site._by_test_id("=", tid) else Nodes())
+    site._SHARED_ENDINGS[id(page)] = {"11111"}
+    monkeypatch.setattr(site, "_shown_switcher", lambda page: object())
+    monkeypatch.setattr(site, "_current_card_digits", lambda page: "11111")
+    monkeypatch.setattr(site, "_current_card_name", lambda page: "Corporate Card")
+    monkeypatch.setattr(site, "_list_comes", lambda page: True)
+    monkeypatch.setattr(site, "_wait_for_options", lambda page: object())
+    monkeypatch.setattr(site, "_get_no_statements_element",
+                        lambda page: SimpleNamespace(element_handle=lambda: object()))
+    pressed = []
+
+    class Pressed(Exception):
+        pass
+
+    def click(page, control, **kwargs):
+        if kwargs.get("step") == "switch card":
+            pressed.append(control)
+            raise Pressed
+    monkeypatch.setattr(pressing, "click", click)
+    try:
+        with pytest.raises(Pressed):
+            site.select_card(page, {"digits": "11111", "name": "Alpha Card", "tid": tid})
+    finally:
+        site._SHARED_ENDINGS.pop(id(page), None)
+    assert pressed == [shown]

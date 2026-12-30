@@ -35,8 +35,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   as the switcher shows it, and a card it names is never pressed and is named
   in the run summary. On an ending two cards share, the card on show is told by
   its whole label, never its digits alone, and a card is chosen only by its own
-  option id, so a card left out is never taken for the one read. Two such cards
-  both left in still stop the run (#461).
+  option id, so a card left out is never taken for the one read. With the
+  switcher unreadable, a card is taken only by its whole label on show, so a
+  card left out is never read then either. Two such cards both left in still
+  stop the run, and so does a setting that leaves out every card (#461).
 - Fidelity no longer stops listing documents when a tax form carries an unset
   date. The hub sends a negative epoch for it, which crashed the run with "year
   0 is out of range". Such a date is now ignored and the tax year stands in.
