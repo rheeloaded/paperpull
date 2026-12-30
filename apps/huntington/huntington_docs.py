@@ -34,6 +34,7 @@ from paperpull_core.run_reporting import (NEW_LIST_NOTE, NOTHING_OPENED, NOTHING
                                           not_signed_in, report_run_result)
 
 import argparse
+import hashlib
 import logging
 import random
 import re
@@ -43,7 +44,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
 
-from paperpull_core import doc_types, receipt_pdf
+from paperpull_core import doc_types, intake, receipt_pdf
 from paperpull_core import browser as browser_launcher
 import huntington_site as site
 from paperpull_core.models import State
@@ -98,6 +99,9 @@ class Document:
         self.pdf_path = kw.get("pdf_path", "")
         self.pdf_size = kw.get("pdf_size", "")
         self.pdf_pages = kw.get("pdf_pages", "")
+        # What the saved file held, so a later run knows it if the site gives
+        # it for another document.
+        self.pdf_sha256 = kw.get("pdf_sha256", "")
         self.notes = kw.get("notes", "")
         self.discovered_at = kw.get("discovered_at", now_iso())
 
@@ -109,8 +113,11 @@ class Document:
         acct = _account_component(sanitize_component(self.account or ""))
         # A record with neither date is told apart by the one in its title.
         end = self.end or ("" if self.start else self.date)
-        base = (f"{acct}:{self.record_type}:{self.start}:{end}:"
-                f"{sanitize_component(self.title)[:60]}")
+        title = sanitize_component(self.title)
+        if len(title) > 60:
+            # Two long titles may begin alike, so the whole title still counts.
+            title = f"{title[:60]}~{hashlib.sha256(self.title.encode('utf-8')).hexdigest()[:12]}"
+        base = f"{acct}:{self.record_type}:{self.start}:{end}:{title}"
         return f"{base}#{self.occurrence}" if self.occurrence else base
 
     def to_dict(self) -> dict:
@@ -126,6 +133,18 @@ def listed_key(d: dict) -> str:
     return Document(account=d["account"], record_type=d["record_type"],
                     start=d["start"], end=d["end"], title=d["title"],
                     date=d["date"]).key
+
+
+_LAST_FOUR = re.compile(r"\(\.\.\.[^()]+\)$")
+
+
+def _renamed(doc: Document, rec: dict) -> bool:
+    """Whether a record is this same document under an earlier name of its
+    account, all else and the last four digits being the same."""
+    now, then = _LAST_FOUR.search(doc.account or ""), _LAST_FOUR.search(rec.get("account") or "")
+    return (doc.account != rec.get("account") and bool(now and then) and now[0] == then[0]
+            and all(getattr(doc, k) == rec.get(k)
+                    for k in ("record_type", "title", "start", "end", "occurrence")))
 
 
 class App:
@@ -161,6 +180,7 @@ class App:
             self.config["document_types"] = list(ALL_KINDS)
 
         self._listed = None     # keys of the list this run read
+        self._old_files = {}    # digests of files saved before digests were kept
         self._pw = None
         self._browser = None
         self._context = None
@@ -170,6 +190,7 @@ class App:
             "mode": "", "started": now_iso(), "ended": "",
             "discovered": 0, "statements": 0, "tax_documents": 0,
             "escrow_analyses": 0, "correspondence": 0, "other": 0, "skipped_completed": 0, "skipped_out_of_scope": 0,
+            "skipped_by_title": 0,
             "manual_review": 0, "failed": 0, "duplicate_filenames": 0,
             "validation_failures": 0, "dates": [], "new_files": [],
         }
@@ -354,8 +375,12 @@ class App:
     def _record_document(self, d: dict, occurrence: int, sure: bool) -> int:
         """Record one listed document. Returns 1 if new."""
         title, category = d["title"], d["category"]
-        if doc_types.should_skip(title, self.rules) or not doc_types.wanted(category, self.config):
+        if not doc_types.wanted(category, self.config):
             self.stats["skipped_out_of_scope"] += 1
+            return 0
+        if doc_types.should_skip(title, self.rules):
+            # Only a pattern the person wrote, since none is shipped.
+            self.stats["skipped_by_title"] += 1
             return 0
         # The site says what kind each record is. The rules only word a tax
         # form's name.
@@ -424,6 +449,9 @@ class App:
                 print(f"  {kind}: {n}")
             if self.stats["skipped_out_of_scope"]:
                 print(f"  Left out, of a kind not chosen: {self.stats['skipped_out_of_scope']}")
+            if self.stats["skipped_by_title"]:
+                print("  Left out, by a skip pattern in document_rules.json: "
+                      f"{self.stats['skipped_by_title']}")
         return n_new
 
     def _select(self, limit: Optional[int] = None) -> List[Document]:
@@ -506,6 +534,14 @@ class App:
                 # reports as a run that stopped. A return here finished
                 # the run clean, with documents still to download.
                 raise SystemExit(0)
+            except site.Limited:
+                # The list was read whole and still stands, so Resume carries
+                # on from it. Nothing is recorded against this document.
+                self.progress.save(backup=True)
+                print(f"\n!! {site.BUSY}")
+                print("Stopped. Everything downloaded so far is saved. Run Resume later to carry on.")
+                self.write_failure("fetch the document pdf", "too many requests")
+                raise SystemExit(0)
             except site.ListStopped:
                 # Every document after it reads the same list, so the run
                 # stops, with nothing recorded against this one.
@@ -524,14 +560,22 @@ class App:
     _REFUSED = {
         "refused": ("Huntington Bank refused this document's PDF",
                     "fetch the document pdf", "the document pdf was refused"),
+        "unanswered": ("No answer came for this document's PDF",
+                       "fetch the document pdf", "the document pdf request got no answer"),
+        "error": ("Huntington Bank answered with an error instead of this document's PDF",
+                  "fetch the document pdf", "the document pdf request answered an error"),
+        "too_large": ("This document's PDF is larger than PaperPull takes",
+                      "fetch the document pdf", "the document pdf was too large"),
+        "unasked": ("Huntington Bank gives this document a kind PaperPull cannot ask for",
+                    "fetch the document pdf", "the document has a kind that cannot be asked for"),
         "unreadable": ("What arrived was not a PDF",
                        "read the document pdf", "what arrived was not a pdf"),
         "wrong": ("The PDF was another document's",
-                  "check the document pdf", "the pdf was another document's"),
+                  "read the document pdf", "the pdf was the same as another document"),
         "gone": ("Huntington Bank no longer lists this document",
-                 "find the document in the list", "the list no longer has the document"),
+                 "find the document in the list", "the document was not in the list"),
         "alike": ("Several documents look like this one and none has its id",
-                  "find the document in the list", "several documents were alike"),
+                  "find the document in the list", "more than one document was the same"),
         "": ("Could not capture the document PDF",
              "capture the document", "the document would not render"),
     }
@@ -546,7 +590,9 @@ class App:
         if out_path.name != filename:
             self.stats["duplicate_filenames"] += 1
         try:
-            saved = site.download_document(page, doc.to_dict(), out_path)
+            saved = site.download_document(
+                page, doc.to_dict(), out_path,
+                another=lambda digest: self._saved_for_another(doc, digest))
         except site.SessionExpired:
             print("\n  !! Huntington Bank answered with a sign-in page instead of a document.")
             print("     Your session has expired. Sign in again in the open")
@@ -566,6 +612,7 @@ class App:
             return
 
         doc.pdf_path, doc.pdf_filename = str(out_path), out_path.name
+        doc.pdf_sha256 = intake.sha256_of(out_path)
         self._record(doc, State.PDF_SAVED)
 
         result = receipt_pdf.validate_pdf(out_path, self.config["min_pdf_bytes"])
@@ -601,6 +648,23 @@ class App:
         print(f"  Saved: {out_path.name}")
 
     # -- records -----------------------------------------------------------
+
+    def _saved_for_another(self, doc: Document, digest: str) -> bool:
+        """Whether another document's saved file holds these very bytes, by
+        the digest its record keeps, or by the file itself for a record from
+        before one was kept. The same document under an account the person
+        renamed is not another."""
+        for key, rec in self.progress.data.items():
+            if key == doc.key or not isinstance(rec, dict) or not rec.get("downloaded_ok"):
+                continue
+            theirs = rec.get("pdf_sha256")
+            if not theirs:
+                if key not in self._old_files:
+                    self._old_files[key] = intake.sha256_of(rec.get("pdf_path") or "")
+                theirs = self._old_files[key]
+            if theirs == digest and not _renamed(doc, rec):
+                return True
+        return False
 
     def _record(self, doc: Document, state: State, notes: str = ""):
         doc.state = state.value
@@ -701,11 +765,10 @@ class App:
         self.stats["mode"] = "resume"
         # After a run that never read the list whole, such as one with no
         # sign-in window open, the list is read first. Carrying on from the
-        # saved one would find nothing left and miss every new document. A dry
-        # run uses the records on disk, and with none Resume asks for a run
-        # that lists.
-        if (not self.args.dry_run and self.discovery.data
-                and listing.read_again_first(self, noun="documents")):
+        # saved one would find nothing left and miss every new document. So is
+        # a first list that stopped. A dry run uses the records on disk, and
+        # with no list ever begun Resume asks for a run that lists.
+        if not self.args.dry_run and listing.read_again_first(self, noun="documents"):
             self.cmd_discover(quiet=True)
         docs, waiting = listing.resume_batch(self)
         listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting)

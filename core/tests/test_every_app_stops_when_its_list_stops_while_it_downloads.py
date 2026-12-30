@@ -423,6 +423,9 @@ NOT_A_LIST = {
     ("scalable", "FilesTooMany"):
         "a request to slow down in answer to one document's file. The list was read whole "
         "before and stays so, and Resume goes on from there after a wait",
+    ("huntington", "Limited"):
+        "a limit on requests in answer to one document's PDF. The list was read whole "
+        "before and stays so, and Resume goes on from there after a wait",
     ("cibc", "NotBuilt"):
         "a first shell, which lists and downloads nothing until it is built, so no list "
         "read again changes it",

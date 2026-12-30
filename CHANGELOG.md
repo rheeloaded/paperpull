@@ -32,7 +32,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   its address, asks for the list that page asks for, for every account, and presses
   nothing. A list it cannot read whole stops the run, and Continue then reads the
   list again before it takes anything. Run on one sign-in with a checking account
-  and a mortgage.
+  and a mortgage. No letter is left out for its title, and one file given for two
+  statements is refused, also in a later run.
 - **ING's Resume notices when you switch the Postbox to ten years (#378, thanks
   @dasHorst99).** A list read to its end now notes whether it covered one year
   or ten, as ING's own period control showed it. When you have applied another
