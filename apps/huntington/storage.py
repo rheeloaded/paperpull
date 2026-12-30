@@ -16,13 +16,18 @@ from paperpull_core.spec import (AppSpec, CsvSpec, DOCUMENT, Folder,
 DOCUMENT_INDEX_COLUMNS = [
     "Account Holder",
     "Document Date", "Category", "Document Summary", "Document Title",
-    "Period", "PDF Filename", "PDF Full Path", "PDF File Size",
+    "Account", "Period", "PDF Filename", "PDF Full Path", "PDF File Size",
     "PDF Page Count", "Source URL", "Classification Confidence",
     "Downloaded At", "Verified At", "Processing Status", "Notes",
 ]
 
-# The shell lists and files nothing. Document kinds wait on the recording.
+STATEMENT = "Statement"
+ESCROW = "Escrow Analysis"
+TAX = "Tax Document"
+CORRESPONDENCE = "Correspondence"
+# A record of a kind the site has not shown yet. Never downloaded unless asked for.
 OTHER = "Other Document"
+ALL_KINDS = [STATEMENT, ESCROW, TAX, CORRESPONDENCE]
 
 SPEC = AppSpec(
     provider="Huntington Bank",
@@ -30,18 +35,26 @@ SPEC = AppSpec(
     project_dir=Path(__file__).resolve().parent,
     kind=DOCUMENT,
     folders=[
-        Folder("huntington_documents", "Documents"),
+        Folder("statements", "Statements"),
+        Folder("escrow_analyses", "Escrow Analyses", precreate=False),
+        Folder("tax_documents", "Tax Documents"),
+        Folder("correspondence", "Correspondence", precreate=False),
+        Folder("other_documents", "Other Documents", precreate=False),
         *INFRASTRUCTURE_FOLDERS,
     ],
-    routes={},
-    default_route="huntington_documents",
+    routes={
+        STATEMENT: "statements",
+        ESCROW: "escrow_analyses",
+        TAX: "tax_documents",
+        CORRESPONDENCE: "correspondence",
+    },
+    default_route="other_documents",
     csv_files=[
         CsvSpec("document_index_csv", "Huntington Bank Document Index.csv", DOCUMENT_INDEX_COLUMNS),
     ],
     config_defaults={
         "pilot_count": 5,
-        # Which kinds a run downloads, once it can download anything.
-        "document_types": [OTHER],
+        "document_types": list(ALL_KINDS),
     },
     base_url="https://www.huntington.com/",
     rules_filename="document_rules.json",

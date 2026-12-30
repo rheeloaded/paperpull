@@ -715,6 +715,7 @@ ANSWERS = {
     ("apps/discoverbank/discoverbank_site.py", "_STATEMENTS_FETCH_JS"): IN_PAGE,
     ("apps/ezpassva/ezpassva_site.py", "_FETCH_JS"): IN_PAGE_BESIDE,
     ("apps/homedepot/homedepot_site.py", "_FETCH_HISTORY_JS"): IN_PAGE,
+    ("apps/huntington/huntington_site.py", "_JSON_JS"): IN_PAGE,
     ("apps/kroger/kroger_site.py", "_FETCH_HISTORY_JS"): IN_PAGE,
     ("apps/myecp/myecp_site.py", "_FETCH_JS"): IN_PAGE_BESIDE,
     ("apps/mypay/mypay_site.py", "_HISTORY_JS"): IN_PAGE,

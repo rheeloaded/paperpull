@@ -116,6 +116,7 @@ MENDED = {
     ("cloudflare", "download_bill"): "_fetch_invoice",
     ("fedex", "download_bill"): "_fetch_file",
     ("firsthorizon", "download_statement"): "_catch_statement",
+    ("huntington", "download_document"): "_fetch",
     ("ing", "download_document"): "_fetch",
     ("irs", "download_bill"): "_fetch",
     ("mercury", "download_bill"): "_fetch_pdf",

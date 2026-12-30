@@ -363,8 +363,8 @@ signin_watch._READ_READY_CDP_JS = %r + signin_watch._READ_READY_CDP_JS
 # front page, the only address their requests name, so they name no page to
 # tell a sign-in by until a recording shows where it is drawn (#369, #370, #371).
 # Rocket Mortgage opens rocket.com, so it waits for a recording too (#387).
-# Huntington Bank and 1&1 also wait for a recording to show their account pages (#421, #306).
-CANNOT_TELL = {"aok", "applecard", "bofa", "check24", "cibc", "cloudflare", "fairfaxwater", "huntington",
+# 1&1 also waits for a recording to show its account pages (#306).
+CANNOT_TELL = {"aok", "applecard", "bofa", "check24", "cibc", "cloudflare", "fairfaxwater",
     "welcomelink",
     "municipalonlinepayments",
                "mypay", "paylocity", "officedepot", "oneandone", "progressive", "raisin", "republicservices",
@@ -479,7 +479,7 @@ def test_the_first_shells_here_say_nothing_to_watch(providers, monkeypatch, caps
     """Every app whose site says it is not mapped yet, through announce
     itself with that app's own site the one imported."""
     shells = sorted(n for n, s in providers.items() if getattr(s, "NOT_MAPPED", ""))
-    assert {"cibc", "huntington", "mbna", "officedepot", "oneandone", "progressive",
+    assert {"cibc", "mbna", "officedepot", "oneandone", "progressive",
             "rocketmortgage", "samsclub"} <= set(shells)
     monkeypatch.setenv("PAPERPULL_RUN_MARK", "ab" * 16)
     for name in shells:
@@ -500,7 +500,7 @@ def test_every_first_shell_is_one_the_panel_knows(providers):
     assert sorted(cards) == sorted(providers)
     shells = {n for n, s in providers.items() if getattr(s, "NOT_MAPPED", "")}
     marked = {slug for slug, card in cards.items() if card.get("shell") is True}
-    assert {"cibc", "huntington", "mbna", "officedepot", "oneandone", "progressive",
+    assert {"cibc", "mbna", "officedepot", "oneandone", "progressive",
             "rocketmortgage", "samsclub"} <= shells
     assert marked == shells
     assert all(card.get("shell", False) in (True, False) for card in cards.values())
