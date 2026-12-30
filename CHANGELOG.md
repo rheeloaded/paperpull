@@ -29,6 +29,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- Fidelity no longer stops listing documents when a tax form carries an unset
+  date. The hub sends a negative epoch for it, which crashed the run with "year
+  0 is out of range". Such a date is now ignored and the tax year stands in.
 - Poppins Payroll saves the setup forms (SS-4, 2848, IL-2848 and the Illinois
   unemployment insurance power of attorney). Poppins stores them under names
   with no .pdf at the end, which the app refused, so each one failed on every
