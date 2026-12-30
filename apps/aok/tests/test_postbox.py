@@ -2247,9 +2247,41 @@ def test_issue_303_reports_more_about_a_two_page_query_without_replaying_it(tmp_
         {"entry": site.NAMED_QUERY_PARAMS.index("sort") + 1, "kind": "other",
          "sort_shape": {"fields": 1, "directions": 1, "other_words": 0, "brackets": 2}},
     ]
-    assert extra["query_named"] == extra["query_fields"][::2]
+    assert extra["query_named"] == extra["query_fields"][2:]
     assert "mockMailbox" not in written and "createdAt[asc]" not in written
     assert not page.context.request.gets and site.shown_read() is None
+
+
+@pytest.mark.parametrize("box, sort", [
+    ("inbox", "createdAt%7Cdesc"), ("postfach", "readAt%3B%20ASC"), ("INBOX", "createdat%2F%2Fasc")])
+def test_issue_303_reads_a_two_page_list_that_names_the_postfach_and_a_sort(box, sort):
+    """The query the tester's failure file showed in kinds only, made up again."""
+    urls = [LIST_URL.split("?")[0] + f"?mockMailbox={box}&page={n}&sort={sort}" for n in range(2)]
+    first = _issue_303_page(0, _issue_303_entries(100, 9) + [entry(1, attachments=[attachment(1)])],
+                            pages=2, total=11)
+    second = _issue_303_page(1, [entry(2, attachments=[attachment(2)])], pages=2, total=11)
+    page = Page(answers=[Resp(urls[0], first)],
+                served={urls[0]: Resp(urls[0], first), urls[1]: Resp(urls[1], second)})
+    assert [row["id"] for row in site.list_documents(page)] == [A[1], A[2]]
+    # Each page is read, then both again, with the other fields as AOK sent them.
+    assert [url for url, _ in page.context.request.gets] == [urls[1], *urls]
+
+
+@pytest.mark.parametrize("name, value, explained", [
+    ("mockmailbox", "inbox", True), ("mockmailbox", "Postfach", True),
+    ("mockmailbox", "outbox", False), ("mockmailbox", "inbox2", False),
+    ("mockmailbox", "inbox,sent", False), ("mockmailbox", "", False),
+    ("status", "inbox", False), ("folder", "inbox", False), ("filter", "postfach", False),
+    ("size", "inbox", False), ("perpage", "inbox", False), ("skip", "inbox", False),
+    ("sort", "createdAt|desc", True), ("sort", "READAT; asc", True),
+    ("sort", "createdAt||||desc", False), ("sort", "createdAt[desc]", False),
+    ("sort", "createdAt(desc", False), ("sort", "createdAt|desc|readAt", False),
+    ("sort", "createdAt|x|desc", False), ("sort", "subject|desc", False),
+    ("sort", "desc|createdAt", False), ("sort", "createdAt|down", False),
+    ("sort", "|createdAt|desc", False), ("filter", "createdAt|desc", False),
+    ("orderby", "createdAt|desc", False), ("mockmailbox", "createdAt|desc", False)])
+def test_issue_303_only_the_postfachs_word_and_one_plain_sort_are_explained(name, value, explained):
+    assert site._explained(name, value) is explained
 
 
 def test_run_all_stops_when_the_postfach_shifts_between_pages(tmp_path, monkeypatch):
@@ -2421,7 +2453,8 @@ def test_a_single_page_is_checked_again_before_each_pdf(tmp_path):
     assert site.shown_read() is None
 
 
-@pytest.mark.parametrize("query", ["scope=sent", "exampleMode=%69nbox", "sort=createdAt%5Bdesc%5D"])
+@pytest.mark.parametrize("query", ["scope=sent", "exampleMode=%6Futbox", "status=inbox",
+                                   "sort=createdAt%5Bdesc%5D"])
 def test_a_numbered_list_with_an_unexplained_parameter_is_never_replayed(query):
     first_url = LIST_URL.replace("size=50", "page=0&" + query)
     next_url = first_url.replace("page=0", "page=1")
