@@ -39,7 +39,31 @@ URLS = {
 }
 
 class ListStopped(RuntimeError):
-    """The Postbox or a document could not be read unambiguously."""
+    """The Postbox or a document could not be read unambiguously.
+
+    `code` names the check that stopped it, in fixed words of this file's own
+    and never the page's, for the run to say and a failure file to carry
+    (failure.list_code)."""
+
+    def __init__(self, why: str = "", *, code: str = ""):
+        super().__init__(why or code)
+        self.code = code
+
+
+# The fixed words for the stops with a step of their own, and what the person
+# does about each (next_step).
+NOT_OPEN = "the postbox is not open"
+STRAY_CODE = "a download came that no open asked for"
+_NEXT_STEP = {
+    NOT_OPEN: "Open the Postbox in the Hanseatic Bank browser and run again.",
+    STRAY_CODE: "Any file set aside is in Manual Review.",
+}
+
+
+def next_step(stop) -> str:
+    """What the person does about a list stop, in fixed words, or "" for one
+    that has no step of its own. Never the stop's text."""
+    return _NEXT_STEP.get(getattr(stop, "code", None), "")
 
 
 class SessionExpired(RuntimeError):
@@ -368,7 +392,7 @@ def _require_postbox(page, reach: bool = True):
     if not path or looks_signed_out(page):
         raise SessionExpired("Sign in to Hanseatic Bank in the browser.")
     if not POSTBOX_PATH.fullmatch(path) and not (reach and reach_postbox(page)):
-        raise ListStopped("Open the Postbox in the Hanseatic Bank browser and run again.")
+        raise ListStopped("Open the Postbox in the Hanseatic Bank browser and run again.", code=NOT_OPEN)
 
 
 # The Postbox itself, the address its own link names, never a message's.
@@ -508,7 +532,7 @@ def _link_of(page, row):
     address = urlsplit(urls.join(page.url, href))
     if (address.scheme != "https" or address.netloc != "meine.hanseaticbank.de"
             or not POSTBOX_PATH.fullmatch(address.path)):
-        raise ListStopped("A Postbox link points outside the known document area.")
+        raise ListStopped(code="A Postbox link points outside the known document area.")
     words = re.sub(r"[/_.~-]+", " ", address.path)
     if (FORBIDDEN_CONTROL_RE.search(words) or SETTINGS_CONTROL_RE.search(words)
             or row.evaluate("(a) => Boolean(a.closest('form'))")):
@@ -523,12 +547,12 @@ def _entry(page, row):
     text = " ".join(row.inner_text(timeout=3000).split())
     dates = list(ROW_DATE.finditer(text))
     if not dates:
-        raise ListStopped("A Postbox entry has no recognizable date.")
+        raise ListStopped(code="A Postbox entry has no recognizable date.")
     date_match = dates[-1]
     try:
         row_dates = [_iso(m.group()) for m in dates]
     except ValueError:
-        raise ListStopped("A Postbox entry has an invalid date.") from None
+        raise ListStopped(code="A Postbox entry has an invalid date.") from None
     # The identity keeps the last date, the day the row was posted.
     date = row_dates[-1]
     # A row that shows a period before that day is dated by the period's
@@ -541,7 +565,7 @@ def _entry(page, row):
     title = (text[:date_match.start()] + " " + text[date_match.end():]).strip()
     subtitle = " ".join(row.locator(SUBTITLE).first.inner_text(timeout=3000).split())
     if not title or not subtitle:
-        raise ListStopped("A Postbox entry has no recognizable title.")
+        raise ListStopped(code="A Postbox entry has no recognizable title.")
     refused = False
     try:
         address = _link_of(page, row)
@@ -681,11 +705,11 @@ def collect_documents(page, keep=None, config=None, *, expand=True):
         _require_postbox(page, reach=expand)
         rows = _read_rows(page)
         if not rows.shown and not page.get_by_text(EMPTY).count():
-            raise ListStopped("The Postbox document list is absent or unfamiliar.")
+            raise ListStopped(code="The Postbox document list is absent or unfamiliar.")
         if previous is not None and not (
                 rows.shown > previous.shown
                 and previous.every() <= rows.every()):
-            raise ListStopped("The Postbox did not append older documents as expected.")
+            raise ListStopped(code="The Postbox did not append older documents as expected.")
         more = page.get_by_role("button", name=MORE)
         if not expand or not more.count() or (more.count() == 1 and not more.is_visible()):
             wanted = (lambda r: keep is None or keep(r["date"]))
@@ -700,10 +724,10 @@ def collect_documents(page, keep=None, config=None, *, expand=True):
             return Listed([record for record, _ in rows.values() if wanted(record)],
                           alike, refused)
         if more.count() != 1:
-            raise ListStopped("The Postbox history control is ambiguous.")
+            raise ListStopped(code="The Postbox history control is ambiguous.")
         history_label = more.inner_text(timeout=3000)
         if not is_safe_control(history_label) or more.evaluate("(button) => Boolean(button.form)"):
-            raise ListStopped("The Postbox history control could not be verified.")
+            raise ListStopped(code="The Postbox history control could not be verified.")
         previous = rows
         try:
             pressing.click(page, more, css="button", what="Show older Postbox documents",
@@ -721,8 +745,8 @@ def collect_documents(page, keep=None, config=None, *, expand=True):
                 break
             page.wait_for_timeout(250)
         else:
-            raise ListStopped("The Postbox did not append older documents.")
-    raise ListStopped("The Postbox history did not finish loading.")
+            raise ListStopped(code="The Postbox did not append older documents.")
+    raise ListStopped(code="The Postbox history did not finish loading.")
 
 
 def _press_document(page, row):
@@ -755,7 +779,7 @@ def _row_now(page, document_id):
     row = page.locator(ROW + ":visible").nth(index)
     # The row at that place must still be the one identified.
     if _entry(page, row)["document_id"] != document_id:
-        raise ListStopped("The Postbox document changed before it could be opened.")
+        raise ListStopped(code="The Postbox document changed before it could be opened.")
     return row
 
 
@@ -883,7 +907,7 @@ class Catcher:
     def ready(self):
         self.check_copies()
         if self.strays:
-            raise ListStopped(STRAY)
+            raise ListStopped(STRAY, code=STRAY_CODE)
         if self.unanswered and self.routed_at is not None:
             # A held open whose page was left only by a route inside it may
             # still deliver. The next row is opened only once a whole
@@ -894,10 +918,10 @@ class Catcher:
                         until=lambda: self.strays > 0)
             self.routed_at = None
             if self.strays:
-                raise ListStopped(STRAY)
+                raise ListStopped(STRAY, code=STRAY_CODE)
             self.unanswered = 0
         if self.unanswered:
-            raise ListStopped(HELD)
+            raise ListStopped(HELD, code="a held document may still be sent")
 
     def expect(self):
         self.taken = []
@@ -933,7 +957,7 @@ def download_document(page, document_id, path, catcher=None):
     await_approval(page)
     row = _row_now(page, document_id)
     if row is None:
-        raise ListStopped("The previously listed document is missing from the Postbox.")
+        raise ListStopped(code="The previously listed document is missing from the Postbox.")
     catcher.expect()
     try:
         # Counted before the press, since its download can arrive while the
@@ -971,7 +995,7 @@ def download_document(page, document_id, path, catcher=None):
                 row = _row_now(page, document_id)
                 if row is None:
                     raise ListStopped(
-                        "The previously listed document is missing from the Postbox.")
+                        code="The previously listed document is missing from the Postbox.")
                 if catcher.loads != loads:
                     # A page loaded since the held open was made, so its
                     # page is gone and it owes nothing, and this open alone
@@ -1002,7 +1026,7 @@ def download_document(page, document_id, path, catcher=None):
         catcher.waiting = False
     if (len(catcher.taken) != 1
             or not catcher.taken[0].url.startswith("blob:https://meine.hanseaticbank.de/")):
-        raise ListStopped("The Postbox did not deliver a single bank PDF.")
+        raise ListStopped(code="The Postbox did not deliver a single bank PDF.")
     strays = catcher.strays
     catcher.listen(SETTLE_SECONDS)
     if pressed_again and catcher.strays == strays:
@@ -1015,7 +1039,7 @@ def download_document(page, document_id, path, catcher=None):
         # this row's too, and nothing is left to compare it with.
         catcher.excused += catcher.strays - strays
         catcher.copies = []
-        raise ListStopped(TWO)
+        raise ListStopped(TWO, code="two downloads came for one open")
     intake.save_download_as(catcher.taken[0], path)
     if routed and catcher.unanswered:
         catcher.routed_at = time.monotonic()
@@ -1026,7 +1050,7 @@ def download_document(page, document_id, path, catcher=None):
         catcher.check_copies()
         if catcher.strays != strays:
             catcher.excused += catcher.strays - strays
-            raise ListStopped(TWO)
+            raise ListStopped(TWO, code="two downloads came for one open")
     return True
 
 

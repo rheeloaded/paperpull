@@ -491,10 +491,11 @@ class App:
             # Nothing of this listing is recorded, and the listing stays
             # noted as one that stopped, so neither this run nor a Resume
             # calls it whole.
-            print(f"\n!! The 1822direkt list could not be read whole, since {stop}.")
+            print(f"\n!! The 1822direkt list could not be read whole ({failure.list_code(stop)}).")
             print("   Nothing from this listing is recorded, and this run stops rather than")
             print("   call the list read. Look at the browser window, then run it again.")
-            self.write_failure("read the documents list", "the list stopped partway")
+            self.write_failure("read the documents list", "the list stopped partway",
+                               extra=failure.list_stop(failure.list_code(stop)))
             raise SystemExit(1)
         log.info("1822direkt: %d document(s) in the Postfach", len(raw))
         # A document with no date the app can read has no key, so it is
@@ -664,9 +665,11 @@ class App:
         that lists carries on from (listing.read_again_stopped)."""
         log.info("the list could not be read again (%s, %s)", type(stop).__name__,
                  failure.error_kind(stop))
-        self.write_failure("read the documents list again", "the list stopped partway")
+        self.write_failure("read the documents list again", "the list stopped partway",
+                           extra=failure.list_stop(failure.list_code(stop)))
         listing.read_again_stopped(self, (
-            "The 1822direkt list could not be read again whole (%s), so this run stops here." % stop))
+            "The 1822direkt list could not be read again whole (%s), so this run stops here."
+            % failure.list_code(stop)))
 
     def download_one(self, page, doc: Document, filename: str):
         """Download one document PDF straight to its final path.
@@ -950,7 +953,7 @@ class App:
         return self._journal
 
     def write_failure(self, step: str, reason: str, text: str = "",
-                      postmortem: dict = None) -> None:
+                      postmortem: dict = None, extra: dict = None) -> None:
         """What the page looked like when this went wrong, to a file.
 
         Written without anybody having to know to ask for it, because a
@@ -962,7 +965,10 @@ class App:
         is still sitting on the thing that broke."""
         if self.stats.get("failure_files"):
             return
-        extra = {"postmortem": postmortem} if postmortem else None
+        extra = dict(extra or {})
+        if postmortem:
+            extra["postmortem"] = postmortem
+        extra = extra or None
         # A checkpoint at the moment it gave up. It is also what makes the
         # journal when nothing had written to it yet, and every tester file
         # sent in on 2026-09-25 came back without one for that reason.

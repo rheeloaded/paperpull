@@ -34,7 +34,10 @@ _ACCOUNT_KEYS = {"id", "accountid", "billingaccountid", "guarantorid"}
 _VIEWER_DOWNLOAD = re.compile(rf"{DETAILS_PATH}/Download[A-Za-z]{{1,48}}/?")
 _DIALOG = '[role=dialog].Popup:visible'
 _DIALOG_HEADING = re.compile(r"^(?:Statement(?: PDF)?|Billing Statement|View Statement(?: \(PDF\))?|View PDF|PDF Viewer)$", re.I)
-_OPEN_LIST = "In Medical Billing, open View billing and payment details, then Statements."
+OPEN_LIST = "In Medical Billing, open View billing and payment details, then Statements."
+# Fixed words for the two stops the person clears (kaiser_site.next_step).
+NOT_OPEN = "the medical statements list is not open"
+VIEWER_OPEN = "the medical statement viewer is still open"
 _READ_ROW = r"""row => {
     const dates = row.querySelectorAll('.ba_details_statement_date');
     const actionable = [
@@ -90,7 +93,12 @@ _READ_LIST = r"""(heading, datePattern) => {
 
 
 class MedicalListError(RuntimeError):
-    """Medical billing did not show a complete, unambiguous statement list."""
+    """Medical billing did not show a complete, unambiguous statement list.
+    `code` is the check that stopped it, as site.ListStopped's is."""
+
+    def __init__(self, why: str = "", *, code: str = ""):
+        super().__init__(why or code)
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -131,18 +139,18 @@ def _account_scope(url: str) -> str:
 
 def _read_rows(page) -> dict[MedicalBill, str]:
     if not is_statement_tab(page):
-        raise MedicalListError(_OPEN_LIST)
+        raise MedicalListError(OPEN_LIST, code=NOT_OPEN)
     heading = page.get_by_role("heading", level=2, name=_HEADING)
     source_url = page.url
     deadline = monotonic() + 8
     while True:
         view = heading.evaluate(_READ_LIST, _ROW_DATE.pattern)
         if not view or view["more"] or page.url != source_url:
-            raise MedicalListError("The visible medical statements list is incomplete.")
+            raise MedicalListError(code="The visible medical statements list is incomplete.")
         if view["rows"] or view["empty"]:
             break
         if monotonic() >= deadline:
-            raise MedicalListError("Kaiser did not finish showing the medical statements list.")
+            raise MedicalListError(code="Kaiser did not finish showing the medical statements list.")
         page.wait_for_timeout(150)
     if not view["rows"]:
         return {}
@@ -151,11 +159,12 @@ def _read_rows(page) -> dict[MedicalBill, str]:
     indexes = set()
     for entry in view["rows"]:
         if not entry:
-            raise MedicalListError("Kaiser showed a medical statement control PaperPull could not identify.")
+            raise MedicalListError("Kaiser showed a medical statement control PaperPull could not identify.",
+                                   code="a medical statement control was not identified")
         index, row_text, date_text = entry
         bill = _bill_from_row(row_text, date_text, account)
         if bill in selected or index in indexes:
-            raise MedicalListError("Kaiser showed indistinguishable medical statement rows.")
+            raise MedicalListError(code="Kaiser showed indistinguishable medical statement rows.")
         selected[bill] = index
         indexes.add(index)
     return selected
@@ -176,9 +185,10 @@ def _bill_from_row(row_text: str, date_text: str, account_scope: str) -> Medical
     try:
         dates = {_iso_date(value) for value in _ROW_DATE.findall(date_text)}
     except ValueError:
-        raise MedicalListError("A medical statement row showed an invalid date.") from None
+        raise MedicalListError(code="A medical statement row showed an invalid date.") from None
     if len(dates) != 1 or not account_scope:
-        raise MedicalListError("A medical statement row did not identify its date and billing account.")
+        raise MedicalListError("A medical statement row did not identify its date and billing account.",
+                               code="a medical row names no date and account")
     date = dates.pop()
     row = sha256(normalized.encode()).hexdigest()
     key = sha256(f"kaiser:medical:{account_scope}:{row}".encode()).hexdigest()
@@ -365,7 +375,7 @@ def download_bill(page, bill: MedicalBill, out_path: Path, *, press, press_own=N
     """`press` presses the viewer's Close, `press_own` the statement's own link
     (the same as `press` when not given)."""
     if not _close_viewer(page, press):
-        raise MedicalListError("Close the medical statement viewer and leave Statements open.")
+        raise MedicalListError(code=VIEWER_OPEN)
     rows = _read_rows(page)
     if bill not in rows:
         return False
@@ -384,7 +394,7 @@ def download_bill(page, bill: MedicalBill, out_path: Path, *, press, press_own=N
         return False
     data = _capture_inline_pdf(page, eligible[0], press_own or press, bill.date_text)
     if not _close_viewer(page, press):
-        raise MedicalListError("Close the medical statement viewer and leave Statements open.")
+        raise MedicalListError(code=VIEWER_OPEN)
     if not data or not _matches_pdf(data, bill):
         return False
     shared_folder.write_whole(out_path, data)

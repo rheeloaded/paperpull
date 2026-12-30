@@ -1326,19 +1326,20 @@ class App:
             history = history or {}
         except Exception as e:
             print(f"  Could not survey the purchase history: {type(e).__name__}")
+        report = history
         if stopped is not None:
             # The file says the history was not read and why, in the stop's
             # own words.
             stop = stopped
-            history = dict(history or {}, documents_page_opened=bool(opened),
-                           stopped={"step": stop.step, "reason": stop.reason, "facts": stop.facts})
-        if history is not None:
-            counted = [h for k, h in history.items() if k.isdigit()]
+            report = dict(history or {}, documents_page_opened=bool(opened),
+                          stopped={"step": stop.step, "reason": stop.reason, "facts": stop.facts})
+        if report is not None:
+            counted = [h for k, h in (history or {}).items() if k.isdigit()]
             after = {"cards_collected": sum(h.get("entries", 0) for h in counted),
                      "became_purchases": sum(h.get("entries", 0) for h in counted)}
             out = self.paths.diagnostics / "diagnose-history.json"
-            tab.keep(history)
-            write_shaped(out, history, words)
+            tab.keep(report)
+            write_shaped(out, report, words)
             print(f"  Wrote {out}")
             print("  That is the detailed file, for repairing this provider. Any word")
             print("  in it that is not on PaperPull's fixed list is written as its")

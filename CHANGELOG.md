@@ -88,6 +88,18 @@ All notable changes to PaperPull are recorded here. Versioning follows
   discount. When the items read do not add up to the subtotal on the receipt,
   the run says so and the Notes column gives both amounts. The PDFs, dates and
   totals were right and do not change, and neither do receipts already saved.
+- **Eighteen more apps keep an error's own text out of their logs and messages
+  (#308).** Alpaca, Amazon Visa, BBVA, Best Buy, Bilt, BW-Bank, Cetera, Chase
+  business, Cloudflare, Coinbase, Consorsbank, 1822direkt, DKB, FedEx, First
+  Horizon, Hanseatic Bank, the IRS and Kaiser Permanente no longer put an
+  error's own text in a log or on screen when a list or a document fails. That
+  text can carry a file path, an address or a page's words, and a log can be
+  shared. When a list stops, most of them name the check that stopped it in
+  fixed words, on screen and in the failure file. Where only you can clear the
+  stop, Cloudflare, Hanseatic Bank, Kaiser Permanente and BW-Bank say how, such
+  as trying again later when Cloudflare limits requests. A BW-Bank inbox batch
+  asks you to sign in again only when that can help, not when its ZIP is too
+  large or holds no PDF.
 
 ## [0.83.0] - 2026-12-27
 

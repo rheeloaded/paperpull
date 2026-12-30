@@ -727,7 +727,7 @@ def test_a_signed_out_discover_asks_to_sign_in_again(tmp_path, monkeypatch):
         app.cmd_discover(quiet=True)
     said = out.getvalue()
     assert "Bilt answered as signed out" in said and "Sign in again" in said
-    assert "one Bilt Card" not in said
+    assert "one Bilt Card" not in said and "stopped partway" not in said
     assert w.presses == []
 
 
