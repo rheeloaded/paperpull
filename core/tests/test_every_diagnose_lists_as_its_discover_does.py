@@ -491,8 +491,6 @@ LOOK = ("its Diagnose reads a set number of the newest pages on purpose, and the
 EXEMPT = {
     ("cibc", "collect_documents", "keep"): (SHELL, lambda: _shell_unbuilt("cibc")),
     ("cibc", "collect_documents", "config"): (SHELL, lambda: _shell_unbuilt("cibc")),
-    ("huntington", "collect_documents", "keep"): (SHELL, lambda: _shell_unbuilt("huntington")),
-    ("huntington", "collect_documents", "config"): (SHELL, lambda: _shell_unbuilt("huntington")),
     ("mbna", "collect_documents", "keep"): (SHELL, lambda: _shell_unbuilt("mbna")),
     ("mbna", "collect_documents", "config"): (SHELL, lambda: _shell_unbuilt("mbna")),
     ("officedepot", "collect_documents", "keep"): (SHELL, lambda: _shell_unbuilt("officedepot")),
@@ -518,7 +516,7 @@ EXEMPT = {
 NAMED = {"netbenefits", "invest529", "amazonvisa", "dkb", "direkt1822", "renaultbank",
          "affirm", "fairfaxwater", "consorsbank", "hanseatic", "fidelity", "fidelitydirect", "sparkassepc", "ing",
          "redcard", "irs", "venmo", "apple", "uber", "cibc", "mbna", "scalable",
-         "progressive", "officedepot", "rocketmortgage", "samsclub", "huntington", "oneandone",
+         "progressive", "officedepot", "rocketmortgage", "samsclub", "oneandone",
          "republicservices"}
 # The apps whose report lists through a function its run reaches only
 # inside the site module, read by the setting that function takes.

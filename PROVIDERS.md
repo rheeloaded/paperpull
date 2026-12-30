@@ -10,7 +10,7 @@ telecoms, payroll systems, and retailers real people actually use.
   [provider request](https://github.com/rheeloaded/paperpull/issues/new/choose)
   so someone with that account can pick it up.
 
-## Supported (103, plus nineteen built and waiting for a tester, and eight first shells)
+## Supported (103, plus twenty built and waiting for a tester, and seven first shells)
 
 | App | Provider | Country | Documents | Category |
 |-----|----------|---------|-----------|----------|
@@ -58,7 +58,7 @@ telecoms, payroll systems, and retailers real people actually use.
 | [`fedex`](apps/fedex) | FedEx (Billing Online) | United States | Shipping invoices. UNTESTED, built from a login not connected to Billing Online, no invoice seen. Use it? Run Diagnose and attach the file to issue #54 | Shipping |
 | [`fidelity`](apps/fidelity) | Fidelity Investments | United States | Statements, trade confirmations, tax forms. Not for Fidelity Direct in Germany, which has its own app `fidelitydirect`, read here through the Document Access Hub API, nothing clicked | Brokerage |
 | [`fidelitydirect`](apps/fidelitydirect) | Fidelity Direct (Germany, Fidelity International) | Germany | Mailbox PDFs, the whole history, through the mailbox API from inside the page, nothing clicked. UNTESTED whether a download marks an unread message read, and whether the mailbox answer can come in pages. Contributed by @MelleD. The contributor's own run saved PDFs from the mailbox. Not the US Fidelity Investments, which is `fidelity` | Brokerage |
-| [`huntington`](apps/huntington) | Huntington Bank | United States | UNTESTED, a first shell for sign-in and Record steps. Sign in, record one trip to a document, then check the recording for private details and attach it to issue #421 | Bank / credit union |
+| [`huntington`](apps/huntington) | Huntington Bank | United States | Account and mortgage statements, escrow analyses, tax forms and letters of every account on the View Statements and Documents page, asked for at the addresses that page itself asks, with nothing pressed. Run on one sign-in with a checking account and a mortgage. UNTESTED for savings, card and business accounts | Bank / credit union |
 | [`ing`](apps/ing) | ING (ING-DiBa) | Germany | Account, card, securities and tax documents from the Postbox and its archive, the rows read from the page and each PDF fetched from inside it, nothing clicked. Contributed by @MelleD. Run on the contributor's own account (#203). A populated archive and some document types have not been checked | Bank |
 | [`invest529`](apps/invest529) | Invest529 (Virginia529 / Commonwealth Savers) | United States | Official quarterly statements for every beneficiary and 1099-Q tax forms; the account's own API, nothing clicked. Built and run on the maintainer's own account, 38 documents across three beneficiaries | 529 college savings |
 | [`firsthorizon`](apps/firsthorizon) | First Horizon Bank | United States | Checking statements, the two years the bank keeps online. Each account's panel is expanded and each statement's own Download PDF is pressed once. Built and run on a contributor's own account, 24 statements | Bank |

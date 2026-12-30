@@ -88,8 +88,8 @@ signed installer and automatic updates. Or download it free from the
 is held back from the free build. See [Support](#support).
 
 One hundred three providers are supported today.
-Nineteen more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
-Hanseatic Bank, Republic Services, comdirect, AOK, CHECK24, BW-Bank, norisbank, WelcomeLink and Municipal Online Payments, are built and
+Twenty more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
+Hanseatic Bank, Republic Services, comdirect, AOK, CHECK24, BW-Bank, norisbank, WelcomeLink, Municipal Online Payments and Huntington Bank, are built and
 waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/28),
 [#45](https://github.com/rheeloaded/paperpull/issues/45),
 [#53](https://github.com/rheeloaded/paperpull/issues/53),
@@ -106,8 +106,9 @@ waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/2
 [#173](https://github.com/rheeloaded/paperpull/issues/173),
 [#294](https://github.com/rheeloaded/paperpull/issues/294),
 [#456](https://github.com/rheeloaded/paperpull/issues/456),
-[#462](https://github.com/rheeloaded/paperpull/issues/462), Trade Republic and Raisin have no issue yet), and CIBC,
-MBNA, Progressive, Office Depot, Sam's Club, Rocket Mortgage, Huntington Bank
+[#462](https://github.com/rheeloaded/paperpull/issues/462),
+[#421](https://github.com/rheeloaded/paperpull/issues/421), Trade Republic and Raisin have no issue yet), and CIBC,
+MBNA, Progressive, Office Depot, Sam's Club, Rocket Mortgage
 and 1&1 are first shells waiting for a tester to Record a trip to a document
 ([#204](https://github.com/rheeloaded/paperpull/issues/204),
 [#205](https://github.com/rheeloaded/paperpull/issues/205),
@@ -115,7 +116,6 @@ and 1&1 are first shells waiting for a tester to Record a trip to a document
 [#370](https://github.com/rheeloaded/paperpull/issues/370),
 [#371](https://github.com/rheeloaded/paperpull/issues/371),
 [#387](https://github.com/rheeloaded/paperpull/issues/387),
-[#421](https://github.com/rheeloaded/paperpull/issues/421),
 [#306](https://github.com/rheeloaded/paperpull/issues/306)):
 
 <details>
@@ -162,7 +162,7 @@ and 1&1 are first shells waiting for a tester to Record a trip to a document
 | [`dkb`](apps/dkb) | DKB (Deutsche Kreditbank) | Germany | Kontoauszüge, Kreditkartenabrechnungen, Wertpapierdokumente, Steuerbescheinigungen, Vertragsinformationen and Mitteilungen, from the Postfach and its archive | **Contributed by [@tabacha](https://github.com/tabacha), 611 documents saved on a full run of the contributor's own account.** The Postfach's own API from inside the page, nothing clicked. DKB answers 500 for most archived securities documents, which its own page cannot open either |
 | [`dominion`](apps/dominion) | Dominion Energy (VA) | United States | Billing statements | Paginated MUI accordion; ~18-month limit |
 | [`ebay`](apps/ebay) | eBay | United States | Order receipts, ten years of purchase history | **Confirmed by [@jpfieber](https://github.com/jpfieber), every order back to 2017.** Order-details page rendered to PDF, nothing clicked but the order list's Show more, real Edge/Chrome. Requested in [#44](https://github.com/rheeloaded/paperpull/issues/44) |
-| [`huntington`](apps/huntington) | Huntington Bank | United States | None yet | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/huntington/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in so Record can follow one trip to a document. Requested in [#421](https://github.com/rheeloaded/paperpull/issues/421) |
+| [`huntington`](apps/huntington) | Huntington Bank | United States | Account and mortgage statements, escrow analyses, tax forms, letters | **Untested beyond the contributor's own sign-in, a checking account and a mortgage. Have an account? [Help test it](apps/huntington/README.md#help-test-it-no-programming-needed)** The documents page's own lists, asked for from inside the page, nothing clicked. Requested in [#421](https://github.com/rheeloaded/paperpull/issues/421) |
 | [`ing`](apps/ing) | ING (ING-DiBa) | Germany | Kontoauszüge, Kreditkartenabrechnungen, Wertpapierdokumente, Steuerbescheinigungen, Vertragsinformationen and Mitteilungen, from the Postbox and its archive | **Contributed by [@MelleD](https://github.com/MelleD), run on the contributor's own account** ([#203](https://github.com/rheeloaded/paperpull/pull/203)). The Postbox rows are read from the page and each PDF fetched from inside it, nothing clicked. A populated archive and some document types have not been checked. Requested in [#169](https://github.com/rheeloaded/paperpull/issues/169) |
 | [`lowes`](apps/lowes) | Lowe's Home Improvement | United States | Store and online receipts, and returns | **Built on the maintainer's own account.** The purchase history read by address, each purchase's details page saved as the receipt, nothing clicked, real Edge/Chrome |
 | [`hanseatic`](apps/hanseatic) | Hanseatic Bank | Germany | Account and card statements, tax and other account documents | **Untested across all products.** One PDF verified in a live run. Reads the signed-in Postbox and expands older entries. Manual verification may be required. Requested in [#176](https://github.com/rheeloaded/paperpull/issues/176) |
@@ -1149,9 +1149,9 @@ and [SECURITY.md](SECURITY.md).
 ## Status & roadmap
 
 - ✅ All **one hundred thirty** apps pass their tests, the one hundred three that are
-  supported, the nineteen still waiting for a tester and the CIBC, MBNA,
-  Progressive, Office Depot, Sam's Club, Rocket Mortgage, Huntington Bank and
-  1&1 shells, 71,671 of them
+  supported, the twenty still waiting for a tester and the CIBC, MBNA,
+  Progressive, Office Depot, Sam's Club, Rocket Mortgage and
+  1&1 shells, 71,747 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).

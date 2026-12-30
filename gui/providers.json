@@ -62,7 +62,7 @@
     "golden1": {"gets": "Statements and tax forms", "group": "banks"},
     "hanseatic": {"gets": "Account and card statements, tax and other account documents", "group": "banks", "tested": false, "note": "Open the signed-in Postbox before downloading"},
     "homedepot": {"gets": "Online and store receipts, about two years online", "group": "shopping"},
-    "huntington": {"gets": "No downloads yet", "group": "banks", "tested": false, "shell": true, "note": "Not built yet, it opens the site for you to sign in and nothing more"},
+    "huntington": {"gets": "Account and mortgage statements, escrow analyses, tax forms and letters", "group": "banks", "tested": false},
     "ibkr": {"gets": "Monthly activity statements", "group": "investing"},
     "ing": {"gets": "Kontoauszüge, card statements, securities documents and tax certificates", "group": "banks", "note": "Tested on one account so far, a populated archive not yet"},
     "irs": {"gets": "Account, return, wage and income, and record of account transcripts", "group": "bills", "note": "Tested on one account so far"},

@@ -280,6 +280,10 @@ ITS_OWN = {
         "list unread (listing.read_again_stopped), a list of another account stops it as "
         "Discover does, and a list that still answers leaves the refusal that document's "
         "alone",
+    ("huntington", "download_document", ("_fetch",)):
+        "a refusal of one document's PDF, after which every account's list is asked for "
+        "again. Sign-out or an unread list reaches the run, and a list that still reads "
+        "leaves the refusal that document's alone",
     ("starlink", "download_bill", ("_fetch_pdf",)):
         "a refusal of one invoice PDF triggers a fresh invoice list read. Sign-out or "
         "an unread list reaches the run, and a readable list leaves only that invoice pending",
@@ -429,9 +433,6 @@ NOT_A_LIST = {
         "a first shell, which lists and downloads nothing until it is built, so no list "
         "read again changes it",
     ("officedepot", "NotBuilt"):
-        "a first shell, which lists and downloads nothing until it is built, so no list "
-        "read again changes it",
-    ("huntington", "NotBuilt"):
         "a first shell, which lists and downloads nothing until it is built, so no list "
         "read again changes it",
     ("oneandone", "NotBuilt"):

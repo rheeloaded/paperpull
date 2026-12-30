@@ -26,6 +26,13 @@ All notable changes to PaperPull are recorded here. Versioning follows
   them where set. The file has the accounts in its name, so it never replaces the
   full one, and the export says which accounts it holds, how much each gave and
   what was left out. With none chosen, the file takes every account, as before.
+- **Huntington Bank, account and mortgage statements, escrow analyses, tax forms
+  and letters, untested beyond one sign-in (#421).** It was a first shell and
+  downloads now. After you sign in, the run opens View Statements and Documents by
+  its address, asks for the list that page asks for, for every account, and presses
+  nothing. A list it cannot read whole stops the run, and Continue then reads the
+  list again before it takes anything. Run on one sign-in with a checking account
+  and a mortgage.
 
 ### Fixed
 

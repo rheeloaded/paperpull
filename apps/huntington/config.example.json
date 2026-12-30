@@ -5,7 +5,10 @@
   "profile_dir": "./huntington-browser-profile",
   "cdp_url": "http://127.0.0.1:9350",
   "document_types": [
-    "Other Document"
+    "Statement",
+    "Escrow Analysis",
+    "Tax Document",
+    "Correspondence"
   ],
   "default_start_date": "",
   "min_pdf_bytes": 2000,
