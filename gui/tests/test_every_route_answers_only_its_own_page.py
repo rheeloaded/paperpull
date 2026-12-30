@@ -271,6 +271,8 @@ ROUTES = {
     ("POST", "/api/export"): dict(body={"csv": True}, desktop="changes", server="changes"),
     ("GET", "/api/export/providers"): dict(desktop="reads", server="reads"),
     ("GET", "/api/export/transactions/providers"): dict(desktop="reads", server="reads"),
+    ("GET", "/api/export/transactions/accounts"): dict(
+        ask="/api/export/transactions/accounts?provider=Bank", desktop="reads", server="reads"),
     ("GET", "/api/export/transactions"): dict(ask="/api/export/transactions?csv=1",
                                               desktop="changes", server="changes"),
     ("POST", "/api/export/reveal"): dict(body={}, desktop="changes", server="reads"),
