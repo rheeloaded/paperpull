@@ -37,7 +37,15 @@ class ListStopped(RuntimeError):
     """A list could not be read whole. A run that reads the list again while
     it downloads stops once with the list unread
     (listing.read_again_stopped), since every document after it reads the
-    same list."""
+    same list.
+
+    `code` names the check that stopped it, in fixed words of this file's own
+    and never the page's, for the run to say and a failure file to carry
+    (failure.list_code)."""
+
+    def __init__(self, why: str = "", *, code: str = ""):
+        super().__init__(why or code)
+        self.code = code
 
 
 class NoFile(RuntimeError):
@@ -457,6 +465,34 @@ _cache = None
 _summary = {}
 
 
+# Every reason the in-page script (_API_JS) fails with, a status left off.
+_BRIDGE_WORDS = frozenset((
+    "A document category reached the most one answer holds",
+    "A listed document has no file type",
+    "A listed statement is missing its document fields",
+    "Invalid document or contract identifier",
+    "List documents again before downloading",
+    "Open the Amazon Visa portal",
+    "Portal document client is unavailable",
+    "The PDF link is outside the permitted document store",
+    "The document store did not return the PDF",
+    "The download is not a PDF",
+    "The portal did not answer in time",
+    "The portal did not give a PDF link",
+    "The portal did not list its cards",
+    "The portal did not list its document categories",
+    "The portal did not return the requested document data",
+    "The portal did not return the whole document category",
+    "The portal did not return the whole statement list",
+    "Unknown document operation",
+))
+
+
+def _bridge_stop(stop, why: str, code: str = ""):
+    """`stop` for `why`, with its fixed words when it is a list stop."""
+    return stop(why, code=code or why) if stop is ListStopped else stop(why)
+
+
 def _execute(page, operation, stop=ListStopped, **values):
     """The in-page bridge's answer to one operation. A signed-out answer
     raises SessionExpired, and any other failure raises `stop`, ListStopped
@@ -467,16 +503,19 @@ def _execute(page, operation, stop=ListStopped, **values):
         result = intake.evaluate(page, _API_JS, {"op": operation, **values})
     except intake.TooLarge:
         if stop is ListStopped:
-            raise ListStopped("The portal listing exceeded the size limit") from None
+            raise ListStopped(code="The portal listing exceeded the size limit") from None
         raise
     except Exception:
-        raise stop("the in-page document request did not finish") from None
+        raise _bridge_stop(stop, "the in-page document request did not finish") from None
     if not isinstance(result, dict):
-        raise stop("the document API answered in an unexpected shape")
+        raise _bridge_stop(stop, "the document API answered in an unexpected shape")
     if result.get("expired"):
         raise SessionExpired("Sign in to Amazon Visa again.")
     if not result.get("ok"):
-        raise stop(result.get("error") or "the document API did not answer")
+        why = str(result.get("error") or "the document API did not answer")
+        # Only words the in-page script itself fails with name the check.
+        said = re.sub(r"\s*\d+$", "", why)
+        raise _bridge_stop(stop, why, said if said in _BRIDGE_WORDS else "the document API did not answer")
     return result
 
 
@@ -590,7 +629,7 @@ def parse_date(value):
 def _normalize(row):
     date = parse_date(row.get("date"))
     if not date or not row.get("title") or not row.get("item_id"):
-        raise ListStopped("a listed document has no readable date, title or identity")
+        raise ListStopped(code="a listed document has no readable date, title or identity")
     account = re.sub(r"\W", "", str(row.get("account") or ""))[-4:]
     return {"title": re.sub(r"\s+", " ", row["title"]).strip(), "date": date,
             "account": "Vertrag " + account if account else "",
@@ -609,10 +648,10 @@ def listed_rows(page, config=None, fresh=False):
         result = _execute(page, "collect")
         raw = result.get("rows")
         if not isinstance(raw, list):
-            raise ListStopped("the document list could not be read")
+            raise ListStopped(code="the document list could not be read")
         rows = [_normalize(row) for row in raw]
         if len({r["item_id"] for r in rows}) != len(rows):
-            raise ListStopped("the document list repeats an identity")
+            raise ListStopped(code="the document list repeats an identity")
         _summary = result.get("summary") or {}
         _cache = (page, time.monotonic(), rows)
     wanted = set((config or {}).get("document_types") or storage_categories())

@@ -86,7 +86,30 @@ class ListStopped(RuntimeError):
     """A list could not be read whole. A run that reads the list again while
     it downloads stops once with the list unread
     (listing.read_again_stopped), since every document after it reads the
-    same list."""
+    same list.
+
+    `code` names the check that stopped it, in fixed words of this file's own
+    and never the page's, for the run to say and a failure file to carry
+    (failure.list_code)."""
+
+    def __init__(self, why: str = "", *, code: str = ""):
+        super().__init__(why or code)
+        self.code = code
+
+
+# The fixed words for the stops the person clears, and how (next_step).
+LIST_NARROWED = "a postfach search or period is set"
+ROWS_SELECTED = "the postfach page control is missing or ambiguous"
+_NEXT_STEP = {
+    LIST_NARROWED: "Clear the Postfach search and select Gesamtzeitraum first.",
+    ROWS_SELECTED: "Clear any selected rows in the Postfach first.",
+}
+
+
+def next_step(stop) -> str:
+    """What the person does about a list stop, in fixed words, or "" for one
+    that has no step of its own. Never the stop's text."""
+    return _NEXT_STEP.get(getattr(stop, "code", None), "")
 
 
 class NoFile(RuntimeError):
@@ -336,21 +359,21 @@ def _folder(page, folder, fresh=False):
     slug = FOLDERS[folder].rsplit("/", 1)[-1].removesuffix(".html")
     links = page.locator(f'a.nbf-guided-tour-navigation_{slug}[href^="{FOLDERS[folder]}?"]:visible')
     if not links.count():
-        raise ListStopped("The Postfach folder link is missing.")
+        raise ListStopped(code="The Postfach folder link is missing.")
     link = links.first
     label = re.sub(r"\s*\d+\s*$", "", link.inner_text(timeout=5000).strip())
     if label.casefold() != folder.casefold() or not is_safe_control(label):
-        raise ListStopped("The Postfach folder link has changed.")
+        raise ListStopped(code="The Postfach folder link has changed.")
     href = join(page.url, link.get_attribute("href") or "")
     if not is_safe_url(href) or urlsplit(href).path != FOLDERS[folder]:
-        raise ListStopped("The Postfach folder address changed.")
+        raise ListStopped(code="The Postfach folder address changed.")
     page.goto(href, wait_until="domcontentloaded", timeout=15000)
     # A sign-in page in its place is a session that ended, never a list
     # that stopped.
     if looks_signed_out(page):
         raise SessionExpired("Sign in to BW-Bank again.")
     if urlsplit(page.url).path != FOLDERS[folder]:
-        raise ListStopped("The Postfach folder did not open.")
+        raise ListStopped(code="The Postfach folder did not open.")
     page.locator("form.postfach").wait_for(timeout=8000)
 
 
@@ -470,7 +493,7 @@ def _look(page):
     if not isinstance(result, dict) or result.get("failed") or not isinstance(result.get("rows"), list):
         return STOPPED, "The Postfach list is missing."
     if result.get("filtered"):
-        return STOPPED, "Clear the Postfach search and select Gesamtzeitraum before running."
+        return STOPPED, LIST_NARROWED
     rows = []
     for row in result["rows"]:
         fault = _row_fault(row)
@@ -524,7 +547,7 @@ def _settled(page, target=None):
         if time.monotonic() >= deadline:
             if kind == SIGNED_OUT:
                 raise SessionExpired(why)
-            raise ListStopped(why)
+            raise ListStopped(why, code=why)
         try:
             page.wait_for_timeout(250)
         except Exception:
@@ -592,7 +615,7 @@ def _turn(page, target, config=None, shown=None):
     have begun among them, is never followed by another press."""
     path = urlsplit(page.url).path
     if path not in FOLDERS.values() or not is_safe_url(page.url) or not is_safe_control(str(target)):
-        raise ListStopped("The Postfach page control is outside the mailbox.")
+        raise ListStopped(code="The Postfach page control is outside the mailbox.")
     _pause(config)
     try:
         _press_turn(page, target, path)
@@ -608,7 +631,7 @@ def _turn(page, target, config=None, shown=None):
             # loaded, as a press's own page is, and as that page number.
             return _settled(page, target)
         if now["number"] != shown:
-            raise ListStopped("The Postfach page changed while its page press was held.") from None
+            raise ListStopped(code="The Postfach page changed while its page press was held.") from None
         _press_turn(page, target, path)
     return _settled(page, target)
 
@@ -653,7 +676,7 @@ def _after_a_press_not_made(page, target):
     try:
         page.wait_for_load_state("load", timeout=15000)
     except Exception:
-        raise ListStopped("The Postfach page did not finish loading.") from None
+        raise ListStopped(code="The Postfach page did not finish loading.") from None
     return _settled(page)
 
 
@@ -663,14 +686,14 @@ def _press_turn(page, target, path):
     found = page.evaluate(_PAGER_JS, target)
     if not isinstance(found, dict) or found.get("why") != "":
         raise ListStopped("The Postfach page control is missing or ambiguous. "
-                          "Clear any selected rows in the Postfach.")
+                          "Clear any selected rows in the Postfach.", code=ROWS_SELECTED)
     action = str(found.get("action") or "")
     parts = urlsplit(action)
     if not is_safe_url(action) or parts.path != path or parts.fragment:
-        raise ListStopped("The Postfach paging address changed.")
+        raise ListStopped(code="The Postfach paging address changed.")
     button = page.locator('%s[value="%d"]:enabled' % (PAGER_CSS, target))
     if button.count() != 1:
-        raise ListStopped("The Postfach page control is missing or ambiguous.")
+        raise ListStopped(code="The Postfach page control is missing or ambiguous.")
     # The default eight second press budget covers both Playwright's wait for
     # the button to take the press and the navigation the press starts, and
     # the bank can need longer for either (#173). Every press goes through
@@ -689,7 +712,7 @@ def _goto_page(page, listed, target, config=None):
         if listed["number"] == target:
             return listed
         if not listed["pager"]:
-            raise ListStopped("The Postfach pager is missing.")
+            raise ListStopped(code="The Postfach pager is missing.")
         number, offered = listed["number"], listed["offered"]
         if target in offered:
             step = target
@@ -698,9 +721,9 @@ def _goto_page(page, listed, target, config=None):
         else:
             step = min((n for n in offered if target < n < number), default=0)
         if not step:
-            raise ListStopped("The Postfach pager does not offer the page.")
+            raise ListStopped(code="The Postfach pager does not offer the page.")
         listed = _turn(page, step, config, shown=number)
-    raise ListStopped("The Postfach reached the page limit.")
+    raise ListStopped(code="The Postfach reached the page limit.")
 
 
 _cache = None
@@ -727,9 +750,9 @@ def _collect(page, config=None):
         while True:
             number = result["number"]
             if number != expected or number > 500:
-                raise ListStopped("The Postfach page sequence changed.")
+                raise ListStopped(code="The Postfach page sequence changed.")
             if not result["pager"] and len(result["rows"]) >= (full or FULL_PAGE):
-                raise ListStopped("The Postfach shows a full page with no pager.")
+                raise ListStopped(code="The Postfach shows a full page with no pager.")
             for row in result["rows"]:
                 listed += 1
                 if not row["downloadable"]:
@@ -742,17 +765,18 @@ def _collect(page, config=None):
             if not target:
                 break
             if target != number + 1:
-                raise ListStopped("The Postfach page sequence changed.")
+                raise ListStopped(code="The Postfach page sequence changed.")
             full = max(full, len(result["rows"]))
             result = _turn(page, target, config, shown=number)
             expected = target
     if listed and not rows:
-        raise ListStopped("No Postfach row offers a direct download, so the rows have changed.")
+        raise ListStopped("No Postfach row offers a direct download, so the rows have changed.",
+                          code="no postfach row offers a direct download")
     unique = {}
     for row in rows:
         key = row["item_id"]
         if key in unique and any(row[k] != unique[key][k] for k in ("title", "date", "account", "category")):
-            raise ListStopped("Two different documents share an identity.")
+            raise ListStopped(code="Two different documents share an identity.")
         unique.setdefault(key, row)
     _summary = {"no_direct_download": skipped}
     return list(unique.values())
@@ -767,7 +791,7 @@ def listed_rows(page, config=None, fresh=False):
         except (SessionExpired, ListStopped):
             raise
         except Exception:
-            raise ListStopped("The Postfach listing did not finish.") from None
+            raise ListStopped(code="The Postfach listing did not finish.") from None
     wanted = set((config or {}).get("document_types") or storage_categories())
     return [dict(row) for row in _cache[1] if filed_category(row) in wanted]
 
@@ -780,7 +804,7 @@ def _normalize(row):
     title = re.sub(r"\s+", " ", str(row.get("title") or "")).strip()
     date = parse_date(row.get("date"))
     if not title or not date:
-        raise ListStopped("A listed PDF has no subject or readable date.")
+        raise ListStopped(code="A listed PDF has no subject or readable date.")
     account = re.search(r"\bKonto\s+(\d{5,})\b", title, re.I)
     tail = account.group(1)[-4:] if account else ""
     if account:
@@ -789,7 +813,7 @@ def _normalize(row):
     # Keep a digest in the archive, never a value that can be submitted.
     token = row.get("identity")
     if not isinstance(token, str) or not token or len(token) > 2048:
-        raise ListStopped("A listed PDF has no document identity.")
+        raise ListStopped(code="A listed PDF has no document identity.")
     return {"title": title, "date": date, "account": "Konto " + tail if tail else "",
             "category": classify("", title), "item_id": _digest(token), "client_id": "",
             "href": BASE + FOLDERS[row["folder"]], "folder": row["folder"],
@@ -826,15 +850,15 @@ def _take_pdf(page, row, config=None):
     page.wait_for_load_state("load", timeout=15000)
     mine = [r for r in listed["rows"] if r["downloadable"] and _digest(r["identity"]) == row["item_id"]]
     if len(mine) != 1:
-        raise ListStopped("The document moved since the Postfach was listed.")
+        raise ListStopped(code="The document moved since the Postfach was listed.")
     current = mine[0]
     matching = _normalize(dict(current, folder=row["folder"], number=row["number"]))
     if any(matching[k] != row[k] for k in ("item_id", "title", "date", "account", "category")):
-        raise ListStopped("The document moved since the Postfach was listed.")
+        raise ListStopped(code="The document moved since the Postfach was listed.")
     own = page.locator(ROW_CSS).filter(
         has=page.locator('input[type="checkbox"][value=%s]' % _css_string(current["identity"])))
     if own.count() != 1:
-        raise ListStopped("The document moved since the Postfach was listed.")
+        raise ListStopped(code="The document moved since the Postfach was listed.")
     link = own.locator(LINK_CSS)
     if link.count() != 1:
         raise NoFile("The row's direct download link is not one link.")

@@ -484,6 +484,23 @@ class App:
         self.discovery.update(doc.key, {"source_url": persistable(source_url)}, save=False)
         return 0
 
+    def _read_list(self, page) -> tuple:
+        """What the site layer listed, the fixed words for the stop
+        that left the card statements unread, and for the one that ended the
+        whole list early, each "" when there was none."""
+        try:
+            return site.collect_download_docs(page), "", ""
+        except site.SessionExpired:
+            self.session_ended()
+        except site.NotEnglish as other:
+            # Nothing was pressed, read or recorded, and the listing stays
+            # noted as one that stopped, so a Resume does not call it whole.
+            self.not_english(other)
+        except site.CardListUnread as unread:
+            return unread.docs, failure.list_code(unread), ""
+        except site.ListStopped as stop:
+            return stop.docs, "", failure.list_code(stop)
+
     def cmd_discover(self, quiet: bool = False, then_take: bool = False) -> int:
         # `then_take` is True from Pilot and Run All, which take what was
         # listed before a listing that could not read the card statements
@@ -500,41 +517,35 @@ class App:
             self.check_session(page)
             site.goto_documents(page)
         self.check_session(page)
-        card_unread = False
-        try:
-            docs = site.collect_download_docs(page)
-        except site.SessionExpired:
-            self.session_ended()
-        except site.NotEnglish as other:
-            # Nothing was pressed, read or recorded, and the listing stays
-            # noted as one that stopped, so a Resume does not call it whole.
-            self.not_english(other)
-        except site.CardListUnread as unread:
+        docs, unread, stopped = self._read_list(page)
+        card_unread = bool(unread)
+        if card_unread:
             # The card statements could not be read whole. The monthly
             # statements and tax documents listed are kept and taken on this
             # run as any others, no card statement is listed, and the listing
             # is not noted as whole, so a Resume does not call the run
             # finished. The run ends as one that stopped once it has taken
             # them (_end_if_card_unread).
-            docs, card_unread = unread.docs, True
-            print(f"\n!! The Coinbase One Card statements could not be read, since {unread}.")
+            print(f"\n!! The Coinbase One Card statements could not be read ({unread}).")
             print("   None of them is listed on this run, and they are left for the next one.")
-            statements, taxes = _counts(unread.docs)
+            statements, taxes = _counts(docs)
             print(f"   The {statements} account statement(s) and {taxes} tax document(s) listed are")
             print("   kept and taken as usual, and the run then stops as one that did not finish.")
-            self.write_failure("read the card statements list", "the card list could not be read")
-        except site.ListStopped as stop:
+            self.write_failure("read the card statements list", "the card list could not be read",
+                               extra=failure.list_stop(unread))
+        elif stopped:
             # What was listed is kept, and the listing stays noted as one
             # that stopped, so neither this run nor a Resume calls it whole.
-            for r in stop.docs:
+            for r in docs:
                 self._record_rawdoc(r, site.BILLING_URL)
             self.discovery.save()
-            print(f"\n!! The list of statements and tax documents stopped partway, since {stop}.")
-            statements, taxes = _counts(stop.docs)
+            print(f"\n!! The list of statements and tax documents stopped partway ({stopped}).")
+            statements, taxes = _counts(docs)
             print(f"   The {statements} statement(s) and {taxes} tax document(s) listed before")
             print("   it stopped are kept,")
             print("   and this run stops rather than call the list read. Run it again.")
-            self.write_failure("read the list", "the list stopped partway")
+            self.write_failure("read the list", "the list stopped partway",
+                               extra=failure.list_stop(stopped))
             raise SystemExit(1)
         for r in docs:
             n_new += self._record_rawdoc(r, site.BILLING_URL)
@@ -591,7 +602,7 @@ class App:
         anything is pressed or fetched on that page, and nothing from it is
         saved. The failure file says so in its own words, with yes or no
         facts only and never the language the page named."""
-        log.info("the page is not in English: %s", stop)
+        log.info("the page is not in English: %s", type(stop).__name__)
         print("\n!! Coinbase is showing its pages in a language other than English, so this")
         print("   run stops here. PaperPull reads Coinbase in English only.")
         if self._asked_english:
@@ -620,11 +631,12 @@ class App:
         document was sought. Nothing is recorded against the document, and
         the run leaves as one whose list did not end whole, which only a run
         that lists carries on from (listing.read_again_stopped)."""
-        log.info("the list could not be read again: %s", stop)
-        self.write_failure("read the documents list again", "the list changed or stopped")
+        log.info("the list could not be read again: %s", type(stop).__name__)
+        self.write_failure("read the documents list again", "the list changed or stopped",
+                           extra=failure.list_stop(failure.list_code(stop)))
         listing.read_again_stopped(self, (
-            "The Coinbase documents list could not be read again, so "
-            "this run stops here."))
+            "The Coinbase documents list could not be read again (%s), so "
+            "this run stops here." % failure.list_code(stop)))
 
     def _select(self, limit: Optional[int] = None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]

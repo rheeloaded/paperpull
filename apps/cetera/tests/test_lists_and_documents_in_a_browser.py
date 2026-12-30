@@ -328,7 +328,7 @@ def test_an_empty_history_stops_discover(attached, server, tmp_path, capsys):
     ended, out = run(tmp_path, attached, capsys, "--discover")
 
     assert ended == ("exit", 1), folded(out)
-    assert "holds no statements" in folded(out), folded(out)
+    assert "(the statement list holds none)" in folded(out), folded(out)
     assert "Discovery complete" not in out
     assert listing_note(tmp_path)["complete"] is False
 
@@ -340,7 +340,7 @@ def test_a_report_whose_isria_is_not_true_or_false_stops_discover(attached, serv
     ended, out = run(tmp_path, attached, capsys, "--discover")
 
     assert ended == ("exit", 1), folded(out)
-    assert "isRia" in folded(out), folded(out)
+    assert "(a reports isria is not true or false)" in folded(out), folded(out)
 
 
 @pytest.mark.parametrize("instead", ["json", "html"])

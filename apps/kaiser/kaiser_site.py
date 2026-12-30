@@ -47,6 +47,21 @@ BILL_PAGE_WAIT_SECONDS = 30
 _LIST_WAIT_SECONDS = 75
 _BILLING_ENTRY = re.compile(rf"/(?:{REGION}/)?secure/billing/?")
 
+# The fixed words for the list stops that have a step of their own, and what
+# the person does about each (next_step).
+NOT_OPEN = "no document list is open"
+READ_UNFINISHED = "my documents was not read to its end"
+KEPT_RESIZING = "my documents kept resizing"
+PDF_UNFINISHED = "the selected pdf download did not finish"
+_NEXT_STEP = {
+    NOT_OPEN: OPEN_BILL_LIST,
+    READ_UNFINISHED: OPEN_BILL_LIST,
+    medical.NOT_OPEN: medical.OPEN_LIST,
+    medical.VIEWER_OPEN: "Close the medical statement viewer and leave Statements open.",
+    KEPT_RESIZING: "Wait for My Documents to settle and try again.",
+    PDF_UNFINISHED: "Run Continue to try it again.",
+}
+
 _FEEDBACK_CLOSE = '.QSIWebResponsive-creative-container-fade button[aria-label="Close"]'
 _EXTRA_RESULTS = re.compile(r"^(?:(?:go to )?next(?: page| results)?|load more|(?:show|view) more (?:documents|bills))$", re.I)
 _RANGE = re.compile(r"^(\d+)\s*[-–]\s*(\d+)\s+of\s+(\d+)\s+items?$", re.I)
@@ -196,7 +211,15 @@ class SessionExpired(RuntimeError):
 
 
 class ListStopped(RuntimeError):
-    """The current bill list could not be read safely."""
+    """The current bill list could not be read safely.
+
+    `code` names the check that stopped it, in fixed words of this file's own
+    and never the page's, for the run to say and a failure file to carry
+    (failure.list_code)."""
+
+    def __init__(self, why: str = "", *, code: str = ""):
+        super().__init__(why or code)
+        self.code = code
 
 
 class BillMismatch(RuntimeError):
@@ -330,12 +353,18 @@ def looks_signed_out(page) -> bool:
     return False
 
 
+def next_step(stop) -> str:
+    """What the person does about a stop, in fixed words, or "" for one that
+    has no step of its own. Never the stop's text."""
+    return _NEXT_STEP.get(getattr(stop, "code", None), "")
+
+
 def _require_history_frame(page):
     frame = _history_frame(page)
     if frame is None:
         if looks_signed_out(page):
             raise SessionExpired()
-        raise ListStopped(OPEN_BILL_LIST)
+        raise ListStopped(OPEN_BILL_LIST, code=NOT_OPEN)
     return frame
 
 
@@ -363,33 +392,33 @@ def _statement_date(text: str) -> str:
 
 def _parse_page(raw) -> DocumentsPage:
     if not raw:
-        raise ListStopped("My Documents displayed an unrecognized pager.")
+        raise ListStopped(code="My Documents displayed an unrecognized pager.")
     if (not raw["rows"] and _EMPTY_RANGE.fullmatch(raw["range"] or "")
             and raw.get("previous") is False and raw.get("next") is False):
         return DocumentsPage(1, 0, 0, ())
     if not raw["rows"] or any(item is None for item in raw["rows"]):
-        raise ListStopped("A My Documents row has an unrecognized document action.")
+        raise ListStopped(code="A My Documents row has an unrecognized document action.")
     if raw["range"] is not None:
         match = _RANGE.fullmatch(raw["range"])
         if not match:
-            raise ListStopped("My Documents did not show a valid result range.")
+            raise ListStopped(code="My Documents did not show a valid result range.")
         first, last, total = map(int, match.groups())
         if (not 1 <= first <= last <= total
                 or len(raw["rows"]) != last - first + 1
                 or raw["previous"] is not (first > 1)
                 or raw["next"] is not (last < total)):
-            raise ListStopped("My Documents did not show a consistent result range.")
+            raise ListStopped(code="My Documents did not show a consistent result range.")
     else:
         first, last, total = 1, len(raw["rows"]), len(raw["rows"])
         if total >= _DEFAULT_PAGE_SIZE:
-            raise ListStopped("My Documents showed a full page without a verifiable total.")
+            raise ListStopped(code="My Documents showed a full page without a verifiable total.")
     try:
         rows = tuple(BillRow(key, _iso_date(date, "%b %d, %Y"), title, native, first, total)
                      for key, date, title, native in raw["rows"])
     except ValueError:
-        raise ListStopped("A My Documents row has an unreadable list date.") from None
+        raise ListStopped(code="A My Documents row has an unreadable list date.") from None
     if len({row.control_id for row in rows}) != len(rows):
-        raise ListStopped("My Documents contains duplicate row identifiers.")
+        raise ListStopped(code="My Documents contains duplicate row identifiers.")
     return DocumentsPage(first, last, total, rows)
 
 
@@ -411,7 +440,7 @@ def _visible_page(frame) -> DocumentsPage:
     except BrowserTimeout:
         if looks_signed_out(frame.page):
             raise SessionExpired() from None
-        raise ListStopped("Kaiser did not finish showing the My Documents list.") from None
+        raise ListStopped(code="Kaiser did not finish showing the My Documents list.") from None
     # A full-sized list may appear just before its pager mounts.
     if frame.locator(_ROW).count() >= _DEFAULT_PAGE_SIZE:
         frame.locator(_PAGER).first.wait_for(timeout=_PAGE_CHANGE_MS)
@@ -419,7 +448,7 @@ def _visible_page(frame) -> DocumentsPage:
         for role in ("button", "link"):
             if any(item.is_visible() and item.is_enabled()
                    for item in frame.get_by_role(role, name=_EXTRA_RESULTS).all()):
-                raise ListStopped("My Documents shows more rows than PaperPull can read.")
+                raise ListStopped(code="My Documents shows more rows than PaperPull can read.")
     return _parse_page(frame.evaluate(_READ_PAGE))
 
 
@@ -441,7 +470,7 @@ def _on_list(frame, current: DocumentsPage, action):
             elif monotonic() - since >= quiet:
                 if (_history_frame(frame.page) is not frame
                         or _parse_page(frame.evaluate(_READ_PAGE)) != current):
-                    raise ListStopped("My Documents changed while the list was resizing.")
+                    raise ListStopped(code="My Documents changed while the list was resizing.")
                 try:
                     return action()
                 except pressing.Unread as stop:
@@ -454,7 +483,7 @@ def _on_list(frame, current: DocumentsPage, action):
             sleep(0.05)
     finally:
         owner.dispose()
-    raise ListStopped("My Documents kept resizing. Wait for it to settle and try again.")
+    raise ListStopped("My Documents kept resizing. Wait for it to settle and try again.", code=KEPT_RESIZING)
 
 
 def _press_pager(frame, direction: str) -> None:
@@ -467,14 +496,14 @@ def _press_pager(frame, direction: str) -> None:
             !e.parentElement.classList.contains('-disabled') && !e.closest('form') &&
             !e.hasAttribute('target') && !e.hasAttribute('download') && !e.hasAttribute('onclick')
         """, label):
-        raise ListStopped("The My Documents paging control could not be verified.")
+        raise ListStopped(code="The My Documents paging control could not be verified.")
     press_named(frame.page, controls[0], selector, frame=frame)
 
 
 def _turn_page(frame, current: DocumentsPage, direction: str) -> DocumentsPage:
     if (direction == "next" and current.last == current.total
             or direction == "prev" and current.first == 1):
-        raise ListStopped("My Documents reached the edge of the list unexpectedly.")
+        raise ListStopped(code="My Documents reached the edge of the list unexpectedly.")
     _dismiss_feedback(frame.page, frame)
     _on_list(frame, current, lambda: _press_pager(frame, direction))
     try:
@@ -490,19 +519,19 @@ def _turn_page(frame, current: DocumentsPage, direction: str) -> DocumentsPage:
     except BrowserError:
         if looks_signed_out(frame.page):
             raise SessionExpired() from None
-        raise ListStopped("Kaiser did not load the adjacent My Documents page.") from None
+        raise ListStopped(code="Kaiser did not load the adjacent My Documents page.") from None
 
 
 def _seek_page(frame, first: int, total: int | None = None) -> DocumentsPage:
     current = _visible_page(frame)
     if total is not None and current.total != total:
-        raise ListStopped("The My Documents result count changed during the run.")
+        raise ListStopped(code="The My Documents result count changed during the run.")
     while current.first != first:
         direction = "next" if current.first < first else "prev"
         current = _turn_page(frame, current, direction)
         if (direction == "next" and current.first > first
                 or direction == "prev" and current.first < first):
-            raise ListStopped("The My Documents page boundaries changed during the run.")
+            raise ListStopped(code="The My Documents page boundaries changed during the run.")
     return current
 
 
@@ -531,10 +560,10 @@ def _dismiss_feedback(page, frame):
 
 def _read_bill(page, frame, row: BillRow) -> tuple[Bill, str]:
     if _history_frame(page) is not frame:
-        raise ListStopped("The selected Premium Bills row is no longer on My Documents.")
+        raise ListStopped(code="The selected Premium Bills row is no longer on My Documents.")
     current = _seek_page(frame, row.page_start, row.list_total)
     if row not in current.rows:
-        raise ListStopped("The selected Premium Bills row is no longer on My Documents.")
+        raise ListStopped(code="The selected Premium Bills row is no longer on My Documents.")
     _dismiss_feedback(frame.page, frame)
     return _on_list(frame, current, lambda: _read_selected_bill(page, frame, row))
 
@@ -586,11 +615,11 @@ def collect_download_docs(page) -> list[Bill | NativeDocument | medical.MedicalB
         try:
             return medical.collect_download_docs(page)
         except medical.MedicalListError as error:
-            raise ListStopped(str(error)) from None
+            raise ListStopped(str(error), code=error.code) from None
         except BrowserError:
             if looks_signed_out(page):
                 raise SessionExpired() from None
-            raise ListStopped(OPEN_BILL_LIST) from None
+            raise ListStopped(OPEN_BILL_LIST, code=NOT_OPEN) from None
     frame = _require_history_frame(page)
     try:
         current = _seek_page(frame, 1)
@@ -602,7 +631,7 @@ def collect_download_docs(page) -> list[Bill | NativeDocument | medical.MedicalB
         while True:
             ids = {row.control_id for row in current.rows}
             if seen.intersection(ids):
-                raise ListStopped("My Documents repeated rows on another page.")
+                raise ListStopped(code="My Documents repeated rows on another page.")
             seen.update(ids)
             rows.extend(current.rows)
             print(f"Read My Documents rows {current.first}–{current.last} of {total}.", flush=True)
@@ -610,7 +639,7 @@ def collect_download_docs(page) -> list[Bill | NativeDocument | medical.MedicalB
                 break
             current = _turn_page(frame, current, "next")
         if len(seen) != total:
-            raise ListStopped("The My Documents row count did not match the portal total.")
+            raise ListStopped(code="The My Documents row count did not match the portal total.")
         taken = [row for row in rows if offered(row)]
         if len(taken) != len(rows):
             print(f"Left {len(rows) - len(taken)} My Documents item(s) Kaiser shows only in its "
@@ -636,7 +665,8 @@ def collect_download_docs(page) -> list[Bill | NativeDocument | medical.MedicalB
             raise SessionExpired() from None
         if isinstance(error, BrowserTimeout) and _history_frame(page) is not None:
             raise
-        raise ListStopped("Kaiser did not finish reading My Documents. " + OPEN_BILL_LIST) from None
+        raise ListStopped("Kaiser did not finish reading My Documents. " + OPEN_BILL_LIST,
+                          code=READ_UNFINISHED) from None
 
 
 def _validated_pdf(page, bill: Bill, content_html: str) -> bytes | None:
@@ -660,10 +690,10 @@ def bill_source_url(bill: Bill | NativeDocument | medical.MedicalBill) -> str:
 
 def _native_pdf(page, frame, row: BillRow, dl_dir: Path | None) -> bytes | None:
     if _history_frame(page) is not frame:
-        raise ListStopped("The selected item is no longer on My Documents.")
+        raise ListStopped(code="The selected item is no longer on My Documents.")
     current = _seek_page(frame, row.page_start, row.list_total)
     if row not in current.rows:
-        raise ListStopped("The selected item is no longer on My Documents.")
+        raise ListStopped(code="The selected item is no longer on My Documents.")
     _dismiss_feedback(frame.page, frame)
     return _on_list(frame, current, lambda: _selected_pdf(page, frame, row, dl_dir))
 
@@ -695,7 +725,8 @@ def _selected_pdf(page, frame, row, dl_dir):
     # bytes (capture.clear_archived_copies).
     Path(dl_dir).mkdir(parents=True, exist_ok=True)
     if not capture.set_download_dir(page, dl_dir):
-        raise ListStopped("The browser could not prepare a private Kaiser download folder.")
+        raise ListStopped("The browser could not prepare a private Kaiser download folder.",
+                          code="the private download folder could not be prepared")
     return _capture_native_pdf(page, frame, control, selector, dl_dir)
 
 
@@ -750,7 +781,8 @@ def _capture_native_pdf(page, frame, control, selector: str, dl_dir=None) -> byt
         observed.dispose()
         links = blob_capture.saved_links(frame) or []
         if len(links) != 1 or not links[0].startswith(f"blob:{BASE}/"):
-            raise ListStopped("Kaiser’s PDF could not be tied to the selected My Documents row.")
+            raise ListStopped("Kaiser’s PDF could not be tied to the selected My Documents row.",
+                              code="the pdf could not be tied to the selected row")
         payload = blob_capture.take(frame, urls=links)
         if not payload:
             return None
@@ -763,7 +795,8 @@ def _capture_native_pdf(page, frame, control, selector: str, dl_dir=None) -> byt
         if looks_signed_out(page):
             raise SessionExpired() from None
         # A late PDF from this action could otherwise be mistaken for the next row.
-        raise ListStopped("Kaiser did not finish the selected PDF download. Run Continue to try it again.") from None
+        raise ListStopped("Kaiser did not finish the selected PDF download. Run Continue to try it again.",
+                          code=PDF_UNFINISHED) from None
     finally:
         page.remove_listener("download", _end_download)
         blob_capture.arm(frame)
@@ -781,7 +814,7 @@ def download_bill(page, bill: Bill | NativeDocument | medical.MedicalBill, out_p
         except BillMismatch:
             return None
         except medical.MedicalListError as error:
-            raise ListStopped(str(error)) from None
+            raise ListStopped(str(error), code=error.code) from None
         except BrowserError:
             if looks_signed_out(page):
                 raise SessionExpired() from None
@@ -814,5 +847,5 @@ def download_bill(page, bill: Bill | NativeDocument | medical.MedicalBill, out_p
         try:
             _visible_page(current)
         except BrowserError:
-            raise ListStopped(OPEN_BILL_LIST) from None
+            raise ListStopped(OPEN_BILL_LIST, code=NOT_OPEN) from None
         return None

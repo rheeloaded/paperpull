@@ -402,14 +402,14 @@ class App:
             # A tab fedex.com would not open in says nothing of the session,
             # so the listing stays noted as one that stopped, and nothing is
             # called signed out.
-            print(f"\n!! FedEx Billing Online's invoice list could not be read, since {stop}.")
+            print(f"\n!! FedEx Billing Online's invoice list could not be read ({type(stop).__name__}).")
             print("   This run stops rather than call the list read. Run it again.")
             self.write_failure("read the invoice list", "the invoice list could not be read")
             raise SystemExit(1)
-        except site.NeedsPerson as e:
+        except site.NeedsPerson:
             # The shipping account is not connected to Billing Online. The
             # form that connects it is the account holder's to fill in.
-            print(f"\n!! {e}.")
+            print("\n!! FedEx Billing Online is not connected to your shipping account.")
             print("   Open FedEx Billing Online in the browser and connect your")
             print("   shipping account there yourself, then run Discover again.")
             raise SystemExit(0)
@@ -551,10 +551,10 @@ class App:
                 # reads the same list, so the run stops here, with nothing
                 # recorded against this one.
                 self.list_changed(stop)
-            except site.NotConnected as e:
+            except site.NotConnected:
                 # Every invoice after this one would meet the same, so the
                 # run stops here rather than leave each one for review.
-                print(f"\n!! {e}.")
+                print("\n!! FedEx Billing Online is not connected to your shipping account.")
                 print("   Open FedEx Billing Online in the browser and connect your")
                 print("   shipping account there yourself, then run Resume.")
                 raise SystemExit(0)
@@ -602,7 +602,8 @@ class App:
         except site.NeedsPerson as e:
             # FedEx wants something only the account holder may give,
             # Never done here.
-            print(f"\n  !! {e}. Download it yourself in FedEx Billing Online,")
+            print("\n  !! FedEx lists this invoice with no download link the app understands.")
+            print("     Download it yourself in FedEx Billing Online,")
             print("     then run Diagnose and attach the file to issue #54.")
             self._record(doc, State.NEEDS_MANUAL_REVIEW, notes=str(e)[:200])
             self._write_row(doc, "Needs the account holder", "Needs Manual Review")

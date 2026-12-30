@@ -43,7 +43,15 @@ class ListStopped(RuntimeError):
     """A list could not be read whole. A run that reads the list again while
     it downloads stops once with the list unread
     (listing.read_again_stopped), since every document after it reads the
-    same list."""
+    same list.
+
+    `code` names the check that stopped it, in fixed words of this file's own
+    and never the page's, for the run to say and a failure file to carry
+    (failure.list_code)."""
+
+    def __init__(self, why: str = "", *, code: str = ""):
+        super().__init__(why or code)
+        self.code = code
 
 
 class NoFile(RuntimeError):
@@ -1034,6 +1042,40 @@ def _archive_periods(today=None):
     return periods
 
 
+# Every reason the in-page script (_API_JS) fails with, a status left off.
+_BRIDGE_WORDS = frozenset((
+    "A listed PDF has an unexpected address",
+    "A listed PDF has no download",
+    "Invalid document identifier",
+    "List the Postfach again before downloading",
+    "Open the BBVA Postfach and wait for the list",
+    "Open the signed-in BBVA portal",
+    "The BBVA portal client is unavailable",
+    "The Postfach did not return a PDF",
+    "The Postfach did not return a complete list",
+    "The Postfach did not return the attachments",
+    "The Postfach did not return the requested data",
+    "The Postfach did not say whether its list goes on",
+    "The Postfach does not show this message as read",
+    "The Postfach goes back further than PaperPull reads",
+    "The Postfach list changed while it was read",
+    "The Postfach list did not hold still on one customer",
+    "The Postfach named no PDF for this message",
+    "The Postfach repeated a message",
+    "The Postfach request is outside the allowed endpoints",
+    "The Postfach returned an unknown message type",
+    "The next Postfach page has an unexpected address",
+    "The page holds too many loaded files to count its customers",
+    "The sign-in shows more than one customer",
+    "Unknown Postfach operation",
+))
+
+
+def _bridge_stop(stop, why: str, code: str = ""):
+    """`stop` for `why`, with its fixed words when it is a list stop."""
+    return stop(why, code=code or why) if stop is ListStopped else stop(why)
+
+
 def _execute(page, operation, stop=ListStopped, **values):
     """The in-page bridge's answer to one operation. A signed-out answer
     raises SessionExpired, and any other failure raises `stop`, ListStopped
@@ -1050,16 +1092,19 @@ def _execute(page, operation, stop=ListStopped, **values):
                                                  **values})
     except intake.TooLarge:
         if stop is ListStopped:
-            raise ListStopped("The Postfach list exceeded its size limit") from None
+            raise ListStopped(code="The Postfach list exceeded its size limit") from None
         raise
     except Exception:
-        raise stop("the in-page document request did not finish") from None
+        raise _bridge_stop(stop, "the in-page document request did not finish") from None
     if not isinstance(result, dict):
-        raise stop("the document API answered in an unexpected shape")
+        raise _bridge_stop(stop, "the document API answered in an unexpected shape")
     if result.get("expired"):
         raise SessionExpired("Sign in to BBVA again.")
     if not result.get("ok"):
-        raise stop(result.get("error") or "the document API did not answer")
+        why = str(result.get("error") or "the document API did not answer")
+        # Only words the in-page script itself fails with name the check.
+        said = re.sub(r"\s*\d+$", "", why)
+        raise _bridge_stop(stop, why, said if said in _BRIDGE_WORDS else "the document API did not answer")
     return result
 
 
@@ -1184,7 +1229,7 @@ def answers_its_list(page):
     session."""
     result = _execute(page, "collect", known={})
     if not isinstance(result.get("rows"), list) or not isinstance(result.get("messages"), list):
-        raise ListStopped("the document list could not be read")
+        raise ListStopped(code="the document list could not be read")
     return True
 
 
@@ -1280,7 +1325,7 @@ def parse_date(value):
 def _normalize(row):
     date = parse_date(row.get("date"))
     if not date or not row.get("title") or not row.get("item_id"):
-        raise ListStopped("a listed document has no readable date, title or identity")
+        raise ListStopped(code="a listed document has no readable date, title or identity")
     account = re.sub(r"\W", "", str(row.get("account") or ""))[-4:]
     return {"title": re.sub(r"\s+", " ", row["title"]).strip(), "date": date,
             "account": "Konto " + account if account else "",
@@ -1415,10 +1460,10 @@ def _message_rows(page, messages, known, config, letters=(), scope=None):
     dated = []
     for message in messages:
         if not isinstance(message, dict) or not isinstance(message.get("id"), str):
-            raise ListStopped("the document list could not be read")
+            raise ListStopped(code="the document list could not be read")
         day = parse_date(message.get("date"))
         if not day or not message.get("title"):
-            raise ListStopped("a listed document has no readable date, title or identity")
+            raise ListStopped(code="a listed document has no readable date, title or identity")
         if scope["keep"] is not None and not scope["keep"](day[:4]):
             unasked_days.add(day)
             continue
@@ -1467,7 +1512,7 @@ def _message_rows(page, messages, known, config, letters=(), scope=None):
                 continue
             specs = detail.get("attachments")
             if not isinstance(specs, list) or not all(isinstance(s, dict) for s in specs):
-                raise ListStopped("the document list could not be read")
+                raise ListStopped(code="the document list could not be read")
             if all(s.get("kind") in ("pdf", "other") for s in specs):
                 _remembered.update(ident, {"attachments": [
                     {"index": s.get("index"), "name": s.get("name"), "kind": s.get("kind"),
@@ -1479,7 +1524,7 @@ def _message_rows(page, messages, known, config, letters=(), scope=None):
                 counts["other_attachments"] += 1
                 continue
             if kind not in ("pdf", "refused"):
-                raise ListStopped("the document list could not be read")
+                raise ListStopped(code="the document list could not be read")
             if kind == "refused":
                 counts["refused"] += 1
             pdfs += 1
@@ -1501,7 +1546,7 @@ def _by_hand(found, scope):
     no date this app can read is named too. An answer that is not a list of
     rows stops the list, since a document would be left out unsaid."""
     if not isinstance(found, list) or not all(isinstance(r, dict) for r in found):
-        raise ListStopped("the document list could not be read")
+        raise ListStopped(code="the document list could not be read")
     out = []
     for row in found:
         day = parse_date(row.get("date")) or ""
@@ -1551,9 +1596,9 @@ def listed_rows(page, config=None, fresh=False, scope=None):
             ident: [s for s in specs if s["kind"] == "pdf"] for ident, specs in known.items()})
         raw, messages = result.get("rows"), result.get("messages")
         if not isinstance(raw, list) or not isinstance(messages, list):
-            raise ListStopped("the document list could not be read")
+            raise ListStopped(code="the document list could not be read")
         if not all(isinstance(r, dict) for r in raw + messages):
-            raise ListStopped("the document list could not be read")
+            raise ListStopped(code="the document list could not be read")
         # How far back the list was read, where a half-year past the bank's
         # five years held no message (_archive_periods).
         reached = result.get("reached")
@@ -1575,7 +1620,7 @@ def listed_rows(page, config=None, fresh=False, scope=None):
         if (raw or messages) and not any(s in (READ, UNREAD) for s in state.values()):
             _summary = dict(told)
             _cache = None
-            raise NoReadFlag("the Postfach list did not say which messages are read")
+            raise NoReadFlag(code="the Postfach list did not say which messages are read")
         raw = [r for r in raw if state[id(r)] == READ]
         messages = [m for m in messages if state[id(m)] == READ]
         if raw or messages:
@@ -1587,7 +1632,7 @@ def listed_rows(page, config=None, fresh=False, scope=None):
         counts["by_hand"] = _by_hand(result.get("byHand"), scope)
         rows = [_normalize(row) for row in raw + more]
         if len({r["item_id"] for r in rows}) != len(rows):
-            raise ListStopped("the document list repeats an identity")
+            raise ListStopped(code="the document list repeats an identity")
         _summary = counts
         _cache = (page, time.monotonic(), rows, unasked_days)
     wanted = set((config or {}).get("document_types") or storage_categories())

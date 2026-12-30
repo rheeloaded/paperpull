@@ -123,7 +123,7 @@ from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
-from paperpull_core import pressing, shared_folder
+from paperpull_core import failure, pressing, shared_folder
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 from paperpull_core.redact import private_words, redact, set_private_words  # noqa: F401  (re-exported)
 from paperpull_core.urls import is_safe_url as _host_allows
@@ -430,11 +430,16 @@ class SessionExpired(Exception):
 class ListStopped(Exception):
     """The list has a part this could not read, so what was read is not all
     of it. `docs` holds what was read before it stopped. Its words are this
-    module's own, never the page's."""
+    module's own, never the page's.
 
-    def __init__(self, why: str, docs=None):
-        super().__init__(why)
+    `code` names the check that stopped it, in fixed words of this file's own
+    and never the page's, for the run to say and a failure file to carry
+    (failure.list_code)."""
+
+    def __init__(self, why: str = "", docs=None, *, code: str = ""):
+        super().__init__(why or code)
         self.docs = list(docs or [])
+        self.code = code
 
 
 def looks_signed_out(page) -> bool:
@@ -809,9 +814,10 @@ def _read(page) -> dict:
     try:
         state = page.evaluate(_STATE_JS)
     except Exception as e:
-        raise ListStopped("the document center could not be read (%s)" % type(e).__name__)
+        raise ListStopped("the document center could not be read (%s)" % type(e).__name__,
+                          code="the document center could not be read")
     if not isinstance(state, dict):
-        raise ListStopped("the document center could not be read")
+        raise ListStopped(code="the document center could not be read")
     if state.get("dialog"):
         raise SessionExpired("Chase is showing its session timeout dialog")
     return state
@@ -924,27 +930,27 @@ def _menu_of(state: dict) -> Tuple[List[Account], List[Account]]:
         ref = str(e.get("id") or "")
         m = _ACCOUNT_REF_RE.fullmatch(ref)
         if not m:
-            raise ListStopped("an account menu entry has an id this cannot read")
+            raise ListStopped(code="an account menu entry has an id this cannot read")
         if ref in seen:
-            raise ListStopped("two account menu entries carry one id")
+            raise ListStopped(code="two account menu entries carry one id")
         seen.add(ref)
         if not e.get("shown"):
-            raise ListStopped("an account menu entry is drawn but not shown")
+            raise ListStopped(code="an account menu entry is drawn but not shown")
         labels = list(e.get("labels") or [])
         if not labels:
-            raise ListStopped("an account menu entry has no label")
+            raise ListStopped(code="an account menu entry has no label")
         klass = account_class(labels[0])
         # An entry that is listed is pressed, so its every label must be one
         # the press would take. A cardholder's is pressed too, to show it
         # has no Statements, and is held to the same below once its shape
         # is known, since an entry with neither stops the list anyway.
         if klass and not all(is_account_entry(t) for t in labels):
-            raise ListStopped("an account menu entry reads in a way this cannot read")
+            raise ListStopped(code="an account menu entry reads in a way this cannot read")
         if any(account_class(t) != klass for t in labels):
-            raise ListStopped("an account menu entry's labels name different accounts")
+            raise ListStopped(code="an account menu entry's labels name different accounts")
         tails = {label_tail(t) for t in labels}
         if len(tails) != 1 or "" in tails:
-            raise ListStopped("an account menu entry shows no single last four")
+            raise ListStopped(code="an account menu entry shows no single last four")
         read.append((ref, m.group(1), klass, tails.pop(), labels))
     has_card = any(klass == "Business Card" for _r, _i, klass, _t, _l in read)
     out, holders = [], []
@@ -953,12 +959,14 @@ def _menu_of(state: dict) -> Tuple[List[Account], List[Account]]:
             out.append(Account(ref=ref, account_id=account_id, klass=klass, tail=tail))
         elif has_card and all(CARDHOLDER_RE.fullmatch(_tidy(t)) for t in labels):
             if not all(is_account_entry(t) for t in labels):
-                raise ListStopped("a cardholder's menu entry reads in a way the press would not take")
+                raise ListStopped("a cardholder's menu entry reads in a way the press would not take",
+                                  code="a cardholders menu entry reads another way")
             holders.append(Account(ref=ref, account_id=account_id, klass="", tail=tail))
         else:
-            raise ListStopped("an account menu entry names no class of business account this reads")
+            raise ListStopped("an account menu entry names no class of business account this reads",
+                              code="an account menu entry names no known class")
     if len({a.digest for a in out}) != len(out):
-        raise ListStopped("two accounts of one class show one last four")
+        raise ListStopped(code="two accounts of one class show one last four")
     return out, holders
 
 
@@ -1008,7 +1016,7 @@ def filter_for(current_year: int, year: int) -> str:
     picker's current year."""
     n = current_year - year
     if n < 0:
-        raise ListStopped("a year after the current one was asked for")
+        raise ListStopped(code="a year after the current one was asked for")
     return "CURRENT_YEAR" if n == 0 else "CURRENT_YEAR_MINUS_%d" % n
 
 
@@ -1100,37 +1108,38 @@ def read_answer(response, run: Run, year: int) -> List[Item]:
     try:
         status = int(response.status)
     except Exception:
-        raise ListStopped("the list answer could not be read")
+        raise ListStopped(code="the list answer could not be read")
     if _signed_out_answer(response):
         raise SessionExpired("the statements list answered as signed out")
     if status != 200:
-        raise ListStopped("the list answered with status %d" % status)
+        raise ListStopped("the list answered with status %d" % status, code="the list was not answered ok")
     try:
         data = whole_json(response.json())
     except Exception:
-        raise ListStopped("the list answer is not JSON")
+        raise ListStopped(code="the list answer is not JSON")
     if not isinstance(data, dict):
-        raise ListStopped("the list answer is not the shape this reads")
+        raise ListStopped(code="the list answer is not the shape this reads")
     code = data.get("code")
     if code is None or isinstance(code, (bool, dict, list)) or str(code).strip() == "":
-        raise ListStopped("the list answer carries no code")
+        raise ListStopped(code="the list answer carries no code")
     if "idaldocRefs" not in data:
         if run.success_code is None:
             run.held.append(code)
             return []
         if code != run.success_code:
-            raise ListStopped("an empty year came with another code than the lists before it")
+            raise ListStopped("an empty year came with another code than the lists before it",
+                              code="an empty year came with another code than before")
         return []
     refs = data.get("idaldocRefs")
     if not isinstance(refs, list) or not refs:
-        raise ListStopped("the list answer's statements are not the shape this reads")
+        raise ListStopped(code="the list answer's statements are not the shape this reads")
     ids = []
     for ref in refs:
         if not isinstance(ref, dict):
-            raise ListStopped("a statement in the list answer is not the shape this reads")
+            raise ListStopped(code="a statement in the list answer is not the shape this reads")
         doc_id = ref.get("documentId")
         if not isinstance(doc_id, str) or not _DOCUMENT_ID_RE.fullmatch(doc_id):
-            raise ListStopped("a statement's id is not one this can read")
+            raise ListStopped(code="a statement's id is not one this can read")
         ids.append(doc_id)
     # Private before anything below can say anything.
     _guard_ids(ids)
@@ -1138,26 +1147,26 @@ def read_answer(response, run: Run, year: int) -> List[Item]:
     for ref in refs:
         iso = answer_date(ref.get("documentDate"))
         if not iso:
-            raise ListStopped("a statement's date is not a calendar date")
+            raise ListStopped(code="a statement's date is not a calendar date")
         if int(iso[:4]) != year:
-            raise ListStopped("a statement is dated outside the year asked for")
+            raise ListStopped(code="a statement is dated outside the year asked for")
         kind = _tidy(ref.get("documentTypeDesc")) if isinstance(ref.get("documentTypeDesc"), str) else ""
         if kind.lower() != "statement":
-            raise ListStopped("a document of a type other than Statement is in the list")
+            raise ListStopped(code="a document of a type other than Statement is in the list")
         pages = ref.get("pageCount")
         if isinstance(pages, str) and pages.strip().isdigit():
             pages = int(pages.strip())
         if isinstance(pages, bool) or not isinstance(pages, int) or pages <= 0:
-            raise ListStopped("a statement's page count is not one this can read")
+            raise ListStopped(code="a statement's page count is not one this can read")
         out.append(Item(document_id=ref["documentId"], date=iso, doc_type="Statement", pages=pages))
     if len({i.document_id for i in out}) != len(out):
-        raise ListStopped("two statements in one answer carry one id")
+        raise ListStopped(code="two statements in one answer carry one id")
     if run.success_code is None:
         if any(h != code for h in run.held):
-            raise ListStopped("an empty year came with another code than the first list")
+            raise ListStopped(code="an empty year came with another code than the first list")
         run.success_code = code
     elif code != run.success_code:
-        raise ListStopped("a list came with another code than the lists before it")
+        raise ListStopped(code="a list came with another code than the lists before it")
     return out
 
 
@@ -1201,7 +1210,8 @@ def _cross_check(page, items: List[Item]) -> dict:
     """Wait for the rows to be the answer's statements, or stop the list."""
     state = _wait_for(page, lambda s: rows_match(items, s.get("rows") or []), ROWS_WAIT_MS)
     if state is None:
-        raise ListStopped("the rows on the page are not the statements the page was sent")
+        raise ListStopped("the rows on the page are not the statements the page was sent",
+                          code="the rows are not the statements the page was sent")
     return state
 
 
@@ -1223,19 +1233,20 @@ def _guarded(page, locator, *, what: str, guard, expect: Optional[str]) -> None:
     label it carries passing `guard`, one of PRESS_GUARDS. Anything else
     stops the list with nothing pressed."""
     if guard not in PRESS_GUARDS:
-        raise ListStopped("a press was asked for with no guard of this app's own")
+        raise ListStopped(code="a press was asked for with no guard of this app's own")
     check_signed_in(page)
     try:
         if locator.count() != 1 or not locator.is_visible():
-            raise ListStopped("%s is not one control on the page" % what)
+            raise ListStopped("%s is not one control on the page" % what, code="%s is not one control" % what)
     except ListStopped:
         raise
     except Exception as e:
-        raise ListStopped("%s could not be read (%s)" % (what, type(e).__name__))
+        raise ListStopped("%s could not be read (%s)" % (what, type(e).__name__),
+                          code="%s could not be read" % what)
     labels = _labels_of(locator)
     ok = bool(labels) and all(guard(t) if expect is None else guard(t, expect) for t in labels)
     if not ok:
-        raise ListStopped("the guard refused %s" % what)
+        raise ListStopped("the guard refused %s" % what, code="the guard refused %s" % what)
 
 
 def _press(page, locator, *, css: str, what: str, guard, step: str, run: Run,
@@ -1320,26 +1331,27 @@ def _open(page) -> Opened:
             log.info("opening the document center failed (%s)", type(e).__name__)
             check_signed_in(page)
             heard.raise_if_signed_out()
-            raise ListStopped("the document center did not open")
+            raise ListStopped(code="the document center did not open")
         check_signed_in(page)
         if not is_documents_url(page.url or ""):
-            raise ListStopped("the document center settled off its own address")
+            raise ListStopped(code="the document center settled off its own address")
         state = _wait_for(page, _ready, READY_WAIT_MS)
         heard.raise_if_signed_out()
         if state is None:
             seen = _read(page)
             guard_menu(seen)
-            raise ListStopped("the document center did not show its account menu and Statements")
+            raise ListStopped("the document center did not show its account menu and Statements",
+                              code="no account menu and statements were shown")
         guard_menu(state)
         if not is_documents_url(page.url or ""):
-            raise ListStopped("the document center settled off its own address")
+            raise ListStopped(code="the document center settled off its own address")
         page.wait_for_timeout(SETTLE_MS)
         check_signed_in(page)
         heard.raise_if_signed_out()
         again = _read(page)
         guard_menu(again)
         if _menu_reading(again) != _menu_reading(state):
-            raise ListStopped("the account menu read differently twice over")
+            raise ListStopped(code="the account menu read differently twice over")
         return Opened(state, list(heard.all))
 
 
@@ -1370,7 +1382,7 @@ def _arrive(page, run: Run, opened: Opened, acct: Account):
     transitions together, or the list stops."""
     entry = _entry(opened.state, acct.ref)
     if entry is None:
-        raise ListStopped("the account is not in the menu once")
+        raise ListStopped(code="the account is not in the menu once")
     cur_filter = "CURRENT_YEAR"
     matches: list = []
     if _is_current(entry):
@@ -1386,13 +1398,13 @@ def _arrive(page, run: Run, opened: Opened, acct: Account):
                       and _is_current(_entry(s, acct.ref))
                       and bool(s.get("accordions")), LIST_WAIT_MS)
     if state is None:
-        raise ListStopped("the account chosen does not show as the current selection")
+        raise ListStopped(code="the account chosen does not show as the current selection")
     stmt = _statements(state)
     if stmt == "":
-        raise ListStopped("the Statements accordion is hidden or drawn twice")
+        raise ListStopped(code="the Statements accordion is hidden or drawn twice")
     if stmt is None:
         if matches:
-            raise ListStopped("a statements list came for an account with no Statements")
+            raise ListStopped(code="a statements list came for an account with no Statements")
         return None
     if (stmt.get("expanded") or "").lower() != "true":
         css = "#" + STATEMENTS_ACCORDION_ID
@@ -1411,7 +1423,7 @@ def _arrive(page, run: Run, opened: Opened, acct: Account):
         state = _read(page)
         shown = _picker_year(state)
         if shown is None:
-            raise ListStopped("the year picker shows no year")
+            raise ListStopped(code="the year picker shows no year")
         year_now = run.today().year
         if shown != year_now:
             # A run before this one left the picker on another year. Choosing
@@ -1422,19 +1434,20 @@ def _arrive(page, run: Run, opened: Opened, acct: Account):
         options = _open_picker(page, run)
         others = sorted((y for y, _css, _cur in options if y != year_now), reverse=True)
         if not others:
-            raise ListStopped("the picker offers no other year to come back from")
+            raise ListStopped(code="the picker offers no other year to come back from")
         _choose_year(page, run, acct, year_now, others[0], options)
         options = _open_picker(page, run)
         items = _choose_year(page, run, acct, year_now, year_now, options)
         return items, year_now
     if len(matches) != 1:
-        raise ListStopped("%d list answers came for the account's current year" % len(matches))
+        raise ListStopped("%d list answers came for the account's current year" % len(matches),
+                          code="not one list answer for the current year")
     state = _read(page)
     year = _picker_year(state)
     if year is None:
-        raise ListStopped("the year picker shows no year")
+        raise ListStopped(code="the year picker shows no year")
     if year != run.today().year:
-        raise ListStopped("the year picker's current year is not this year")
+        raise ListStopped(code="the year picker's current year is not this year")
     items = read_answer(matches[0], run, year)
     _cross_check(page, items)
     return items, year
@@ -1468,18 +1481,18 @@ def _options(state: dict) -> List[Tuple[int, str, bool]]:
                 continue
             m = YEAR_OPTION_RE.fullmatch(t)
             if not m:
-                raise ListStopped("a year in the picker reads in a way this cannot read")
+                raise ListStopped(code="a year in the picker reads in a way this cannot read")
             years.add(int(m.group(1)))
         if len(years) != 1 or not re.fullmatch(r"container-[0-9]+-filterstyledselect-0", o.get("id") or ""):
-            raise ListStopped("a year in the picker reads in a way this cannot read")
+            raise ListStopped(code="a year in the picker reads in a way this cannot read")
         year = years.pop()
         out.append((year, "#" + o["id"], current))
         if any(_END_WORDS_RE.search(t) for t in labels):
             ends.append(year)
     if len({y for y, _c, _cur in out}) != len(out):
-        raise ListStopped("the picker offers one year twice")
+        raise ListStopped(code="the picker offers one year twice")
     if out and ends != [min(y for y, _c, _cur in out)]:
-        raise ListStopped("the picker's oldest year does not say it ends the menu")
+        raise ListStopped(code="the picker's oldest year does not say it ends the menu")
     return out
 
 
@@ -1494,7 +1507,7 @@ def _open_picker(page, run: Run) -> List[Tuple[int, str, bool]]:
         state = _wait_for(page, lambda s: any(o.get("shown") for o in s.get("options") or []),
                           MENU_WAIT_MS)
         if state is None:
-            raise ListStopped("the year picker showed no years")
+            raise ListStopped(code="the year picker showed no years")
     return _options(state)
 
 
@@ -1504,10 +1517,10 @@ def _choose_year(page, run: Run, acct: Account, current_year: int, year: int,
     this account and that year's filter, rows checked against it."""
     hits = [(css, cur) for y, css, cur in options if y == year]
     if len(hits) != 1:
-        raise ListStopped("the picker does not offer the year once")
+        raise ListStopped(code="the picker does not offer the year once")
     css, cur = hits[0]
     if cur:
-        raise ListStopped("the year is the current selection already")
+        raise ListStopped(code="the year is the current selection already")
     filt = filter_for(current_year, year)
     matches = _await_answers(
         page, acct.account_id, filt,
@@ -1515,9 +1528,10 @@ def _choose_year(page, run: Run, acct: Account, current_year: int, year: int,
                        guard=is_year_option, step="choose a year", run=run),
         LIST_WAIT_MS)
     if len(matches) != 1:
-        raise ListStopped("%d list answers came for the year chosen" % len(matches))
+        raise ListStopped("%d list answers came for the year chosen" % len(matches),
+                          code="not one list answer for the year chosen")
     if _picker_year(_read(page)) != year:
-        raise ListStopped("the picker does not show the year chosen")
+        raise ListStopped(code="the picker does not show the year chosen")
     items = read_answer(matches[0], run, year)
     _cross_check(page, items)
     return items
@@ -1537,7 +1551,7 @@ def _account_docs(page, run: Run, acct: Account, accounts: List[Account]) -> Lis
     the one the listing began from."""
     opened = _open(page)
     if accounts_of(opened.state) != accounts:
-        raise ListStopped("the account menu changed during the listing")
+        raise ListStopped(code="the account menu changed during the listing")
     arrived = _arrive(page, run, opened, acct)
     if arrived is None:
         log.info("a %s account shows no Statements", acct.klass)
@@ -1547,15 +1561,15 @@ def _account_docs(page, run: Run, acct: Account, accounts: List[Account]) -> Lis
     log.info("%s %d: %d statement(s)", acct.klass, current_year, len(items))
     years = [y for y, _css, _cur in _open_picker(page, run)]
     if current_year not in years:
-        raise ListStopped("the picker does not offer the current year", docs)
+        raise ListStopped(code="the picker does not offer the current year", docs=docs)
     for year in sorted((y for y in years if y != current_year), reverse=True):
         try:
             options = _open_picker(page, run)
             if sorted(y for y, _c, _cur in options) != sorted(years):
-                raise ListStopped("the picker offers other years than before")
+                raise ListStopped(code="the picker offers other years than before")
             items = _choose_year(page, run, acct, current_year, year, options)
         except ListStopped as stop:
-            raise ListStopped(str(stop), docs)
+            raise ListStopped(str(stop), docs, code=stop.code)
         docs.extend(_rawdocs(acct, items))
         log.info("%s %d: %d statement(s)", acct.klass, year, len(items))
     return docs
@@ -1571,9 +1585,9 @@ def _pass_over(page, run: Run, holder: Account, accounts: List[Account],
     whole."""
     opened = _open(page)
     if _menu_of(opened.state) != (accounts, holders):
-        raise ListStopped("the account menu changed during the listing")
+        raise ListStopped(code="the account menu changed during the listing")
     if _arrive(page, run, opened, holder) is not None:
-        raise ListStopped("a menu entry that reads as a cardholder shows Statements")
+        raise ListStopped(code="a menu entry that reads as a cardholder shows Statements")
     log.info("a cardholder's menu entry shows no Statements and is passed over")
 
 
@@ -1585,20 +1599,21 @@ def collect_download_docs(page, run: Optional[Run] = None) -> List[RawDoc]:
     opened = _open(page)
     accounts, holders = _menu_of(opened.state)
     if not accounts:
-        raise ListStopped("the account menu names no business account this app reads")
+        raise ListStopped(code="the account menu names no business account this app reads")
     docs: List[RawDoc] = []
     for acct in accounts:
         try:
             docs.extend(_account_docs(page, run, acct, accounts))
         except ListStopped as stop:
-            raise ListStopped(str(stop), docs + stop.docs)
+            raise ListStopped(str(stop), docs + stop.docs, code=stop.code)
     for holder in holders:
         try:
             _pass_over(page, run, holder, accounts, holders)
         except ListStopped as stop:
-            raise ListStopped(str(stop), docs + stop.docs)
+            raise ListStopped(str(stop), docs + stop.docs, code=stop.code)
     if run.unproven():
-        raise ListStopped("every year read was empty, so none showed what success looks like", docs)
+        raise ListStopped("every year read was empty, so none showed what success looks like", docs,
+                          code="every year read was empty")
     # A statement is its account, date and type (Chase mints its documentId
     # anew each session), so two listed alike would share one record and no
     # download could tell them apart. Two statements of one account on one
@@ -1607,7 +1622,7 @@ def collect_download_docs(page, run: Optional[Run] = None) -> List[RawDoc]:
     for d in docs:
         ident = (d.account_digest, d.date_text, d.doc_type)
         if ident in seen:
-            raise ListStopped("one account has two statements on one date", docs)
+            raise ListStopped(code="one account has two statements on one date", docs=docs)
         seen.add(ident)
     return docs
 
@@ -1804,11 +1819,14 @@ def _row_shape_of(page, menu_css: str, anchor_css: str) -> str:
         has_menu = page.locator(menu_css).count() > 0
         has_anchor = page.locator(anchor_css).count() > 0
     except Exception as e:
-        raise ListStopped("the statement's row could not be read (%s)" % type(e).__name__)
+        raise ListStopped("the statement's row could not be read (%s)" % type(e).__name__,
+                          code="the statements row could not be read")
     if has_menu and has_anchor:
-        raise ListStopped("the statement's row shows both a save menu and a Saves document link")
+        raise ListStopped("the statement's row shows both a save menu and a Saves document link",
+                          code="the row shows both a menu and a link")
     if not has_menu and not has_anchor:
-        raise ListStopped("the statement's row shows neither a save menu nor a Saves document link")
+        raise ListStopped("the statement's row shows neither a save menu nor a Saves document link",
+                          code="the row shows neither a menu nor a link")
     return "menu" if has_menu else "anchor"
 
 
@@ -2105,8 +2123,9 @@ def download_statement(page, run: Run, dl_dir, out_path, *, account_digest: str,
     except ListStopped as stop:
         log.info("the statement was not saved: %s", type(stop).__name__)
         if run.presses != presses:
-            raise _stop("Something on the statement's row was pressed and then %s, so nothing "
-                        "more was pressed." % stop, "a control was refused after a press")
+            raise _stop("Something on the statement's row was pressed and then the page changed "
+                        "(%s), so nothing more was pressed." % failure.list_code(stop),
+                        "a control was refused after a press")
         if trace is not None:
             trace.append({"note": "the row's control was not pressed", "why": str(stop)})
         return False

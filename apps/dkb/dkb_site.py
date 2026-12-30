@@ -237,7 +237,15 @@ class ListStopped(Exception):
     with no documents is empty when its messages name none either. A folder
     list with no folder is never whole, since the account this was mapped
     against has one folder per filter and "Archiv". A folder with no files
-    is empty."""
+    is empty.
+
+    `code` names the check that stopped it, in fixed words of this file's own
+    and never the page's, for the run to say and a failure file to carry
+    (failure.list_code)."""
+
+    def __init__(self, why: str = "", *, code: str = ""):
+        super().__init__(why or code)
+        self.code = code
 
 
 class NotToldApart(Exception):
@@ -528,10 +536,10 @@ def _list_answer(page, url: str, what: str) -> dict:
     except SessionExpired:
         raise
     except Exception as e:
-        raise ListStopped("%s could not be read (%s)" % (what, e)) from None
+        raise ListStopped("%s could not be read (%s)" % (what, e), code="%s could not be read" % what) from None
     j = res.get("json")
     if not isinstance(j, dict):
-        raise ListStopped("%s did not answer with JSON" % what)
+        raise ListStopped("%s did not answer with JSON" % what, code="%s did not answer with json" % what)
     return j
 
 
@@ -539,7 +547,8 @@ def _data_list(j: dict, what: str) -> List[dict]:
     """data[] of one JSON:API answer, each entry an object, or ListStopped."""
     data = j.get("data")
     if not isinstance(data, list) or not all(isinstance(d, dict) for d in data):
-        raise ListStopped("%s holds no list this app can read" % what)
+        raise ListStopped("%s holds no list this app can read" % what,
+                          code="%s holds no list this can read" % what)
     return data
 
 
@@ -557,7 +566,7 @@ def _new_of(items: List[dict], seen: set, what: str) -> List[dict]:
             seen.add(ident)
         fresh.append(d)
     if items and len(items) >= PAGE_LIMIT and not fresh:
-        raise ListStopped("%s gave a page it had given already" % what)
+        raise ListStopped("%s gave a page it had given already" % what, code="%s gave a page again" % what)
     return fresh
 
 
@@ -586,7 +595,8 @@ def list_documents(page) -> List[dict]:
         out.extend(_new_of(items, seen, "the Postfach list"))
         if len(items) < PAGE_LIMIT:
             return out
-    raise ListStopped("the Postfach list ran past %d pages" % MAX_PAGES)
+    raise ListStopped("the Postfach list ran past %d pages" % MAX_PAGES,
+                      code="the postfach list ran past the page limit")
 
 
 def _messages_next(j: dict, asked: set) -> str:
@@ -601,7 +611,8 @@ def _messages_next(j: dict, asked: set) -> str:
     parts = urlsplit(nxt)
     if (not is_safe_url(nxt) or parts.netloc != urlsplit(BASE).netloc
             or parts.path != urlsplit(API["messages"]).path or nxt in asked):
-        raise ListStopped("the Postfach messages gave a next page this app does not follow")
+        raise ListStopped("the Postfach messages gave a next page this app does not follow",
+                          code="the messages gave a next page not followed")
     return nxt
 
 
@@ -618,12 +629,13 @@ def list_messages(page) -> dict:
         for m in _data_list(j, "the Postfach messages"):
             a = m.get("attributes") or {}
             if not isinstance(a, dict):
-                raise ListStopped("a Postfach message could not be read")
+                raise ListStopped(code="a Postfach message could not be read")
             out[str(a.get("documentId") or m.get("id"))] = a
         url = _messages_next(j, asked)
         if not url:
             return out
-    raise ListStopped("the Postfach messages ran past %d pages" % MAX_PAGES)
+    raise ListStopped("the Postfach messages ran past %d pages" % MAX_PAGES,
+                      code="the postfach messages ran past the page limit")
 
 
 def _first(d: dict, *keys):
@@ -676,7 +688,7 @@ def _row(d: dict, messages: dict) -> Optional[dict]:
     a = d.get("attributes") or {}
     meta = (a.get("metadata") or {}) if isinstance(a, dict) else None
     if not isinstance(meta, dict):
-        raise ListStopped("a Postfach document could not be read")
+        raise ListStopped(code="a Postfach document could not be read")
     msg = messages.get(str(d.get("id"))) or {}
     ct = str(a.get("contentType") or "application/pdf")
     if "pdf" not in ct.lower():
@@ -709,7 +721,8 @@ def _postfach(page) -> List[dict]:
     messages = list_messages(page)
     documents = list_documents(page)
     if not documents and any(isinstance(m, dict) and m.get("documentId") for m in messages.values()):
-        raise ListStopped("the Postfach list answered empty while its messages name documents")
+        raise ListStopped("the Postfach list answered empty while its messages name documents",
+                          code="the list is empty while messages name documents")
     rows, untold = [], 0
     for d in documents:
         r = _row(d, messages)
@@ -719,7 +732,8 @@ def _postfach(page) -> List[dict]:
             untold += 1
         rows.append(r)
     if untold:
-        raise ListStopped("the Postfach messages leave out %d document(s) the list holds" % untold)
+        raise ListStopped("the Postfach messages leave out %d document(s) the list holds" % untold,
+                          code="the messages leave out documents the list holds")
     return rows
 
 
@@ -733,9 +747,11 @@ def _folder_entry(f, what: str) -> tuple:
         fid = str(f.get("id") or "")
         name = attrs.get("name") if isinstance(attrs, dict) else f.get("name")
     else:
-        raise ListStopped("%s names a folder this app cannot read" % what)
+        raise ListStopped("%s names a folder this app cannot read" % what,
+                          code="%s names an unreadable folder" % what)
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", fid):
-        raise ListStopped("%s names a folder by an id this app cannot read" % what)
+        raise ListStopped("%s names a folder by an id this app cannot read" % what,
+                          code="%s names an unreadable folder id" % what)
     return fid, str(name or "")
 
 
@@ -746,7 +762,7 @@ def list_folders(page) -> List[tuple]:
     what = "the archive's folder list"
     out = [_folder_entry(f, what) for f in _data_list(_list_answer(page, API["folders"], what), what)]
     if not out:
-        raise ListStopped("%s answered with no folder in it" % what)
+        raise ListStopped("%s answered with no folder in it" % what, code="%s holds no folder" % what)
     return out
 
 
@@ -758,7 +774,7 @@ def read_folder(page, folder_id: str) -> tuple:
     files_out: List[dict] = []
     subs: List[tuple] = []
     seen: set = set()
-    what = "the archive folder %s" % folder_id
+    what = "an archive folder"
     for n in range(MAX_PAGES):
         url = (API["folders"] + "/%s?page%%5Blimit%%5D=%d&page%%5Boffset%%5D=%d"
                % (folder_id, PAGE_LIMIT, n * PAGE_LIMIT))
@@ -766,10 +782,12 @@ def read_folder(page, folder_id: str) -> tuple:
         attrs = data.get("attributes") if isinstance(data, dict) else None
         files = attrs.get("files") if isinstance(attrs, dict) else None
         if not isinstance(files, list) or not all(isinstance(f, dict) for f in files):
-            raise ListStopped("%s holds no list of files this app can read" % what)
+            raise ListStopped("%s holds no list of files this app can read" % what,
+                              code="%s holds no list of files" % what)
         sub = attrs.get("subfolders")
         if sub is not None and not isinstance(sub, list):
-            raise ListStopped("%s names its subfolders in a way this app cannot read" % what)
+            raise ListStopped("%s names its subfolders in a way this app cannot read" % what,
+                              code="%s names unreadable subfolders" % what)
         for entry in (_folder_entry(s, what) for s in sub or []):
             if entry[0] not in [s[0] for s in subs]:
                 subs.append(entry)
@@ -777,7 +795,7 @@ def read_folder(page, folder_id: str) -> tuple:
         files_out.extend(_new_of(files, seen, what))
         if len(files) < PAGE_LIMIT:
             return name, files_out, subs
-    raise ListStopped("%s ran past %d pages" % (what, MAX_PAGES))
+    raise ListStopped("%s ran past %d pages" % (what, MAX_PAGES), code="%s ran past the page limit" % what)
 
 
 _ARCHIVE_ACCOUNT_RE = re.compile(
@@ -846,7 +864,8 @@ def collect_archive(page) -> List[dict]:
         level = [entry for entry in below if entry[0] not in reached]
         if not level:
             return [r for r in rows if r]
-    raise ListStopped("the archive's folders run deeper than %d levels" % MAX_FOLDER_DEPTH)
+    raise ListStopped("the archive's folders run deeper than %d levels" % MAX_FOLDER_DEPTH,
+                      code="the archive folders run too deep")
 
 
 # One listing serves a run's downloads for a while, rather than the whole
@@ -901,7 +920,7 @@ def _all_rows(page, fresh: bool = False) -> List[dict]:
     rows = postfach + [r for r in archive if not (r["date"] and held(r))]
     dated = [r for r in rows if r["date"]]
     if rows and not dated:
-        raise ListStopped("no document in the list carries a date this app can read")
+        raise ListStopped(code="no document in the list carries a date this app can read")
     if len(dated) < len(rows):
         log.warning("%d document(s) carry no date this app can read, so they are left out",
                     len(rows) - len(dated))

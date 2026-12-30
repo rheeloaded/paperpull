@@ -448,11 +448,16 @@ class RawDoc:
 
 class ListStopped(Exception):
     """The list has a part this could not read, so what was read is not all
-    of it. `docs` holds what was read before it stopped."""
+    of it. `docs` holds what was read before it stopped.
 
-    def __init__(self, why: str, docs=None):
-        super().__init__(why)
+    `code` names the check that stopped it, in fixed words of this file's own
+    and never the page's, for the run to say and a failure file to carry
+    (failure.list_code)."""
+
+    def __init__(self, why: str = "", docs=None, *, code: str = ""):
+        super().__init__(why or code)
         self.docs = list(docs or [])
+        self.code = code
 
 
 class CardListUnread(Exception):
@@ -462,9 +467,10 @@ class CardListUnread(Exception):
     read, which a run still takes, and the listing is then not called
     whole."""
 
-    def __init__(self, why: str, docs=None):
-        super().__init__(why)
+    def __init__(self, why: str = "", docs=None, *, code: str = ""):
+        super().__init__(why or code)
         self.docs = list(docs or [])
+        self.code = code
 
 
 class NotEnglish(Exception):
@@ -602,16 +608,17 @@ def page_language(page, rows_optional: bool = False) -> Tuple[bool, bool]:
     try:
         lang = page.evaluate(_LANG_JS)
     except Exception as e:
-        raise ListStopped("the page's language could not be read (%s)" % type(e).__name__)
+        raise ListStopped("the page's language could not be read (%s)" % type(e).__name__,
+                          code="the pages language could not be read")
     if not isinstance(lang, str):
-        raise ListStopped("the page's language could not be read")
+        raise ListStopped(code="the page's language could not be read")
     if lang.strip():
         return True, is_english_lang(lang)
     rows = _read_rows(page)
     if not rows:
         if rows_optional:
             return False, True
-        raise ListStopped("the statements list did not show")
+        raise ListStopped(code="the statements list did not show")
     return False, _rows_read_as_english(rows)
 
 
@@ -737,7 +744,8 @@ def _load_more_button(page):
             if btn.count() and btn.is_visible() and btn.is_enabled(timeout=1000):
                 return btn
         except Exception as e:
-            raise ListStopped("its Load more could not be read (%s)" % type(e).__name__)
+            raise ListStopped("its Load more could not be read (%s)" % type(e).__name__,
+                              code="load more could not be read")
         if look == 1:
             page.wait_for_timeout(LOAD_MORE_LOOK_AGAIN_MS)
     return None
@@ -757,9 +765,10 @@ def _press_load_more(page) -> bool:
     try:
         label = (btn.inner_text(timeout=1000) or btn.get_attribute("aria-label") or "")
     except Exception as e:
-        raise ListStopped("its Load more could not be read (%s)" % type(e).__name__)
+        raise ListStopped("its Load more could not be read (%s)" % type(e).__name__,
+                          code="load more could not be read")
     if not is_safe_control(label):
-        raise ListStopped("the guard refused its Load more button")
+        raise ListStopped(code="the guard refused its Load more button")
     before = page.locator(_PDF_BTN).count()
     pressing.click(page, btn, css=_LOAD_MORE, what="the Load more button of the statements list",
                    words=_words(), step="load more of the list")
@@ -767,7 +776,7 @@ def _press_load_more(page) -> bool:
         page.wait_for_timeout(300)
         if page.locator(_PDF_BTN).count() > before:
             return True
-    raise ListStopped("the rows stayed the same after Load more was pressed")
+    raise ListStopped(code="the rows stayed the same after Load more was pressed")
 
 
 def expand_all(page) -> None:
@@ -775,7 +784,8 @@ def expand_all(page) -> None:
     for _ in range(_MAX_LOAD_MORE):
         if not _press_load_more(page):
             return
-    raise ListStopped("it runs past %d presses of Load more" % _MAX_LOAD_MORE)
+    raise ListStopped("it runs past %d presses of Load more" % _MAX_LOAD_MORE,
+                      code="the list runs past the limit of load more")
 
 
 def _month_of(iso: str) -> Tuple[int, int]:
@@ -808,16 +818,17 @@ def _reaches_first_month(docs: List[RawDoc], first: str, today: _date) -> None:
     that lists no month at all has lost them all."""
     if not first:
         raise ListStopped("Coinbase did not say when the account's first transaction was, so "
-                          "the statements list cannot be checked whole")
+                          "the statements list cannot be checked whole",
+                          code="the first transaction date was not given")
     if not _has_months(first, today):
         return
     if not docs:
         raise ListStopped("it lists no month, though the account's first transaction was "
-                          "before this month")
+                          "before this month", code="the list holds no month")
     oldest = min(d.date_text for d in docs)
     if _month_of(oldest) > _month_of(first):
         raise ListStopped("its oldest month is %s, after the month of the account's first "
-                          "transaction" % oldest[:7])
+                          "transaction" % oldest[:7], code="the list ends after the first transaction month")
 
 
 def _collect_statements(page, first: str, today: Optional[_date] = None) -> List[RawDoc]:
@@ -836,21 +847,24 @@ def _collect_statements(page, first: str, today: Optional[_date] = None) -> List
         expand_all(page)
         rows = _read_rows(page)
         if not rows:
-            raise ListStopped("no statement rows could be read")
+            raise ListStopped(code="no statement rows could be read")
         for r in rows:
             label = r.get("label") or ""
             if not label:
-                raise ListStopped("a statement row has no month label this can read")
+                raise ListStopped(code="a statement row has no month label this can read")
             iso = month_to_iso(label)
             if not iso:
                 if label == "Last 30 days":
                     windows += 1
                     if windows > 1:
-                        raise ListStopped("two statement rows read Last 30 days")
+                        raise ListStopped("two statement rows read Last 30 days",
+                                          code="two statement rows read the moving window")
                     continue
-                raise ListStopped("a statement row reads %r, not a month" % label[:30])
+                raise ListStopped("a statement row reads %r, not a month" % label[:30],
+                                  code="a statement row reads no month")
             if iso in seen:
-                raise ListStopped("two statement rows read %s" % label)
+                raise ListStopped("two statement rows read %s" % label,
+                                  code="two statement rows read one month")
             seen.add(iso)
             docs.append(RawDoc(title=f"Monthly Statement {label}", date_text=iso,
                                text=f"Coinbase Monthly Statement {label}",
@@ -871,7 +885,7 @@ def _get_json(page, url: str):
         raise RuntimeError("refusing to ask an address off the app's own list calls")
     resp = redirects.get(page.context.request, url, is_list_url, timeout=60000)
     if not resp.ok:
-        log.warning("%s answered %s", redact(url.split("?")[0]), resp.status)
+        log.warning("a tax list call answered %s", resp.status)
         return None
     try:
         # Never copied into the run past the limit (intake.json_of).
@@ -917,19 +931,23 @@ def _tax_forms_for(page, year: int) -> list:
         data = _get_json(page, url + ("&cursor=%s" % cursor if cursor else ""))
         if not isinstance(data, dict) or not isinstance(data.get("data"), list) \
                 or not all(isinstance(it, dict) for it in data["data"]):
-            raise ListStopped("the tax forms list for %d could not be read" % year)
+            raise ListStopped("the tax forms list for %d could not be read" % year,
+                              code="the tax forms list could not be read")
         for it in data["data"]:
             said = _year_said(it)
             if said and said != str(year):
-                raise ListStopped("the tax forms list for %d holds a form of another year" % year)
+                raise ListStopped("the tax forms list for %d holds a form of another year" % year,
+                                  code="the tax forms list holds another years form")
         items.extend(data["data"])
         nxt = str(data.get("next_cursor") or "")
         if not nxt:
             return items
         if nxt == cursor:
-            raise ListStopped("the tax forms list for %d repeats a page cursor" % year)
+            raise ListStopped("the tax forms list for %d repeats a page cursor" % year,
+                              code="the tax forms list repeats a page cursor")
         cursor = nxt
-    raise ListStopped("the tax forms list for %d runs past 20 pages" % year)
+    raise ListStopped("the tax forms list for %d runs past 20 pages" % year,
+                      code="the tax forms list runs past the page limit")
 
 
 # How many reports the list is asked for at once.
@@ -955,9 +973,9 @@ def _tax_reports(page) -> list:
     data = _get_json(page, url)
     if not isinstance(data, dict) or not isinstance(data.get("data"), list) \
             or not all(isinstance(r, dict) for r in data["data"]):
-        raise ListStopped("the tax reports list could not be read")
+        raise ListStopped(code="the tax reports list could not be read")
     if _more_pages(data) or len(data["data"]) >= _REPORTS_LIMIT:
-        raise ListStopped("the tax reports list has more than the one page this reads")
+        raise ListStopped(code="the tax reports list has more than the one page this reads")
     return [r for r in data["data"]
             if str((r.get("file") or {}).get("file_type") or "").lower() == "pdf"]
 
@@ -1002,9 +1020,9 @@ def tax_rawdocs(forms_by_year: dict, reports: list) -> List[RawDoc]:
     def _id_of(item, what: str) -> str:
         did = str(item.get("id") or "").strip()
         if not did:
-            raise ListStopped("a tax %s lists no id" % what)
+            raise ListStopped("a tax %s lists no id" % what, code="a tax %s lists no id" % what)
         if did in ids:
-            raise ListStopped("two tax documents share one id")
+            raise ListStopped(code="two tax documents share one id")
         ids.add(did)
         return did
 
@@ -1027,7 +1045,7 @@ def tax_rawdocs(forms_by_year: dict, reports: list) -> List[RawDoc]:
     for r in reports:
         year = r.get("year") or r.get("timeframe_year")
         if not year:
-            raise ListStopped("a tax report names no year")
+            raise ListStopped(code="a tax report names no year")
         key = (_report_summary(r.get("name")), year)
         rcounts[key] = rcounts.get(key, 0) + 1
     for r in reports:
@@ -1085,7 +1103,7 @@ def collect_download_docs(page) -> List[RawDoc]:
     stopped = None
     unread = None
     if not goto_documents(page):
-        raise ListStopped("the statements page did not open")
+        raise ListStopped(code="the statements page did not open")
     # Before anything is read or pressed, since every word this reads is
     # Coinbase's English (#257).
     ensure_english(page)
@@ -1399,7 +1417,7 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
         if not load_statements_for_card(page):
             if looks_signed_out(page):
                 raise SessionExpired("the statements page answered as signed out")
-            raise ListStopped("the statements page did not open")
+            raise ListStopped(code="the statements page did not open")
         # On the page loaded for it, before the Credit Card tab is pressed.
         # It waits for the tab, not the Transactions rows, so rows are not
         # needed, and the tab is found only by its English label (#257).
@@ -1417,7 +1435,7 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
     if not reload_statements(page):
         if looks_signed_out(page):
             raise SessionExpired("the statements page answered as signed out")
-        raise ListStopped("the statements page did not open")
+        raise ListStopped(code="the statements page did not open")
     # On the page loaded for this press, before it (#257).
     ensure_english(page)
     return _catch_statement(page, dl_dir, m.group(1), out_path, trace)
@@ -1721,11 +1739,12 @@ def _card_edges(entry: dict) -> List[Tuple[str, str]]:
     in memory, never in a record or a log."""
     if entry.get("status") != 200 or not isinstance(entry.get("body"), dict) \
             or entry["body"].get("errors"):
-        raise ListStopped("the page's own list of card statements came back with an error")
+        raise ListStopped("the page's own list of card statements came back with an error",
+                          code="the card list came back with an error")
     statements = _statements_of(entry["body"])
     edges = statements.get("edges") if statements else None
     if not isinstance(edges, list):
-        raise ListStopped("the page's own list of card statements could not be read")
+        raise ListStopped(code="the page's own list of card statements could not be read")
     out: List[Tuple[str, str]] = []
     for e in edges:
         node = e.get("node") if isinstance(e, dict) else None
@@ -1734,19 +1753,20 @@ def _card_edges(entry: dict) -> List[Tuple[str, str]]:
         m = re.match(r"((?:19|20)\d{2}-\d{2}-\d{2})T", when) if isinstance(when, str) else None
         if not isinstance(sid, str) or not sid.strip() or not m \
                 or _checked_date(m.group(1), None) != m.group(1):
-            raise ListStopped("a card statement in the page's own list could not be read")
+            raise ListStopped(code="a card statement in the page's own list could not be read")
         out.append((sid, m.group(1)))
     if len({d for _s, d in out}) != len(out) or len({_card_label(d) for _s, d in out}) != len(out):
-        raise ListStopped("two card statements in the page's own list share a month")
+        raise ListStopped(code="two card statements in the page's own list share a month")
     if len({s for s, _d in out}) != len(out):
-        raise ListStopped("two card statements in the page's own list share an id")
+        raise ListStopped(code="two card statements in the page's own list share an id")
     more = statements.get("pageInfo")
     if more is not None:
         if not isinstance(more, dict) or more.get("hasNextPage") is not False:
-            raise ListStopped("the page's own list of card statements has a page this does not read")
+            raise ListStopped("the page's own list of card statements has a page this does not read",
+                              code="the card list has a page this does not read")
     elif not _months_follow([d for _s, d in out]):
         raise ListStopped("the page's own list of card statements skips a month and says "
-                          "nothing of another page")
+                          "nothing of another page", code="the card list skips a month")
     return out
 
 
@@ -1776,7 +1796,8 @@ def _card_tab(page):
     itself, so a link drawn anew in between is never the one pressed. Two
     that are, or one that cannot be read, stops the list."""
     if _no_fragment(page.url).rstrip("/") != STATEMENTS_URL:
-        raise ListStopped("the statements page is not open, so its Credit Card tab is not looked for")
+        raise ListStopped("the statements page is not open, so its Credit Card tab is not looked for",
+                          code="the statements page is not open")
     try:
         links = page.locator(CARD_LINK_CSS)
         found = []
@@ -1786,7 +1807,7 @@ def _card_tab(page):
             if is_card_tab(link.inner_text(timeout=2000), href):
                 found.append(href)
         if len(found) > 1:
-            raise ListStopped("the statements page shows two Credit Card tabs")
+            raise ListStopped(code="the statements page shows two Credit Card tabs")
         if not found:
             return None
         href = found[0]
@@ -1794,12 +1815,13 @@ def _card_tab(page):
         tab = page.locator(css).filter(has_text=_CARD_TAB_TEXT_RE)
         if tab.count() != 1 or not is_card_tab(tab.inner_text(timeout=2000),
                                                tab.get_attribute("href")):
-            raise ListStopped("the statements page's Credit Card tab could not be found alone")
+            raise ListStopped("the statements page's Credit Card tab could not be found alone",
+                              code="the credit card tab could not be found alone")
     except ListStopped:
         raise
     except Exception as e:
         raise ListStopped("the statements page's sub-navigation could not be read (%s)"
-                          % type(e).__name__)
+                          % type(e).__name__, code="the statements page tabs could not be read")
     return tab, css
 
 
@@ -1877,36 +1899,40 @@ def open_card_list(page) -> Optional[CardList]:
                              "the credit card tab did not open the card statements page")
     if any(not _clean(h) for h in heard):
         raise ListStopped("an answer the page had for its card statements could not be read, "
-                          "or came back with an error")
+                          "or came back with an error", code="a card list answer could not be read")
     # The statements of one card account are read. An answer naming more
     # than one is a list this cannot tell apart, never one account's alone.
     if any(_card_accounts(h["body"]) > 1 for h in heard):
-        raise ListStopped("the page names more than one card account")
+        raise ListStopped(code="the page names more than one card account")
     lists = [h for h in heard if _statements_of(h["body"]) is not None]
     if not lists:
         if any(_has_no_card(h["body"]) for h in heard) and not rows:
             log.info("the Credit Card tab answers that this account has no card")
             return None
-        raise ListStopped("the page's own list of card statements was not heard")
+        raise ListStopped(code="the page's own list of card statements was not heard")
     if len(lists) > 1:
-        raise ListStopped("the page answered its list of card statements more than once")
+        raise ListStopped(code="the page answered its list of card statements more than once")
     edges = _card_edges(lists[0])
     try:
         if page.locator(_LOAD_MORE).count():
-            raise ListStopped("the card statements page shows a Load more this does not read")
+            raise ListStopped("the card statements page shows a Load more this does not read",
+                              code="the card statements page shows a load more")
     except ListStopped:
         raise
     except Exception as e:
-        raise ListStopped("the card statements page could not be read (%s)" % type(e).__name__)
+        raise ListStopped("the card statements page could not be read (%s)" % type(e).__name__,
+                          code="the card statements page could not be read")
     rows = _card_rows(page)
     if len(rows) != len(edges):
         raise ListStopped("the page shows %d card statements and its own list names %d"
-                          % (len(rows), len(edges)))
+                          % (len(rows), len(edges)), code="the card rows and the card list differ in number")
     labels = [r.get("label") or "" for r in rows]
     if not all(month_to_iso(lab) for lab in labels) or len(set(labels)) != len(labels):
-        raise ListStopped("a card statement row has no month this can read, or shares one")
+        raise ListStopped("a card statement row has no month this can read, or shares one",
+                          code="a card row has no month of its own")
     if set(labels) != {_card_label(d) for _s, d in edges}:
-        raise ListStopped("the card statement rows and the page's own list name different months")
+        raise ListStopped("the card statement rows and the page's own list name different months",
+                          code="the card rows and the card list differ in months")
     return CardList(edges=edges, rows=rows)
 
 
@@ -1919,7 +1945,7 @@ def _collect_card(page) -> List[RawDoc]:
     try:
         found = open_card_list(page)
     except ListStopped as stop:
-        raise CardListUnread(str(stop))
+        raise CardListUnread(str(stop), code=stop.code)
     if found is None:
         log.info("no card statements are listed, since the page shows no card")
         return []

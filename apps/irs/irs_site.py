@@ -520,11 +520,16 @@ class RawDoc:
 
 class ListStopped(Exception):
     """The list has a part this could not read, so what was read is not all
-    of it. `docs` holds what was read before it stopped."""
+    of it. `docs` holds what was read before it stopped.
 
-    def __init__(self, why: str, docs=None):
-        super().__init__(why)
+    `code` names the check that stopped it, in fixed words of this file's own
+    and never the page's, for the run to say and a failure file to carry
+    (failure.list_code)."""
+
+    def __init__(self, why: str = "", docs=None, *, code: str = ""):
+        super().__init__(why or code)
         self.docs = list(docs or [])
+        self.code = code
 
 
 # What would identify the taxpayer on a page: the text of the identity
@@ -595,7 +600,7 @@ def _open(page, kind: str, timeout_ms: int = 30000) -> None:
     except Exception as e:
         log.info("opening the %s page failed (%s)", kind, type(e).__name__)
         _raise_if_signed_out(page)
-        raise ListStopped(f"the {kind} page did not open")
+        raise ListStopped(f"the {kind} page did not open", code=f"the {kind} page did not open")
     _raise_if_signed_out(page)
     if address_signed_out(_page_url(page)):
         # A signed-out visit is sent off the Online Account, to another IRS
@@ -603,12 +608,14 @@ def _open(page, kind: str, timeout_ms: int = 30000) -> None:
         # rather than told the list stopped.
         raise SessionExpired(f"the {kind} page was sent off the IRS Online Account")
     if not _settled_on(page, kind):
-        raise ListStopped(f"the {kind} page settled off its own address")
+        raise ListStopped(f"the {kind} page settled off its own address",
+                          code=f"the {kind} page settled off its own address")
     try:
         page.wait_for_selector(FALLBACK["page_ready"], timeout=timeout_ms)
     except Exception:
         _raise_if_signed_out(page)
-        raise ListStopped(f"the {kind} page did not finish loading")
+        raise ListStopped(f"the {kind} page did not finish loading",
+                          code=f"the {kind} page did not finish loading")
     _guard_identity(page)
 
 
@@ -623,7 +630,7 @@ def _read_transcript_list(page) -> list:
         raise SessionExpired("the transcript list sent the request on")
     except Exception as e:
         log.info("asking for the transcript list failed (%s)", type(e).__name__)
-        raise ListStopped("the transcript list could not be asked for")
+        raise ListStopped(code="the transcript list could not be asked for")
     ctype = (resp.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
     if resp.status in redirects.REDIRECTS or resp.status in (401, 403) \
             or (resp.status == 200 and ctype.startswith("text/html")):
@@ -631,13 +638,14 @@ def _read_transcript_list(page) -> list:
         raise SessionExpired("the IRS Online Account answered the transcript list as signed out")
     if resp.status != 200 or "json" not in ctype:
         _let_go(resp)
-        raise ListStopped("the transcript list did not answer as a list")
+        raise ListStopped(code="the transcript list did not answer as a list")
     try:
         data = whole_json(json.loads(intake.body(resp).decode("utf-8")))
     except (ValueError, UnicodeDecodeError, intake.TooLarge):
-        raise ListStopped("the transcript list did not answer as a list")
+        raise ListStopped(code="the transcript list did not answer as a list")
     if not isinstance(data, list):
-        raise ListStopped("the transcript list is not the plain list this app was built for")
+        raise ListStopped("the transcript list is not the plain list this app was built for",
+                          code="the transcript list is not the plain list expected")
     return data
 
 
@@ -653,23 +661,23 @@ def transcripts_of(items: list) -> List[RawDoc]:
     seen = set()
     for item in items or []:
         if not isinstance(item, dict):
-            raise ListStopped("a transcript list item is not one this app can read", docs)
+            raise ListStopped(code="a transcript list item is not one this app can read", docs=docs)
         t, p, f = (str(item.get(k) if item.get(k) is not None else "") for k in ("transcriptType", "taxPeriod", "mft"))
         url = download_url(t, p, f)
         if not url:
-            raise ListStopped("a transcript's type, tax period or MFT is not of its shape", docs)
+            raise ListStopped(code="a transcript's type, tax period or MFT is not of its shape", docs=docs)
         if t not in TRANSCRIPT_TYPES:
-            raise ListStopped("a transcript of a type this app has not seen is listed", docs)
+            raise ListStopped(code="a transcript of a type this app has not seen is listed", docs=docs)
         name = TRANSCRIPT_TYPES[t]
         iso = period_date(p)
         if not iso:
-            raise ListStopped("a transcript's tax period is not one this app can read", docs)
+            raise ListStopped(code="a transcript's tax period is not one this app can read", docs=docs)
         langs = item.get("availableLanguages")
         if not isinstance(langs, list) or "en" not in [str(x).lower() for x in langs]:
-            raise ListStopped("a transcript is not offered in English", docs)
+            raise ListStopped(code="a transcript is not offered in English", docs=docs)
         doc_id = f"transcript-{t}-{p}-{f}"
         if doc_id in seen:
-            raise ListStopped("one transcript is listed twice", docs)
+            raise ListStopped(code="one transcript is listed twice", docs=docs)
         seen.add(doc_id)
         title = f"IRS {name} Transcript {p}"
         docs.append(RawDoc(title=title, date_text=iso, href=urlsplit(url).path, text=title,
@@ -740,12 +748,12 @@ def notices_of(seen) -> List[RawDoc]:
     the list until a notice has been seen (SURVEY NEEDED N1-N2); the page's
     words are never said."""
     if not isinstance(seen, dict):
-        raise ListStopped("the notices page has no main area")
+        raise ListStopped(code="the notices page has no main area")
     text = str(seen.get("text") or "")
     if NO_NOTICES_RE.search(text) and not seen.get("docs") \
             and not _NOTICE_CODE_RE.search(text) and not _A_DATE_RE.search(text):
         return []
-    raise ListStopped("the notices page lists something this app has not seen yet")
+    raise ListStopped(code="the notices page lists something this app has not seen yet")
 
 
 def _transcripts(page) -> List[RawDoc]:
@@ -830,7 +838,7 @@ def collect_download_docs(page, notices: bool = True) -> List[RawDoc]:
     try:
         docs += _notices(page)
     except ListStopped as stop:
-        raise ListStopped(str(stop), docs + stop.docs)
+        raise ListStopped(str(stop), docs + stop.docs, code=stop.code)
     return docs
 
 
@@ -940,7 +948,7 @@ def download_bill(page, dl_dir, iso_date: str, out_path, title: str = "",
             trace.append({"note": "no single item matches the record", "matches": len(found)})
         # One record listed twice is a list this app cannot read, so the run
         # stops rather than choose between them.
-        raise ListStopped("the transcript list holds the record more than once")
+        raise ListStopped(code="the transcript list holds the record more than once")
     try:
         return _fetch(page, BASE + found[0].href, out_path, trace)
     except SessionExpired:

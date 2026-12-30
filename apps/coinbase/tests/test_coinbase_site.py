@@ -2269,8 +2269,13 @@ class PageNotInEnglish(unittest.TestCase):
     def run_app(self, page, mode="discover", app=None):
         """The app over `page`, with every press, fetch and capture spied on.
         Returns the run, its exit code, what it printed, its failures and
-        the spies."""
+        the spies. The fixed words of the list stops go to self.reasons."""
         from contextlib import redirect_stdout
+        self.reasons, made = [], site.ListStopped.__init__
+
+        def init(stop, why="", docs=None, *, code=""):
+            self.reasons.append(code)
+            made(stop, why, docs, code=code)
         import io
         if app is None:
             app, failures = built_app(self)
@@ -2283,6 +2288,7 @@ class PageNotInEnglish(unittest.TestCase):
                  ("_fetch_tax_pdf", "_catch_statement", "_take_card_statement")}
         code = None
         with mock.patch.object(site, "_get_json", answers_for_tax), \
+                mock.patch.object(site.ListStopped, "__init__", init), \
                 mock.patch.object(site, "_collect_card", mock.MagicMock(return_value=[])) as card, \
                 mock.patch.object(site, "expand_all", mock.MagicMock(wraps=site.expand_all)) as expand, \
                 mock.patch.object(site.pressing, "click") as click, \
@@ -2314,7 +2320,8 @@ class PageNotInEnglish(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("language other than English", said)
         self.assertIn("language to English", said)
-        self.assertNotIn("refused its Load more", said)
+        self.assertEqual(self.reasons, [])
+        self.assertNotIn("stopped partway", said)
         self.assertEqual(failures, [("check the page language", LANGUAGE_REASON)])
         self.assertEqual(app.discovery.data, {})
         self.assertEqual(listing.last(app), listing.STOPPED)
@@ -2411,7 +2418,8 @@ class PageNotInEnglish(unittest.TestCase):
         page = LangPage("", [], shows=False)
         app, code, said, failures, spies = self.run_app(page)
         self.assertEqual(code, 1)
-        self.assertIn("the statements page did not open", said)
+        self.assertIn("the statements page did not open", self.reasons[-1])
+        self.assertIn("stopped partway (the statements page did not open).", said)
         self.assertEqual(failures, [("read the list", "the list stopped partway")])
         self.assertEqual(page.lang_reads, 0)
 
@@ -2482,7 +2490,8 @@ class PageNotInEnglish(unittest.TestCase):
                        for m, d in (("September", "2026-09-30"), ("August", "2026-08-31"))][:statements]
 
             def cut(p, f, today=None):
-                raise site.ListStopped("the guard refused its Load more button", list(monthly))
+                raise site.ListStopped("the guard refused its Load more button", list(monthly),
+                                       code="the guard refused its Load more button")
             patches.append(mock.patch.object(site, "_collect_statements", cut))
         for p in patches:
             p.start()
@@ -2492,7 +2501,8 @@ class PageNotInEnglish(unittest.TestCase):
     def test_a_stop_counts_no_statement_and_one_tax_document_apart(self):
         app, code, said, failures, spies = self.stopped_list(0, 1)
         self.assertEqual(code, 1)
-        self.assertIn("refused its Load more", said)
+        self.assertIn("refused its Load more", self.reasons[-1])
+        self.assertIn("stopped partway (the guard refused its load more button).", said)
         self.assertIn("The 0 statement(s) and 1 tax document(s) listed", said)
         self.assertNotIn("document(s) listed before it stopped", said.replace("tax document(s)", ""))
         self.assertEqual(failures, [("read the list", "the list stopped partway")])
