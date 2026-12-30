@@ -40,7 +40,8 @@ no text from your account. Read it through, then attach it to the issue.
 - Each PDF is asked for at the address the page's own button uses. No redirect is
   followed, and nothing off `onlinebanking.huntington.com` is asked for.
 - Huntington says what kind each record is, and the app files by that.
-- One file given for two statements is refused.
+- One file given for two statements is refused, also when an earlier run saved the
+  first.
 
 ## What is saved
 
@@ -53,14 +54,16 @@ no text from your account. Read it through, then attach it to the issue.
 
 All four are downloaded by default. Take a kind out of `document_types` in
 `config.json` to leave it out. A record of any other kind is counted and left out
-unless you add `Other Document`.
+unless you add `Other Document`. No letter is left out for its title. To leave
+some out, add a pattern to `skip_patterns` in `document_rules.json`.
 
 ## What stops a run
 
 - A list that is refused, cannot be read or is not the shape it was, for any one
   account. Nothing of it is recorded, and Continue reads the whole list again first.
 - Two accounts with the same name and last four digits.
-- A sign-in page, a security check or a limit on requests.
+- A sign-in page or a security check.
+- A limit on requests. Continue later carries on with what is left.
 
 ## Sign-in and safety
 

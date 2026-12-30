@@ -157,6 +157,9 @@ OUT = {
     "a page": {"status": 200, "content_type": "text/html", "body": "<p>PRIVATE</p>"},
     "a redirect": {"status": 302, "headers": {"location": "https://elsewhere.example/PRIVATE"}},
 }
+# A limit may be answered as a page, as a sign-in is.
+LIMITS = {"in JSON": BAD["a limit"],
+          "as a page": {"status": 429, "content_type": "text/html", "body": "<p>PRIVATE</p>"}}
 
 
 @pytest.mark.parametrize("answer", BAD.values(), ids=BAD)
@@ -177,6 +180,15 @@ def test_a_sign_in_in_place_of_a_list_is_a_sign_out(page, bank, which, answer):
     with pytest.raises(site.SessionExpired):
         site.collect_documents(page)
     assert "elsewhere.example" not in {host for _method, host, _path in bank.asked}
+
+
+@pytest.mark.parametrize("answer", LIMITS.values(), ids=LIMITS)
+@pytest.mark.parametrize("which", ["/accounts", "/bbb2/records"])
+def test_a_limit_on_the_list_is_no_sign_out(page, bank, which, answer):
+    bank.answers[which] = answer
+    with pytest.raises(site.ListStopped):
+        site.collect_documents(page)
+    assert site.last_stop() == site.BUSY
 
 
 @pytest.mark.parametrize("change", [
@@ -251,8 +263,10 @@ def test_a_refusal_with_no_list_behind_it_stops_the_run(page, bank, tmp_path, li
 
 @pytest.mark.parametrize("answer,why", [
     ({"status": 200, "content_type": "application/json", "body": '{"error": 1}'}, "unreadable"),
-    ({"status": 200, "content_type": "application/pdf", "body": ""}, "refused"),
-    ({"status": 400, "content_type": "application/json", "body": "{}"}, "refused")])
+    ({"status": 200, "content_type": "application/pdf", "body": ""}, "unreadable"),
+    ({"status": 400, "content_type": "application/json", "body": "{}"}, "error"),
+    ({"status": 404, "content_type": "application/json", "body": "{}"}, "error"),
+    (BAD["an error"], "error")])
 def test_a_file_that_is_no_pdf_is_never_saved(page, bank, tmp_path, answer, why):
     docs = site.collect_documents(page)
     bank.answers["/view"] = answer
@@ -260,11 +274,55 @@ def test_a_file_that_is_no_pdf_is_never_saved(page, bank, tmp_path, answer, why)
     assert site.last_refusal() == why and list(tmp_path.iterdir()) == []
 
 
-def test_a_limit_on_downloads_stops_the_run(page, bank, tmp_path):
+def test_a_pdf_that_never_came_is_no_refusal(page, bank, tmp_path):
     docs = site.collect_documents(page)
-    bank.answers["/view"] = BAD["a limit"]
-    with pytest.raises(site.ListStopped):
+    page.context.route("**/view*", lambda route: route.abort())
+    assert site.download_document(page, docs[0], tmp_path / "a.pdf") is False
+    assert site.last_refusal() == "unanswered" and len(bank.lists()) == 1
+
+
+def test_a_pdf_too_large_and_a_kind_that_cannot_be_asked_for_say_so(page, bank, tmp_path, monkeypatch):
+    bank.records["aaa1"].append(record("odd1", "a/b", "A thing", "2031-01-01", "2031-01-01"))
+    docs = site.collect_documents(page)
+    odd = next(d for d in docs if d["record_id"] == "odd1")
+    assert site.download_document(page, odd, tmp_path / "a.pdf") is False
+    assert site.last_refusal() == "unasked" and not bank.pdfs()
+
+    def large(text):
+        raise site.intake.TooLarge("too large")
+    monkeypatch.setattr(site.intake, "decode", large)
+    assert site.download_document(page, docs[0], tmp_path / "a.pdf") is False
+    assert site.last_refusal() == "too_large" and list(tmp_path.iterdir()) == []
+
+
+def test_every_way_a_pdf_is_not_had_has_words_of_its_own():
+    assert set(app_mod.App._REFUSED) == {*site.REFUSALS, ""}
+    notes = [note for note, _step, _reason in app_mod.App._REFUSED.values()]
+    assert len(set(notes)) == len(notes)
+
+
+def test_every_reason_reaches_the_failure_file_in_words(tmp_path):
+    """The file masks each word it does not know, so a reason with one of
+    those says nothing to whoever reads it."""
+    said = {(step, reason) for _note, step, reason in app_mod.App._REFUSED.values()} | {
+        ("fetch the document pdf", "too many requests"),
+        ("read the documents list", "the documents list could not be read whole"),
+        ("read the documents list again", "the documents list could not be read whole")}
+    for n, (step, reason) in enumerate(sorted(said)):
+        folder = tmp_path / str(n)
+        app_mod.failure.write_failure(folder, command="all", step=step, reason=reason, page=None)
+        (path,) = folder.rglob("failure-*.json")
+        got = json.loads(path.read_text(encoding="utf-8"))
+        assert (got["step"], got["reason"]) == (step, reason)
+
+
+@pytest.mark.parametrize("answer", LIMITS.values(), ids=LIMITS)
+def test_a_limit_on_downloads_stops_the_run(page, bank, tmp_path, answer):
+    docs = site.collect_documents(page)
+    bank.answers["/view"] = answer
+    with pytest.raises(site.Limited):
         site.download_document(page, docs[0], tmp_path / "a.pdf")
+    assert len(bank.lists()) == 1
 
 
 def test_one_file_given_for_two_statements_is_refused(page, bank, tmp_path):
@@ -415,13 +473,24 @@ def test_continue_stops_again_while_the_list_still_does_not_read(run, bank, caps
     assert run.read("last-listing.json")["complete"] is False
 
 
-def test_continue_with_nothing_ever_listed_asks_for_a_run_that_lists(run, bank, capsys):
+def test_continue_after_a_first_list_that_stopped_reads_it(run, bank):
     bank.answers["/accounts"] = BAD["an error"]
     assert isinstance(run("--discover"), SystemExit)
     bank.answers.clear()
-    assert isinstance(run("--resume"), SystemExit)
+    assert run("--resume") == 0
+    assert run.saved() == EVERYTHING
+
+
+@pytest.mark.parametrize("stopped_first", [False, True], ids=["a new install", "a dry run"])
+def test_continue_with_nothing_listed_asks_for_a_run_that_lists(run, bank, capsys, stopped_first):
+    if stopped_first:
+        bank.answers["/accounts"] = BAD["an error"]
+        assert isinstance(run("--discover"), SystemExit)
+        bank.answers.clear()
+    bank.asked.clear()
+    assert isinstance(run("--resume", *(["--dry-run"] if stopped_first else [])), SystemExit)
     assert "have been listed yet" in " ".join(capsys.readouterr().out.split())
-    assert not bank.pdfs()
+    assert bank.asked == []
 
 
 def test_continue_after_a_whole_list_takes_only_what_is_left(run, bank):
@@ -444,8 +513,8 @@ def test_a_document_that_fails_is_left_for_the_next_run(run, bank):
 def test_a_sign_out_partway_stops_the_run_and_keeps_what_was_saved(run, bank, monkeypatch, capsys):
     real = site.download_document
 
-    def once(page, doc, path):
-        done = real(page, doc, path)
+    def once(page, doc, path, **more):
+        done = real(page, doc, path, **more)
         bank.answers.update({"/view": OUT["refused"], "/accounts": OUT["refused"]})
         return done
     monkeypatch.setattr(site, "download_document", once)
@@ -459,8 +528,8 @@ def test_a_sign_out_partway_stops_the_run_and_keeps_what_was_saved(run, bank, mo
 def test_a_list_that_stops_partway_is_not_that_documents_failure(run, bank, monkeypatch):
     real = site.download_document
 
-    def once(page, doc, path):
-        done = real(page, doc, path)
+    def once(page, doc, path, **more):
+        done = real(page, doc, path, **more)
         bank.answers.update({"/view": OUT["refused"], "/accounts": BAD["an error"]})
         return done
     monkeypatch.setattr(site, "download_document", once)
@@ -487,3 +556,143 @@ def test_the_whole_run_needs_a_yes(run, bank, monkeypatch):
     monkeypatch.setattr(app_mod, "ask", lambda prompt: "no")
     assert run("--all") == 0
     assert bank.asked == [] and not run.saved()
+
+
+@pytest.mark.parametrize("answer", LIMITS.values(), ids=LIMITS)
+def test_a_limit_partway_stops_the_run_and_continue_carries_on(run, bank, capsys, answer):
+    assert run("--pilot", "--max-docs", "2") == 0
+    bank.answers["/view"] = answer
+    assert isinstance(run("--all", "--yes"), SystemExit)
+    said = capsys.readouterr().out
+    assert site.BUSY in said and "sign-in" not in said.split("Downloading")[-1]
+    # The list was read whole, and nothing is held against the document.
+    assert run.read("last-listing.json")["complete"] is True
+    assert {r["state"] for r in run.read("progress.json").values()} == {"Completed"}
+    failures = [json.loads(p.read_text(encoding="utf-8")) for p in run.out.rglob("failure-*.json")]
+    assert [f["reason"] for f in failures] == ["too many requests"]
+    bank.answers.clear()
+    assert run("--resume") == 0
+    assert run.saved() == EVERYTHING
+
+
+LONG = "03/04/2031 Notice about a change to the terms and conditions of your account"
+
+
+def test_two_letters_whose_long_titles_begin_alike_are_both_saved(run, bank):
+    bank.records["aaa1"] = [record("one", "correspondence", LONG + " ending in May", "2031-03-04", "2031-03-07"),
+                            record("two", "correspondence", LONG + " ending in June", "2031-03-04", "2031-03-07")]
+    assert run("--all", "--yes") == 0
+    letters = [name for name in run.saved() if name.startswith("Correspondence") and CHECKING in name]
+    assert len(letters) == 2
+    asked = len(bank.pdfs())
+    bank.records["aaa1"].reverse()
+    assert run("--all", "--yes") == 0
+    assert len(bank.pdfs()) == asked
+
+
+def test_a_short_title_keeps_the_key_it_had():
+    """Else every document saved before would be taken again."""
+    def key(title):
+        return app_mod.Document(account=CHECKING, record_type="correspondence", title=title,
+                                start="2031-03-04", end="2031-03-07").key
+    sixty = "x" * 60
+    assert key(sixty).endswith(":2031-03-04:2031-03-07:" + sixty)
+    assert key(sixty + "a") != key(sixty + "b") != key(sixty)
+
+
+@pytest.mark.parametrize("title", ["03/04/2031 Change in Terms and Conditions", "03/04/2031 Your offer",
+                                   "03/04/2031 Privacy Notice", "03/04/2031 Marketing choices"])
+def test_a_letter_is_saved_whatever_its_title(run, bank, title):
+    bank.records["bbb2"][-1]["title"] = title
+    assert run("--all", "--yes") == 0
+    assert run.saved() == EVERYTHING
+
+
+def test_a_letter_left_out_by_a_pattern_of_the_persons_own_is_counted_as_that(run, monkeypatch, capsys):
+    rules = dict(app_mod.doc_types.load_rules(), skip_patterns=["correspondence"])
+    monkeypatch.setattr(app_mod.doc_types, "load_rules", lambda *a: rules)
+    assert run("--discover") == 0
+    said = capsys.readouterr().out
+    assert "by a skip pattern in document_rules.json: 1" in said and "kind not chosen" not in said
+
+
+@pytest.mark.parametrize("kept", [True, False], ids=["a digest kept", "a record from before digests"])
+def test_one_file_given_for_two_statements_is_refused_in_a_later_run_too(run, bank, kept):
+    """The first run saved one statement's file. The next is given that same
+    file for another statement."""
+    assert run("--pilot", "--max-docs", "1") == 0
+    progress = run.read("progress.json")
+    (first,) = progress.values()
+    assert len(first["pdf_sha256"]) == 64
+    if not kept:
+        del first["pdf_sha256"]
+        (run.out / "progress.json").write_text(json.dumps(progress), encoding="utf-8")
+    bank.answers["st%2F7%3D/view"] = {"status": 200, "content_type": "application/pdf",
+                                      "body": Path(first["pdf_path"]).read_bytes()}
+    assert run("--all", "--yes") == 1
+    assert EVERYTHING[3] not in run.saved()
+    assert [r["notes"] for r in run.read("progress.json").values() if r["state"] == "Failed"] == [
+        "The PDF was another document's"]
+    bank.answers.clear()
+    assert run("--resume") == 0
+    assert run.saved() == EVERYTHING
+
+
+def test_a_history_moved_with_minimal_still_tells_another_statements_file(run, bank):
+    """On the new computer none of the files are there, only the digests."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+    migrate = pytest.importorskip("migrate")
+    assert run("--pilot", "--max-docs", "1") == 0
+    progress = run.read("progress.json")
+    ((key, first),) = progress.items()
+    file = Path(first["pdf_path"])
+    bank.answers["st%2F7%3D/view"] = {"status": 200, "content_type": "application/pdf", "body": file.read_bytes()}
+    file.unlink()
+    moved = migrate._skip_fields(first, "Huntington Bank")
+    assert "pdf_sha256" in moved and not {"title", "account", "record_id"} & set(moved)
+    (run.out / "progress.json").write_text(json.dumps({key: dict(moved, pdf_path="")}), encoding="utf-8")
+    (run.out / "discovery.json").unlink()
+    assert run("--all", "--yes") == 1
+    assert run.saved() == [n for n in EVERYTHING if n not in (EVERYTHING[3], EVERYTHING[4])]
+
+
+def test_a_renamed_accounts_key_is_told_by_its_last_four():
+    def key(account, start="2031-08-02"):
+        return app_mod.Document(account=account, record_type="statement", title="T", start=start, end="e").key
+    old = key(CHECKING)
+    assert app_mod._renamed(old, key("Daily Checking (...1111)"))
+    assert app_mod._renamed(old, key("A nickname much too long to fit in a key of forty (...1111)"))
+    assert not app_mod._renamed(old, key("Everyday Checking (...2222)"))
+    assert not app_mod._renamed(old, key("Daily Checking (...1111)", "2031-07-02"))
+    assert not app_mod._renamed(old, old)
+    assert not app_mod._renamed(key("My Checking"), key("Our Checking"))
+
+
+def test_download_again_takes_a_documents_own_file(run):
+    assert run("--pilot", "--max-docs", "2") == 0
+    assert run("--pilot", "--max-docs", "2", "--redownload") == 0
+    assert len(run.saved()) == 4
+
+
+def test_a_letter_sent_twice_as_it_was_is_saved_in_a_later_run(run, bank):
+    same = {"status": 200, "content_type": "application/pdf", "body": pdf("same")}
+    bank.answers["/view"] = same
+    bank.records["aaa1"] = []
+    assert run("--all", "--yes", document_types=["Correspondence"]) == 0
+    bank.records["aaa1"] = [record("let2", "correspondence", "05/04/2031 Correspondence", "2031-05-04", "2031-05-07")]
+    assert run("--all", "--yes", document_types=["Correspondence"]) == 0
+    assert len(run.saved()) == 2
+
+
+def test_an_account_renamed_gives_its_own_files_and_another_account_does_not(run, bank):
+    """A new nickname makes new names, as it always did, and is not taken for
+    another document's file. Another account's statement of that period is."""
+    bank.records = {"aaa1": [month(8)], "bbb2": []}
+    assert run("--all", "--yes") == 0
+    bank.accounts[0]["nickname"] = "Daily Checking"
+    assert run("--all", "--yes") == 0
+    assert len(run.saved()) == 2
+    bank.records["bbb2"] = [month(8, "loan8")]
+    bank.answers["loan8/view"] = {"status": 200, "content_type": "application/pdf", "body": pdf("aaa1 st%2F8%3D")}
+    assert run("--all", "--yes") == 1
+    assert len(run.saved()) == 2

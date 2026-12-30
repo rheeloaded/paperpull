@@ -34,7 +34,7 @@ import logging
 import re
 from hashlib import sha256
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 from urllib.parse import unquote, urlsplit
 
 from playwright.sync_api import Error as BrowserError
@@ -81,6 +81,20 @@ class ListStopped(RuntimeError):
     def __init__(self, why: str = ""):
         super().__init__()
         _STOP["why"] = why
+
+
+class Limited(RuntimeError):
+    """The site is limiting requests, said in answer to a PDF. No
+    ListStopped, since the list was read and is not in doubt."""
+
+
+class NoPdf(RuntimeError):
+    """One PDF did not come, though nothing says the session ended. `why` is
+    one of REFUSALS."""
+
+    def __init__(self, why: str):
+        super().__init__(why)
+        self.why = why
 
 
 _STOP = {"why": ""}
@@ -410,7 +424,7 @@ _PDF_JS = "async path => {" + _TARGET + """
 # What an id of the site's may be made of, so that it stays one part of an
 # address. The record ids come percent-encoded.
 _ID = re.compile(r"[A-Za-z0-9%._~=+-]+")
-_BUSY = "Huntington is limiting requests. Try again later."
+BUSY = "Huntington is limiting requests. Try again later."
 
 
 def _signed_out_answer(answer: dict) -> bool:
@@ -429,10 +443,11 @@ def _ask_list(page, path: str, field: str, what: str) -> List[dict]:
         log.info("the %s request got no answer (%s)", what, error_kind(e))
         raise ListStopped("The %s request got no answer." % what) from None
     status = answer.get("status")
+    # First, since a limit may be answered as a page, as a sign-in is.
+    if status == 429:
+        raise ListStopped(BUSY)
     if _signed_out_answer(answer):
         raise SessionExpired()
-    if status == 429:
-        raise ListStopped(_BUSY)
     if status != 200:
         raise ListStopped("The %s request answered %d." % (what, int(status or 0)))
     body = answer.get("body")
@@ -526,7 +541,8 @@ def classify_record(rec: dict) -> Tuple[str, str, str, str]:
 
 # The list this run read, by what a document is, and the page it read it on.
 _RUN: dict = {}
-REFUSALS = ("refused", "unreadable", "wrong", "gone", "alike")
+REFUSALS = ("refused", "unanswered", "error", "too_large", "unasked", "unreadable",
+            "wrong", "gone", "alike")
 _REFUSAL = {"why": ""}
 
 
@@ -582,28 +598,38 @@ def list_ready(page) -> bool:
 # -- one PDF ------------------------------------------------------------------------
 
 def _fetch(page, row: dict) -> bytes:
-    """The bytes of one record, b"" when it gave none."""
+    """The bytes of one record. NoPdf says why it gave none."""
     _require_documents(page)
     if not re.fullmatch(r"[A-Za-z]+", row["record_type"]):
-        return b""
+        raise NoPdf("unasked")
     path = "%s/%s/records/%s/view?type=%s" % (
         _ACCOUNTS, row["account_id"], row["record_id"], row["record_type"])
     try:
         answer = intake.evaluate(page, _PDF_JS, path) or {}
-        log.info("A document's address answered %d", int(answer.get("status") or 0))
+        status = int(answer.get("status") or 0)
+        log.info("A document's address answered %d", status)
+        # First, since a limit may be answered as a page, as a sign-in is.
+        if status == 429:
+            raise Limited()
         if _signed_out_answer(answer):
             raise SessionExpired()
-        if answer.get("status") == 429:
-            raise ListStopped(_BUSY)
+        if status != 200:
+            raise NoPdf("error")
         return intake.decode(answer.get("b64") or "")
-    except (BrowserError, intake.TooLarge) as e:
+    except intake.TooLarge as e:
         log.info("A document did not arrive (%s)", error_kind(e))
-        return b""
+        raise NoPdf("too_large") from None
+    except BrowserError as e:
+        log.info("A document did not arrive (%s)", error_kind(e))
+        raise NoPdf("unanswered") from None
 
 
-def download_document(page, doc: dict, out_path: Path) -> bool:
+def download_document(page, doc: dict, out_path: Path,
+                      another: Callable[[str], bool] = lambda digest: False) -> bool:
     """Save one document of the list, `doc` being its record. False when it
-    alone could not be had, and last_refusal() says why."""
+    alone could not be had, and last_refusal() says why. `another` is asked
+    whether a file of this SHA-256 was saved for another document by an
+    earlier run."""
     _REFUSAL["why"] = ""
     if _RUN.get("page") is not page:
         collect_documents(page)
@@ -628,12 +654,16 @@ def download_document(page, doc: dict, out_path: Path) -> bool:
         _RUN.setdefault("files", {}).update(files)
         _REFUSAL["why"] = "refused"
         return False
+    except NoPdf as e:
+        _REFUSAL["why"] = e.why
+        return False
     if not data.startswith(b"%PDF-"):
-        _REFUSAL["why"] = "unreadable" if data else "refused"
+        _REFUSAL["why"] = "unreadable"
         return False
     # Two statements are never one file. A letter may be sent twice as it was.
     file, this = sha256(data).hexdigest(), (row["account_id"], row["record_id"])
-    if _RUN["files"].get(file, this) != this and row["category"] != CORRESPONDENCE:
+    if row["category"] != CORRESPONDENCE and (
+            _RUN["files"].get(file, this) != this or another(file)):
         _REFUSAL["why"] = "wrong"
         return False
     shared_folder.write_new(out_path, data)
