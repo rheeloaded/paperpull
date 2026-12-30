@@ -33,6 +33,13 @@ All notable changes to PaperPull are recorded here. Versioning follows
   nothing. A list it cannot read whole stops the run, and Continue then reads the
   list again before it takes anything. Run on one sign-in with a checking account
   and a mortgage.
+- **ING's Resume notices when you switch the Postbox to ten years (#378, thanks
+  @dasHorst99).** A list read to its end now notes whether it covered one year
+  or ten, as ING's own period control showed it. When you have applied another
+  period since, Resume reads the lists again before it calls anything complete,
+  also after a run that stopped while listing and for a list from before this
+  was noted. PaperPull only reads the control. You still choose the period and
+  press Apply yourself, again for each list when Resume asks.
 
 ### Fixed
 

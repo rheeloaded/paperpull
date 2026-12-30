@@ -257,6 +257,17 @@ It does not cover every account, document type or layout.
   stops. Take `ing-accounts.json` out of the output folder to go on.
 - ING's default period can be shorter than ten years. Use the maximum
   period filter to include the older documents ING offers.
+- A whole listing notes in `last-listing.json` whether it covered one year
+  or ten, as ING's own period control showed it, or that this could not be
+  told, as when the Postbox and the archive were read at two periods. Resume
+  looks at that control and reads the lists again first when it shows
+  another period than the one noted, or when either is not known, as with a
+  list from before this was noted. Each list then opens at ING's own period
+  again, so apply ten years when the run asks. When ING showed ten years and
+  not every list was then read at ten, the run says older documents may be
+  missing. Resume needs the signed-in window for this even when nothing is
+  left to download. A dry run asks
+  nothing of the browser and compares no period.
 - A list with paging or a "show more" button stops the run, since nothing is
   pressed. A download link inside a menu is not followed.
 - A link that ING sends on to another host fails.

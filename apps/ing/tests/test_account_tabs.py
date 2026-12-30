@@ -111,6 +111,7 @@ class TabbedBank(Bank):
             version, i = int(m.group(1)), int(m.group(2))
             self.gotos.append(url)
             self.version += 1
+            self.reset_period()
             self.url = LISTS[area]
             if version != self.version - 1:
                 # A tab link read from an earlier page opens nothing new.

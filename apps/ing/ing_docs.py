@@ -577,6 +577,11 @@ class App:
                 # clean, as a Resume after it does (paperpull_core.listing).
                 raise SystemExit(0)
         self.check_session(page)
+        if self.stats.get("mode") == "resume":
+            # Before a list is opened, which puts ING's own period back.
+            self._period_before = site.period_shown(page)
+            if self._period_before == site.TEN_YEARS:
+                print("\nEach list opens at ING's own period again, so apply ten years when asked.")
 
         # The Postbox and its archive, read from the page as it shows them.
         # Two documents can share a title and a date (a statement and its
@@ -648,6 +653,8 @@ class App:
         for d, (occ, sure) in zip(raw, self._numbered(raw)):
             n_new += self._record_statement_doc(d, occ, sure)
         self.discovery.save()
+        # Which period the list covered, for Resume to compare (#378).
+        listing.covers(self, site.period_read())
         # Keep the home rows from a first run with unreadable tabs. Its
         # listing stays incomplete so Resume still calls for a new list.
         if not unread_tabs:
@@ -1286,16 +1293,43 @@ class App:
         self.process(docs, dry_run=self.args.dry_run)
         self._finish_partial_download()
 
+    def _another_period(self) -> bool:
+        """Whether the last whole list may not cover the period ING shows
+        now, so that nothing left to download does not mean nothing left. A
+        period not known on either side counts as another. Reads the Postbox
+        on screen as it stands, opening it only when neither list is shown. A
+        session that has ended stops here, before the note is touched."""
+        page = self.page()
+        site.ensure_statements(page)
+        self.check_session(page)
+        shown, noted = site.period_shown(page), listing.last_period(self)
+        if shown == noted and shown != site.UNKNOWN_PERIOD:
+            return False
+        print("\nThe last list may not cover the period ING shows now, so the lists are")
+        print("read again first.")
+        return True
+
     def cmd_resume(self):
         self.stats["mode"] = "resume"
         docs, waiting = listing.resume_batch(self)
-        if docs and not self.args.dry_run:
+        cut_short = None
+        if not self.args.dry_run:
+            # A dry run asks nothing of the browser.
+            cut_short = listing.before_resume(self)
             # A pending download may need the holder's filter again.
-            listing.before_resume(self)
-            self.cmd_discover(quiet=True, finish=False)
-            docs, waiting = listing.resume_batch(self)
+            if docs or self._another_period():
+                self._period_before = ""
+                self.cmd_discover(quiet=True, finish=False)
+                if (self._period_before == site.TEN_YEARS
+                        and site.period_read() != site.TEN_YEARS):
+                    print("\n!! ING showed ten years before this run, and not every list was read at")
+                    print("   ten years, so older documents may be missing. Run Discover and apply")
+                    print("   ten years for each list when asked.")
+                docs, waiting = listing.resume_batch(self)
+                cut_short = None
         self._finish_partial_download(lambda: listing.resume(
-            self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting))
+            self, docs, lambda left: self.process(left, dry_run=self.args.dry_run),
+            waiting=waiting, cut_short=cut_short))
 
 
     def cmd_rename(self):
