@@ -1613,7 +1613,7 @@ def test_a_list_that_stopped_partway_is_kept_and_never_called_whole(tmp_path):
     assert len(app.discovery.data) == 2
     assert listing.last(app) != listing.COMPLETE
     assert ("First Horizon statement list stopped partway "
-            "(an accounts panel did not open with its documents answer)") in said.getvalue()
+            "(an accounts cards do not match its documents answer)") in said.getvalue()
 
 
 def key_of(app, doc_id):
