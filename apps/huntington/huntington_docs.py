@@ -135,16 +135,18 @@ def listed_key(d: dict) -> str:
                     date=d["date"]).key
 
 
-_LAST_FOUR = re.compile(r"\(\.\.\.[^()]+\)$")
+# The last four digits an account's part of a key ends with, as the label has
+# them or as a label too long for a key does (keys.account_component).
+_LAST_FOUR = re.compile(r"(?:\(\.\.\.|-)(\d{4})\)?$")
 
 
-def _renamed(doc: Document, rec: dict) -> bool:
-    """Whether a record is this same document under an earlier name of its
-    account, all else and the last four digits being the same."""
-    now, then = _LAST_FOUR.search(doc.account or ""), _LAST_FOUR.search(rec.get("account") or "")
-    return (doc.account != rec.get("account") and bool(now and then) and now[0] == then[0]
-            and all(getattr(doc, k) == rec.get(k)
-                    for k in ("record_type", "title", "start", "end", "occurrence")))
+def _renamed(key: str, other: str) -> bool:
+    """Whether two keys are one document's, the account having been given
+    another name in between. All else and the last four are the same. Read
+    off the keys, which a history moved to another computer still has."""
+    (now, _, what), (then, _, what_then) = key.partition(":"), other.partition(":")
+    a, b = _LAST_FOUR.search(now), _LAST_FOUR.search(then)
+    return now != then and what == what_then and bool(a and b) and a[1] == b[1]
 
 
 class App:
@@ -662,7 +664,7 @@ class App:
                 if key not in self._old_files:
                     self._old_files[key] = intake.sha256_of(rec.get("pdf_path") or "")
                 theirs = self._old_files[key]
-            if theirs == digest and not _renamed(doc, rec):
+            if theirs == digest and not _renamed(doc.key, key):
                 return True
         return False
 

@@ -104,6 +104,8 @@ account, not its number, and no sign-in.
 Marin Water keeps the document identity and saved PDF digest so moves
 preserve distinct bills with a shared date and can identify a previously
 saved bill whose date later gains another PDF.
+A Huntington Bank document keeps the digest of its saved PDF, so a download
+with the bytes of another document's file is still refused after the move.
 A Hanseatic Bank document keeps the digest of its saved PDF, when it was
 saved, and the key of another document whose file a download of it once
 matched byte for byte, so after the move the run's first download is still
@@ -254,6 +256,10 @@ PROVIDER_SKIP_FIELDS = {"Robinhood": ("undated_key", "source_url", "category", "
                         # (scalable_docs.App._saved_before, #170).
                         "Scalable Capital": ("ask_again",),
                         "Marin Water": ("document_id", "pdf_sha256"),
+                        # A statement given the very file another one was
+                        # saved from is refused
+                        # (huntington_docs.App._saved_for_another).
+                        "Huntington Bank": ("pdf_sha256",),
                         # A combined statement a run of 0.74.0 recorded once
                         # per account is saved once, found by the digest of
                         # the bank's id for the statement and its day on the

@@ -638,6 +638,36 @@ def test_one_file_given_for_two_statements_is_refused_in_a_later_run_too(run, ba
     assert run.saved() == EVERYTHING
 
 
+def test_a_history_moved_with_minimal_still_tells_another_statements_file(run, bank):
+    """On the new computer none of the files are there, only the digests."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+    migrate = pytest.importorskip("migrate")
+    assert run("--pilot", "--max-docs", "1") == 0
+    progress = run.read("progress.json")
+    ((key, first),) = progress.items()
+    file = Path(first["pdf_path"])
+    bank.answers["st%2F7%3D/view"] = {"status": 200, "content_type": "application/pdf", "body": file.read_bytes()}
+    file.unlink()
+    moved = migrate._skip_fields(first, "Huntington Bank")
+    assert "pdf_sha256" in moved and not {"title", "account", "record_id"} & set(moved)
+    (run.out / "progress.json").write_text(json.dumps({key: dict(moved, pdf_path="")}), encoding="utf-8")
+    (run.out / "discovery.json").unlink()
+    assert run("--all", "--yes") == 1
+    assert run.saved() == [n for n in EVERYTHING if n not in (EVERYTHING[3], EVERYTHING[4])]
+
+
+def test_a_renamed_accounts_key_is_told_by_its_last_four():
+    def key(account, start="2031-08-02"):
+        return app_mod.Document(account=account, record_type="statement", title="T", start=start, end="e").key
+    old = key(CHECKING)
+    assert app_mod._renamed(old, key("Daily Checking (...1111)"))
+    assert app_mod._renamed(old, key("A nickname much too long to fit in a key of forty (...1111)"))
+    assert not app_mod._renamed(old, key("Everyday Checking (...2222)"))
+    assert not app_mod._renamed(old, key("Daily Checking (...1111)", "2031-07-02"))
+    assert not app_mod._renamed(old, old)
+    assert not app_mod._renamed(key("My Checking"), key("Our Checking"))
+
+
 def test_download_again_takes_a_documents_own_file(run):
     assert run("--pilot", "--max-docs", "2") == 0
     assert run("--pilot", "--max-docs", "2", "--redownload") == 0
