@@ -384,11 +384,13 @@ TRAVEL_REDIRECT_PATH_RE = re.compile(r"/[A-Za-z]{7}/[A-Za-z]{4}/[A-Za-z]{7}/("
                                      + CONTRACT_ID_RE.pattern + ")/?")
 TRAVEL_PATH_RE = re.compile(r"/[A-Za-z]{2}" + TRAVEL_REDIRECT_PATH_RE.pattern)
 # Energy links have two labels before check24.de and eight digits between
-# two path words, and end in one slash in the recording. Both orders of the
-# host labels are supported.
+# two path words. Both orders of the host labels are supported. The recorded
+# page's address ends in a slash, and such a link is left unopened. A code
+# asked for on a page stops every later contract, and what an energy page
+# shows is not known.
 ENERGY_HOST_RE = re.compile(
     r"(?:[a-z0-9_-]{13}\.[a-z0-9_-]+|[a-z0-9_-]{4}\.[a-z0-9_-]{13})\.check24\.de")
-ENERGY_PATH_RE = re.compile(r"/[A-Za-z]{5}/([0-9]{8})/[A-Za-z]{7}/?")
+ENERGY_PATH_RE = re.compile(r"/[A-Za-z]{5}/([0-9]{8})/[A-Za-z]{7}")
 # Its query has three names in the recording, one of 8 letters, one of 9 and
 # one of 6 before _holding_session_id, with a digit, nothing and a digit. The
 # page may not work without them, which the recording cannot tell, so they
@@ -609,8 +611,9 @@ def _query_known(url: str) -> bool:
 
 
 def contract_of(url: str) -> str:
-    """The contract a page address is of, as its host and path without a
-    slash at its end, or "" for an address that is not a contract's page."""
+    """The contract a page address is of, as its host and path without the
+    slash a travel address may end in, or "" for an address that is not a
+    contract's page."""
     if not is_safe_url(url):
         return ""
     host, path = _netloc(url), _path(url)

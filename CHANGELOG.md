@@ -113,13 +113,13 @@ All notable changes to PaperPull are recorded here. Versioning follows
   sort by one date in one direction. Any other setting it cannot explain still
   stops the list, and every page and count is checked as before. Not tried yet
   on the account that reported it.
-- **CHECK24 takes a travel or energy contract's address that ends in a slash
-  (#290).** The recorded energy page has one, and a travel contract may be sent
-  on to one, and both were passed over as another address. Documents are read as
-  before, and an energy contract whose page asks for none is passed over as
-  that. A failure file now also says whether a skipped address ends in a slash
-  and whether its query names are letters only. Not tried yet on the account
-  that reported it.
+- **CHECK24 takes a travel contract's address that ends in a slash (#290).** A
+  travel contract may be sent on to one, and it was passed over as another
+  address. Its documents are read as before. This is for travel only. The
+  energy contracts, whose recorded page ends in a slash, are still left out,
+  not opened and counted as passed over. A failure file now also says whether
+  a skipped address ends in a slash and whether its query names are letters
+  only. Not tried yet on the account that reported it.
 
 ## [0.83.0] - 2026-12-27
 
