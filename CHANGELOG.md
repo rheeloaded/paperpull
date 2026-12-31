@@ -126,6 +126,13 @@ All notable changes to PaperPull are recorded here. Versioning follows
   not opened and counted as passed over. A failure file now also says whether
   a skipped address ends in a slash and whether its query names are letters
   only. Not tried yet on the account that reported it.
+- **Amazon stops looking once it is past your start date (#497, #498, thanks
+  @skarchmit).** With a start date, on the command line or as
+  `default_start_date`, the run still paged through the rest of that year's
+  orders and left each one out. It now stops after the first page whose orders
+  are all dated before it. A page with an order whose date could not be read
+  is paged past as before, and the run finds the same orders. Without a start
+  date, a pilot still reads the whole list first.
 
 ## [0.83.0] - 2026-12-27
 
