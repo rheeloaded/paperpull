@@ -379,6 +379,24 @@ def test_refile_changes_case_on_a_drive_that_cannot_move_exclusively(base, monke
     assert new.read_bytes() == b"%PDF- ours"
 
 
+def test_refile_changes_the_form_of_a_sigma_on_a_drive_that_cannot_move_exclusively(base, monkeypatch):
+    old, new = base / "\u039f\u0394\u039f\u03a3 1.pdf", base / "\u03bf\u03b4\u03bf\u03c3 1.pdf"
+    old.write_bytes(b"%PDF- ours")
+    lstat = os.lstat
+
+    def case_insensitive_lstat(path, *args, **kwargs):
+        if os.fspath(path) == str(new):
+            path = old
+        return lstat(path, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(storage.shared_folder, "_move_exclusive", lambda *a, **kw: False)
+        m.setattr(os, "lstat", case_insensitive_lstat)
+        assert storage.refile(old, base, new.name, limit_for(base)).name == new.name
+    assert [p.name for p in base.iterdir()] == [new.name]
+    assert new.read_bytes() == b"%PDF- ours"
+
+
 def test_an_empty_folder_is_taken_away_and_nothing_else(base):
     keep = base / "Testco" / "Kept"
     keep.mkdir(parents=True)

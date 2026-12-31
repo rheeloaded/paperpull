@@ -49,6 +49,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- Changing a saved file's name to a spelling that differs only in a Greek sigma, such as
+  the final one, no longer fails on a share that is not case sensitive and cannot
+  move a file exclusively. The two names were taken for different files.
 - Fidelity no longer stops listing documents when a tax form carries an unset
   date. The hub sends a negative epoch for it, which crashed the run with "year
   0 is out of range". Such a date is now ignored and the tax year stands in.
