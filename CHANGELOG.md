@@ -40,6 +40,16 @@ All notable changes to PaperPull are recorded here. Versioning follows
   also after a run that stopped while listing and for a list from before this
   was noted. PaperPull only reads the control. You still choose the period and
   press Apply yourself, again for each list when Resume asks.
+- **TD Bank, checking, savings and mortgage documents, untested beyond one
+  sign-in (#471).** The app lists
+  checking and savings statements for every year the bank offers, holding the
+  rows of a year to the bank's own count, then opens the mortgage from the
+  accounts page and lists the mortgage site's four Statements tabs. It presses
+  an account's name, its Statements & Notices tab, a document's own View control
+  and the Continue button before the mortgage. A part it cannot read is named and
+  the list is not called whole. Run on one sign-in with a checking account and a
+  mortgage. Savings accounts were not seen, and the bank's own tax forms and
+  notices are not covered yet.
 
 ### Fixed
 

@@ -9,6 +9,7 @@
     "insurance": "Insurance and health"
   },
   "providers": {
+    "tdbank": {"gets": "Checking, savings and mortgage statements, 1098 and 1099, escrow statements, letters", "group": "banks", "tested": false, "note": "Start on the page that lists your accounts, right after you sign in"},
     "welcomelink": {"gets": "HOA statements", "group": "bills", "tested": false, "note": "HOA e-Statements for FirstService Residential, Brown Community Management and others"},
     "municipalonlinepayments": {"gets": "Utility bills", "group": "bills", "tested": false, "note": "Set base_url in config.json to your city's portal address, then open Transactions"},
     "aafmaa": {"gets": "Annual statements, policy and insurance documents", "group": "insurance"},

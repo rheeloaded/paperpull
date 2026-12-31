@@ -88,8 +88,8 @@ signed installer and automatic updates. Or download it free from the
 is held back from the free build. See [Support](#support).
 
 One hundred three providers are supported today.
-Twenty more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
-Hanseatic Bank, Republic Services, comdirect, AOK, CHECK24, BW-Bank, norisbank, WelcomeLink, Municipal Online Payments and Huntington Bank, are built and
+Twenty-one more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
+Hanseatic Bank, Republic Services, comdirect, AOK, CHECK24, BW-Bank, norisbank, WelcomeLink, Municipal Online Payments, Huntington Bank and TD Bank, are built and
 waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/28),
 [#45](https://github.com/rheeloaded/paperpull/issues/45),
 [#53](https://github.com/rheeloaded/paperpull/issues/53),
@@ -107,7 +107,8 @@ waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/2
 [#294](https://github.com/rheeloaded/paperpull/issues/294),
 [#456](https://github.com/rheeloaded/paperpull/issues/456),
 [#462](https://github.com/rheeloaded/paperpull/issues/462),
-[#421](https://github.com/rheeloaded/paperpull/issues/421), Trade Republic and Raisin have no issue yet), and CIBC,
+[#421](https://github.com/rheeloaded/paperpull/issues/421),
+[#471](https://github.com/rheeloaded/paperpull/issues/471), Trade Republic and Raisin have no issue yet), and CIBC,
 MBNA, Progressive, Office Depot, Sam's Club, Rocket Mortgage
 and 1&1 are first shells waiting for a tester to Record a trip to a document
 ([#204](https://github.com/rheeloaded/paperpull/issues/204),
@@ -232,6 +233,7 @@ and 1&1 are first shells waiting for a tester to Record a trip to a document
 | [`strike`](apps/strike) | Strike | United States | Monthly statements (PDF and CSV), annual transactions CSV, tax forms | **Contributed by [@davidrudnick](https://github.com/davidrudnick), run on the contributor's own account** ([#271](https://github.com/rheeloaded/paperpull/pull/271)). The Documents page's own API asked from inside the signed-in dashboard, nothing clicked. Each month's PDF checked against its closing day and its CSV against its month. Tax forms are untested. Requested in [#258](https://github.com/rheeloaded/paperpull/issues/258) |
 | [`statefarm`](apps/statefarm) | State Farm | United States | Bills, renewal notices, ID cards, receipts, policy documents | **Confirmed by [@watling777](https://github.com/watling777)**, whose full run saved every document State Farm lists for his policies ([#37](https://github.com/rheeloaded/paperpull/issues/37)) |
 | [`target`](apps/target) | Target | United States | Receipts (Online + In-Store) | Print-capture |
+| [`tdbank`](apps/tdbank) | TD Bank | United States | Checking and savings statements, mortgage statements, 1098 and 1099 tax forms, escrow statements, letters | **Untested beyond one sign-in**, a checking account and a mortgage. Every year the bank's statements page offers, and every tab and year of the mortgage site's, one mortgage per sign-in. The bank's own tax forms and notices are not covered yet. |
 | [`tmobile`](apps/tmobile) | T-Mobile | United States | Bill statements | Bill-history page; detailed-bill download |
 | [`traderepublic`](apps/traderepublic) | Trade Republic | Germany, may work elsewhere | Monthly account statements, about three years | **Untested, built without an account. Have one? [Help test it](apps/traderepublic/README.md#help-test-it-no-programming-needed)** One request a month from inside the signed-in tab, nothing clicked, each PDF saved only when it prints its month's first and last day. Routes first seen in the [Habeas sources](https://github.com/habeas-dev/sources) definition (CC0). Trade confirmations and other per-trade documents, behind the web app's WebSocket, are not covered |
 | [`treasurydirect`](apps/treasurydirect) | TreasuryDirect (savings bonds and Treasuries) | United States | Current Holdings, Security and Payment History, saved from its pages, taxable years listed for you | **Contributed by [@JasperDale19](https://github.com/JasperDale19), 3 documents saved on a full run, every PDF opened. 1099 pages unconfirmed. Have a taxable year? [Help test it](apps/treasurydirect/README.md#help-test-it-no-programming-needed)** Its own links pressed in your tab, pages rendered to PDF |

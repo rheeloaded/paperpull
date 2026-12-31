@@ -137,6 +137,11 @@ STOPS = {
     ("spectrum", "expand_statement", "click", "expand the Mobile statement"): (1,
         "the Mobile statement's own Expand All, read as turned on before it is pressed, "
         "once the statement's row was pressed, so a press was made for the document already"),
+    ("tdbank", "_press_when_loaded", "click_when_clear", ""): (1,
+        "one press site serves the steps that reach a list, an account's name, its "
+        "Statements & Notices tab, the mortgage's row and Continue, so a turned off one "
+        "would leave every document after it. A document's own View goes through "
+        "_press_view or _press_link, which leave it"),
     ("treasurydirect", "_press_link", "click", ""): (1,
         "TreasuryDirect moves only by its own links, a top tab, a history, a tax year, "
         "the 1099 or Return, each a plain server-drawn link that is never turned off. One "
@@ -232,7 +237,8 @@ LEAVES = {
     ("statefarm", "_catch_pdf"),
     ("united", "press_view"), ("vanguard", "download_document"),
     ("venmo", "show_all"), ("wellsfargo", "_catch_pdf"), ("kaiser", "press_document"),
-    ("marcus", "_press_link")}
+    ("marcus", "_press_link"), ("tdbank", "_press_link"),
+    ("tdbank", "_press_view")}
 
 
 # ---------------------------------------------------------------------------
@@ -946,9 +952,26 @@ def _marcus(site, page, out, staging, trace):
     return site._press_link(page, page.locator("#get"))
 
 
+
+def _tdbank(site, page, out, staging, trace):
+    return site._press_view(page, page.locator("#get"))
+
+
 def _marcus_link(off: bool) -> str:
     return ('<a id="get" class="ctl" data-testid="download_7" href="#"%s '
             'onclick="window.presses++; fetch(\'/statement.pdf\'); return false;">06/30/2026</a>'
+            % (' aria-disabled="true"' if off else ""))
+
+
+def _tdbank_link(off: bool) -> str:
+    return ('<a id="get" class="ctl" title="View" href="#"%s '
+            'onclick="window.presses++; fetch(\'/statement.pdf\'); return false;">View</a>'
+            % (' aria-disabled="true"' if off else ""))
+
+
+def _tdbank_view(off: bool) -> str:
+    return ('<ngp-account-document><table><tbody><tr><td><a id="get" class="ctl" role="button" aria-label="View"%s '
+            'onclick="window.presses++; fetch(\'/statement.pdf\')">View</a></td></tr></tbody></table></ngp-account-document>'
             % (' aria-disabled="true"' if off else ""))
 
 
@@ -1066,6 +1089,10 @@ def _how(app: str, function: str, monkeypatch):
         return f"{app}_site", _sparkassepc, _sparkassepc_link, "30.06.2026"
     if (app, function) == ("marcus", "_press_link"):
         return "marcus_site", _marcus, _marcus_link, "****0000</td><td>Online Savings"
+    if (app, function) == ("tdbank", "_press_view"):
+        return "tdbank_site", _tdbank, _tdbank_view, "Jun 30, 2026"
+    if (app, function) == ("tdbank", "_press_link"):
+        return "tdbank_site", _marcus, _tdbank_link, "Jun 30, 2026"
     if (app, function) == ("kaiser", "press_document"):
         return "kaiser_site", _kaiser, _kaiser_link, "Jun 30, 2026"
     if (app, function) == ("united", "press_view"):

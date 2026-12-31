@@ -96,6 +96,12 @@ The `.gitignore` already blocks all of the following. Do not override it.
     Hanseatic Bank presses only the Postbox history control and a uniquely
     matched document link. Its downloads must be blobs from its banking
     origin. Any verification is completed by the person in the browser.
+    TD Bank presses a document's own View control, whose whole words must be
+    View, once per document. On the bank's site it also presses an account's
+    own name on the accounts page and that account's Statements & Notices tab,
+    which only lead to pages, and the Continue button of the dialog that may
+    come before the mortgage site. The year menus are set only to a year they
+    offer. A mortgage document opens in a new tab, which is closed once read.
     Santander Bank presses only a mortgage statement's own link, whose whole
     words must be exactly its statement ID, a bank statement's own PDF icon,
     and the list's next and previous page arrows, and none of them when it

@@ -1,0 +1,34 @@
+{
+  "_comment": "How the titles tdbank_site.py gives documents become the words of a file name. A letter of the mortgage site is named by the type its row gives.",
+  "tax_rules": [
+    {
+      "pattern": "1098|1099",
+      "summary": "Mortgage 1098-1099 Tax Form"
+    }
+  ],
+  "year_end_rules": [],
+  "insurance_rules": [],
+  "statement_rules": [
+    {
+      "pattern": "escrow\\s+statement",
+      "summary": "Mortgage Escrow Statement"
+    },
+    {
+      "pattern": "mortgage\\s+statement",
+      "summary": "Mortgage Statement"
+    },
+    {
+      "pattern": "checking\\s+statement",
+      "summary": "Checking Statement"
+    },
+    {
+      "pattern": "savings\\s+statement",
+      "summary": "Savings Statement"
+    },
+    {
+      "pattern": "money\\s+market\\s+statement",
+      "summary": "Money Market Statement"
+    }
+  ],
+  "skip_patterns": []
+}
