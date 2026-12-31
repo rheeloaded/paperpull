@@ -429,6 +429,10 @@ PAGE_PARAMS = ("page", "pagenumber", "pageindex", "page_number")
 START_PARAMS = PAGE_PARAMS + ("offset", "skip", "start", "from")
 SORT_PARAMS = ("sort", "orderby", "order", "direction")
 SORT_VALUE_RE = re.compile(r"[A-Za-z0-9_.,:+ -]{1,40}")
+# The list's sort in a tester's failure file is one date field and one
+# direction with something else between them, and the file does not say what
+# (#303). Up to three characters are taken there, no letter, digit or bracket.
+SORT_PAIR_RE = re.compile(r"(?:createdAt|readAt)[^\w\[\](){}<>]{1,3}(?:asc|desc)", re.I)
 # How long the tab is watched after it is loaded again, so a page that sends
 # the tab on after a short while is held too.
 SETTLE_AFTER_MS = 3000
@@ -678,11 +682,18 @@ def _number_of(value: str) -> int:
 
 
 def _explained(name: str, value: str) -> bool:
-    """Whether one query parameter is positively explained, by its name and
-    the value it may hold, as on the first read of this app."""
+    """Whether one query parameter is positively explained, by its name in
+    lower case and the value it may hold."""
     if name in SIZE_PARAMS and _plain_number(value) and _number_of(value) > 0:
         return True
     if name in START_PARAMS and value in ("0", ""):
+        return True
+    # The Postfach's own word under a name this app does not know says which
+    # box is listed (#303). Under a name it does know, it may be a filter.
+    if (value.lower() in _POSTBOX_WORDS
+            and name not in NAMED_QUERY_PARAMS + SIZE_PARAMS + START_PARAMS):
+        return True
+    if name == "sort" and SORT_PAIR_RE.fullmatch(value):
         return True
     return name in SORT_PARAMS and bool(SORT_VALUE_RE.fullmatch(value))
 
