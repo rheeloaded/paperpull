@@ -18,6 +18,12 @@ reaches a year with no orders). To limit how far back it goes, set
 `default_start_date` in `config.json` (e.g. `"2024-01-01"`) or pass
 `--start-date 2024-01-01` / `--year 2025` on the command line.
 
+With a start date, no year before it is opened, and in the year it falls in
+the paging stops after the first page whose orders are all dated before it.
+A page with an order whose date could not be read never stops it. `--end-date`
+alone does not shorten the paging within a year, since the newest orders are
+listed first.
+
 ## Which Amazon: the `marketplace` setting
 
 Amazon is one company with a separate store per country, and an order placed

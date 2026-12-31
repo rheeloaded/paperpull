@@ -904,8 +904,8 @@ class App:
                 # its own count says this page holds. What was read is kept,
                 # and the run stops once it has downloaded it rather than
                 # take the year as read whole (#207).
-                if (site.fewer_than_counted(page, start_index, len(cards))
-                        and year not in self._years_short):
+                short_page = site.fewer_than_counted(page, start_index, len(cards))
+                if short_page and year not in self._years_short:
                     self._list_cut_short = True
                     self._years_short.append(year)
                     print(f"\n!! Your {year} order list showed fewer orders than Amazon's")
@@ -938,29 +938,37 @@ class App:
                 self.discovery.save()
                 if not site.has_next_page(page):
                     break
+                # The list runs newest first, so once every order on a page
+                # is dated before the start date, the pages after it hold
+                # only older ones and are not opened (#497). Every order the
+                # run asks for has been read, so this is no list cut short.
+                # An order with no date read, or one the page counts and did
+                # not show, is not known to be before it, and the paging
+                # goes on.
+                if floor and before_floor == len(cards) and not short_page:
+                    log.info("Year %s: every order at startIndex=%s is before the "
+                             "start date, ending pagination", year, start_index)
+                    break
                 start_index += 10
                 self._delay(0.5)
             else:
-                # Every page up to the limit still showed a next one, so this
-                # year's list did not end. A run with a start date whose last
-                # page here holds only orders before that date has every order
-                # in its scope already, since the list runs newest first, and
-                # goes on as it always did. Otherwise the run is marked, the
+                # Every page up to the limit still showed a next one, and
+                # none of them ended the paging at the start date above, so
+                # this year's list did not end. The run is marked, the
                 # page is kept for whoever repairs this while it is still on
                 # screen, and the walk goes on to the older years. The run
                 # downloads what was read and then stops rather than finish
                 # clean with the rest of this year never looked for, and the
                 # list stays noted as one that stopped, so a Resume reads it
                 # again first.
-                if not (floor and before_floor == len(cards)):
-                    self._list_cut_short = True
-                    self._years_cut_short.append(year)
-                    print(f"\n!! Your {year} order list ran past {YEAR_PAGES} pages, more")
-                    print("   than this app reads of one year, so the rest of that year was")
-                    print("   not read. What was read is kept, and your list is not taken")
-                    print("   as read whole.")
-                    self.write_failure("read the order list",
-                                       "the order list ran past the page limit")
+                self._list_cut_short = True
+                self._years_cut_short.append(year)
+                print(f"\n!! Your {year} order list ran past {YEAR_PAGES} pages, more")
+                print("   than this app reads of one year, so the rest of that year was")
+                print("   not read. What was read is kept, and your list is not taken")
+                print("   as read whole.")
+                self.write_failure("read the order list",
+                                   "the order list ran past the page limit")
             # Amazon order history is contiguous; once we pass the account's
             # first year (an order-less year), all older years are empty too.
             # Only while the menu's oldest year is not known, since a year
