@@ -11,6 +11,13 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Added
 
+- **Connected Care, health plan claims, untested.** Connected Care is a
+  health plan member portal on Healthx (Arizona and California). The app
+  opens Claims from the portal's menu and saves each claim's details drawn
+  into a PDF, pharmacy claims included, and each claim's original EOB PDF
+  when the portal keeps one. It presses only the Claims link and claim
+  numbers. Leave the member picker on All. Run on one member account.
+
 - **Your own names for the kinds of document, set once for every provider
   (#300, thanks @MelleD).** The File names page has a box for each kind,
   `Kontoauszüge` for `Statement` say, and saves the names for every provider

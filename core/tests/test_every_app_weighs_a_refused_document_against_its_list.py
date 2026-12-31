@@ -114,6 +114,7 @@ MENDED = {
     ("cetera", "download_bill"): "_fetch",
     ("check24", "download_document"): "_fetch",
     ("cloudflare", "download_bill"): "_fetch_invoice",
+    ("connectedcare", "download_document"): "save_eob",
     ("fedex", "download_bill"): "_fetch_file",
     ("firsthorizon", "download_statement"): "_catch_statement",
     ("huntington", "download_document"): "_fetch",

@@ -366,6 +366,7 @@ signin_watch._READ_READY_CDP_JS = %r + signin_watch._READ_READY_CDP_JS
 CANNOT_TELL = {"aok", "applecard", "bofa", "check24", "cibc", "cloudflare", "fairfaxwater",
     "welcomelink",
     "municipalonlinepayments",
+    "connectedcare",
                "mypay", "paylocity", "officedepot", "progressive", "raisin", "republicservices",
                "rocketmortgage", "samsclub", "ukg"}
 # What each provider's own documents address reads as, of the ones with one,

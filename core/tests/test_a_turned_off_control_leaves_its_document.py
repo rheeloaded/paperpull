@@ -65,6 +65,12 @@ STOPS = {
     ("hanseatic", "_reach", "click", "open the postbox"): (1,
         "the Postbox link reaches the list every document is taken from, so a turned "
         "off link there would leave every document"),
+    ("connectedcare", "_press_claims_menu", "click", "open the claims"): (1,
+        "the top menu's Claims link reaches the Claims table every claim is taken from, so "
+        "a turned off link there would leave every document"),
+    ("connectedcare", "open_claim", "click", "open a claim"): (1,
+        "a claim's number is the only control that opens its details, and the claim lines "
+        "were never seen turned off, so one that is stops the run rather than guess"),
     ("united", "_row", "click", "show more receipts"): (1,
         "a table of the receipts page shows eight rows until Load more results is pressed, "
         "so a turned off Load more would leave every receipt after them"),

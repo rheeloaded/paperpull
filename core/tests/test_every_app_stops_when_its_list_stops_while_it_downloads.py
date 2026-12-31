@@ -335,6 +335,11 @@ ITS_OWN = {
         "one transaction whose own answer could not be read, which is counted and leaves "
         "the list not whole. The third in a row, a request to slow down, a list heard "
         "again and not read, a sign-out and a tab taken elsewhere reach the run",
+    ("connectedcare", "download_document", ("save_eob",)):
+        "a refusal of one claim's original EOB by the document host, after which the "
+        "claims list is read again. A sign-out shows there and reaches the run, a list "
+        "that does not answer stops the run with the list unread, and a list that still "
+        "reads leaves the refusal that EOB's alone",
     ("anthem", "download_document", ("_fetch_eob",)):
         "a refusal of one EOB's PDF, after which its claim type's list is read again. A "
         "sign-out shows there and reaches the run, and a list that still reads, or one "

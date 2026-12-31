@@ -1,0 +1,12 @@
+{
+  "_comment": "Connected Care's titles are made by this app, one pair for each claim: 'Original EOB <claim number>' and 'Claim Details <claim number>'. The EOB routes to EOBs as an Insurance Document, the claim's details to Claim Details as a Statement.",
+  "tax_rules": [],
+  "year_end_rules": [],
+  "insurance_rules": [
+    {"pattern": "^original\\s+eob\\b", "summary": "Explanation of Benefits"}
+  ],
+  "statement_rules": [
+    {"pattern": "^claim\\s+details\\b", "summary": "Claim Details"}
+  ],
+  "skip_patterns": []
+}
