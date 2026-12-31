@@ -1,20 +1,21 @@
-"""1&1 document downloader, a first shell for a tester (#306).
+"""1&1 invoice downloader (#306).
 
 Usage:
     python oneandone_docs.py --open-browser  open a sign-in window of its own
     python oneandone_docs.py --login         check the connection to that browser
+    python oneandone_docs.py --discover      list the invoices, downloads nothing
+    python oneandone_docs.py --pilot         download the newest few
+    python oneandone_docs.py --all           download everything in scope
+    python oneandone_docs.py --resume        carry on after a stop
     python oneandone_docs.py --record        record your own path to a document
     python oneandone_docs.py --diagnose      survey the open page (no downloads)
 
-NOT BUILT YET. This first build opens 1&1's site for you to sign
-in, and lets Record and Diagnose watch the page you leave open. Discover,
-Pilot and Run All say it is not built yet and stop, Resume says nothing has
-been listed yet, and nothing is listed or downloaded. A recording of one
-trip to a document is what the real app is built from
-(docs/testing-a-provider.md).
+Sign in yourself and leave that tab open. The run opens the invoice archive in
+it by its address, asks for the list that page asks for, a year at a time, and
+asks for each PDF at the address the list gives. Untested on an account so far.
 
-READ-ONLY. This build presses nothing on 1&1's pages. It never
-pays, transfers, submits a form or changes any account setting.
+READ-ONLY. It presses nothing on 1&1's pages. It never pays, orders, submits
+a form or changes any contract or account setting.
 
 See the STATUS block in oneandone_site.py for what is known.
 """
@@ -37,20 +38,19 @@ import logging
 import random
 import re
 import sys
-import textwrap
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
 
-from paperpull_core import doc_types, receipt_pdf, scope
+from paperpull_core import doc_types, receipt_pdf
 from paperpull_core import browser as browser_launcher
 import oneandone_site as site
 from paperpull_core.models import State
 from paperpull_core.keys import account_component as _account_component
 from paperpull_core.words import shape_tree, words_for, write_shaped
-from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, JsonStore, Paths,
-                     atomic_write_text, build_pdf_filename, load_config,
+from storage import (ALL_KINDS, CsvFile, DOCUMENT_INDEX_COLUMNS, JsonStore, INVOICE, OTHER,
+                     Paths, atomic_write_text, build_pdf_filename, load_config,
                      now_iso, sanitize_component, unique_path)
 
 from storage import ensure_owner, PROJECT_DIR, set_filename_owner
@@ -72,23 +72,25 @@ class Document:
     """One 1&1 document."""
 
     def __init__(self, title="", category="", summary="", date="", period="",
-                 href="", row_index=-1, confidence="", account="",
-                 date_text="", document_id="", occurrence=0, **kw):
+                 href="", confidence="", account="",
+                 document_id="", filed="", **kw):
         self.title = title
+        # Always empty so far. The list gives a customer number, and what more
+        # than one looks like is not known (#306).
         self.account = account
         self.category = category
         self.summary = summary
         self.date = date
         self.period = period
-        self.date_text = date_text  # the row's raw date string, for re-matching
+        # The number and the date in the address of the invoice's PDF, which
+        # are what it is known by.
         self.document_id = document_id
-        self.occurrence = occurrence    # nth document with this title, date and account
+        self.filed = filed
         # Sticky "was successfully downloaded at least once" marker. Once set,
         # the document is never re-downloaded even if you delete the PDF (e.g.
         # after importing it into paperless-ngx).
         self.downloaded_ok = kw.get("downloaded_ok", False)
         self.href = href
-        self.row_index = row_index
         self.confidence = confidence
         self.state = kw.get("state", State.DISCOVERED.value)
         self.pdf_filename = kw.get("pdf_filename", "")
@@ -100,15 +102,13 @@ class Document:
 
     @property
     def key(self) -> str:
-        """Category, date, title and account. One 1&1 sign-in can
-        hold more than one loan, whose documents can share a day, so
-        the account is what tells one from another.
-        Which id, if any, a document carries, and how two of one account
-        and one day are told apart, wait on the recording, so neither is
-        keyed on yet. Nothing is listed in this first build, so no key
-        has been written."""
-        acct = _account_component(sanitize_component(self.account or ""))
-        return f"{self.category}:{self.date}:{sanitize_component(self.title)[:60]}:{acct}"
+        """The invoice's own number and date, as its PDF's address has them,
+        and the account of a record that has one. A record with no number,
+        which the list never gives, goes by its date and title."""
+        base = (f"invoice:{self.document_id}:{self.filed}" if self.document_id
+                else f"invoice:{self.date}:{sanitize_component(self.title)[:60]}")
+        acct = _account_component(sanitize_component(self.account)) if self.account else ""
+        return f"{base}:{acct}" if acct else base
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
@@ -145,6 +145,12 @@ class App:
                                  DOCUMENT_INDEX_COLUMNS, self.paths.backups, once=True)
         self.rules = doc_types.load_rules()
 
+        if self.config.get("document_types") == [OTHER]:
+            # The first shell wrote only this kind in every config, before
+            # any kind was known, so it is no choice of the person's.
+            self.config["document_types"] = list(ALL_KINDS)
+
+        self._listed = None     # keys of the list this run read
         self._pw = None
         self._browser = None
         self._context = None
@@ -152,8 +158,8 @@ class App:
         self._cdp_mode = False
         self.stats = {
             "mode": "", "started": now_iso(), "ended": "",
-            "discovered": 0, "statements": 0, "tax_documents": 0,
-            "other": 0, "skipped_completed": 0, "skipped_out_of_scope": 0,
+            "discovered": 0, "statements": 0,
+            "skipped_completed": 0, "skipped_out_of_scope": 0,
             "manual_review": 0, "failed": 0, "duplicate_filenames": 0,
             "validation_failures": 0, "dates": [], "new_files": [],
         }
@@ -264,15 +270,6 @@ class App:
                 print("Then press Resume here to carry on from where this stopped.")
                 raise SystemExit(0)
 
-    def not_built(self, e: Exception) -> None:
-        """Say that this first build reads nothing, and stop the run as one
-        that stopped, never as a clean run that found nothing. Nothing was
-        asked of 1&1's pages (oneandone_site.NotBuilt)."""
-        print()
-        for line in textwrap.wrap(str(e) or site.NOT_BUILT, width=72):
-            print(line)
-        raise SystemExit(0)
-
     # -- commands ----------------------------------------------------------
 
     def cmd_open_browser(self):
@@ -293,21 +290,19 @@ class App:
             raise SystemExit(NOTHING_OPENED)
         print(f"Opened a sign-in browser on port {port} ({name}).")
         print(f"Profile: {profile}")
-        # This first build downloads nothing, so the step after signing in
-        # is a recording of one trip to a document.
-        print("Sign in, keep the window OPEN, then")
-        print(f"{after_sign_in(record=True)}, and click your way to one document.")
+        print("Sign in and keep the window OPEN. The run finds your documents by")
+        print("itself. If it does not start once you are signed in,")
+        print(f"{after_sign_in()}.")
 
     def cmd_login(self):
-        """What the browser shows, and never a claim of a session. This first
-        build knows no shape of a signed-in 1&1 page, so it can
-        name a sign-in page or a check, and otherwise says it cannot tell."""
+        """What the browser shows, and whether the invoice list answers."""
         print("Checking the connection to your 1&1 browser...\n")
         page = self.page()
+        opened = False
         if not site.is_safe_url(page.url or "") and tabs.is_own(page):
             # No tab of the person's was on the site, so the one this run
             # opened is sent to the sign-in page.
-            site.open_sign_in(page)
+            opened = site.open_sign_in(page)
         challenge = site.detect_security_challenge(page)
         if challenge:
             print(f"!! {challenge}\nResolve it in the browser, then re-run Login.")
@@ -317,12 +312,18 @@ class App:
         elif site.looks_signed_out(page):
             print("Connected, and the tab shows a sign-in page. Sign in there")
             print("yourself, answer any code it sends, and keep the window OPEN.")
+        elif opened:
+            print("Connected. No tab was on 1&1's site, so its front page was")
+            print("opened. Sign in there yourself and keep the window OPEN.")
         else:
-            print("Connected to the browser, on 1&1's site. This first build")
-            print("does not read your accounts yet, so it cannot tell whether you are")
-            print("signed in. If the window shows your accounts, open the page with")
-            print(f"your documents, then {after_sign_in(record=True)}, and click")
-            print("your way to one.")
+            if not site.on_archive(page):
+                site.open_archive(page)
+            listed = site.list_ready(page)
+            if listed:
+                print("Success, your invoice list answered. Keep the window open.")
+            else:
+                print("Connected, but your invoice list did not answer. Sign in in that")
+                print("window, wait for the Control-Center to show, then run Login again.")
         self.close()
 
     def _in_scope(self, doc: Document) -> bool:
@@ -341,20 +342,16 @@ class App:
         return True
 
     def _record_document(self, d: dict) -> int:
-        """Record one listed document {title, date, account}. Returns 1 if new.
-        Nothing reaches here until collect_documents is built."""
-        title = re.sub(r"\s+", " ", (d.get("title") or "")).strip() or "Statement"
-        if doc_types.should_skip(title, self.rules):
+        """Record one listed invoice. Returns 1 if new."""
+        if not doc_types.wanted(doc_types.STATEMENT, self.config):
             self.stats["skipped_out_of_scope"] += 1
             return 0
-        category, summary, confidence = doc_types.classify_document(title, self.rules)
-        if not doc_types.wanted(category, self.config):
-            self.stats["skipped_out_of_scope"] += 1
-            return 0
-        doc = Document(title=title, category=category, summary=summary,
-                       date=(d.get("date") or "").strip(), confidence=confidence,
-                       account=re.sub(r"\s+", " ", (d.get("account") or "")).strip(),
-                       href=d.get("href", ""))
+        # Named as 1&1 names the file itself.
+        name = f"{INVOICE} {d['document_id']}"
+        doc = Document(title=name, category=doc_types.STATEMENT, summary=name, date=d["date"],
+                       confidence=doc_types.HIGH, document_id=d["document_id"], filed=d["filed"],
+                       href=site.URLS["documents"])
+        self._listed.add(doc.key)
         if self.discovery.get(doc.key) is not None:
             return 0
         rec = doc.to_dict()
@@ -366,29 +363,37 @@ class App:
         # A listing that stops on the way, however it stops, is noted as one
         # that stopped, for Resume (paperpull_core.listing).
         listing.started(self)
-        # The browser is attached as every Discover attaches it, so a run
-        # with none open says to sign in first. No tab is opened, read or
-        # pressed. This first build cannot read the list, so it says so and
-        # stops here (oneandone_site.NotBuilt), and the list is never noted whole.
-        self.browser()
+        page = self._on_its_site()
+        self.check_session(page)
         try:
-            raw = site.collect_documents(None, keep=scope.period_filter(self.args, self.config),
-                                         config=self.config)
-        except site.NotBuilt as e:
-            self.not_built(e)
-        n_new = 0
-        for d in raw:
-            n_new += self._record_document(d)
+            raw = site.collect_documents(page)
+        except site.SessionExpired:
+            print("1&1 signed out before your invoices could be listed.")
+            raise SystemExit(0)
+        except site.ListStopped:
+            self.write_failure("read the invoice list", "the invoice list could not be read whole")
+            print(f"1&1's list was not read. {site.last_stop()}")
+            raise SystemExit(0)
+        self._listed = set()
+        n_new = sum(self._record_document(d) for d in raw)
         self.discovery.save()
         # The whole list is in, and only now may a Resume that carries on
         # from it call the run finished (paperpull_core.listing).
         listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
+        if not quiet:
+            print(f"\nThe whole invoice archive was read, {len(raw)} invoice(s).")
+            if raw:
+                print(f"  From {raw[-1]['date']} to {raw[0]['date']}")
+        if site.without_pdf():
+            print(f"  {site.without_pdf()} more had no PDF to download.")
         return n_new
 
     def _select(self, limit: Optional[int] = None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]
         docs = [d for d in docs if self._in_scope(d)]
+        if self._listed is not None:
+            docs = [d for d in docs if d.key in self._listed]
         docs.sort(key=lambda d: d.date or "0000", reverse=True)
         limit = limit if limit is not None else self.args.max_docs
         return docs[:limit] if limit else docs
@@ -421,12 +426,16 @@ class App:
     # -- processing --------------------------------------------------------
 
     def _on_its_site(self):
-        """The tab the next document is taken in, on 1&1's own
-        site and never a tab of another site. How the site keeps a session is
-        not known yet, so no page is opened by its address, and with no tab
-        of the person's on the site the run stops and says so
-        (tabs.on_its_site)."""
-        return tabs.on_its_site(self, site.is_safe_url, "1&1", None)
+        """The person's tab on 1&1, sent to the invoice archive by its
+        address when it is on another page of the site. With none of theirs
+        open a tab of this run's own is, and whether 1&1 keeps the session in
+        a cookie that tab shares is not known, so it may ask to sign in. A
+        tab showing a sign-in or a check is never moved off it."""
+        page = self.page()
+        if tabs.on_site(page, site.is_safe_url) and not site.on_archive(page):
+            self.check_session(page)
+        return tabs.on_its_site(self, site.is_safe_url, "1&1",
+                                open_documents=site.open_archive, ready=site.on_archive)
 
     def process(self, docs: List[Document], dry_run: bool = False):
         for i, doc in enumerate(docs, 1):
@@ -453,9 +462,6 @@ class App:
             except KeyboardInterrupt:
                 print("\nInterrupted. Progress saved; run --resume to continue.")
                 raise
-            except site.NotBuilt as e:
-                # Every document would say the same, so the run stops here.
-                self.not_built(e)
             except site.SessionExpired:
                 # Already explained by download_one. Stop rather than grind
                 # through the rest producing empty "manual review" entries.
@@ -464,26 +470,45 @@ class App:
                 # reports as a run that stopped. A return here finished
                 # the run clean, with documents still to download.
                 raise SystemExit(0)
+            except site.ListStopped:
+                # Every document after it reads the same list, so the run
+                # stops, with nothing recorded against this one.
+                self.write_failure("read the invoice list again",
+                                   "the invoice list could not be read whole")
+                listing.read_again_stopped(self, f"1&1's list was not read. {site.last_stop()}")
             except Exception as e:
-                log.error("Document download failed (%s)", type(e).__name__)
-                self._record(doc, State.FAILED, notes=str(e))
+                kind = failure.error_kind(e)
+                log.error("Document download failed (%s)", kind)
+                self._record(doc, State.FAILED, notes=kind)
                 self.stats["failed"] += 1
             self._delay()
 
+    # What site.last_refusal() is recorded as, the failure file's step and
+    # its reason.
+    _REFUSED = {
+        "refused": ("1&1 refused this invoice's PDF",
+                    "fetch the document pdf", "the document pdf was refused"),
+        "unreadable": ("What arrived was not a PDF",
+                       "read the document pdf", "what arrived was not a pdf"),
+        "wrong": ("The PDF was another invoice's",
+                  "check the document pdf", "the pdf was another document's"),
+        "gone": ("1&1 no longer lists this invoice",
+                 "find the document in the list", "the list no longer has the document"),
+        "": ("Could not capture the invoice PDF",
+             "capture the document", "the document would not render"),
+    }
+
     def download_one(self, page, doc: Document, filename: str):
-        """Download one document PDF straight to its final path. This first
-        build has no way to, and site.download_document says so."""
+        """Download one document PDF straight to its final path."""
         self.check_session(page)
         folder = self.paths.folder_for(doc.category)
-        # The last of the document id, used only if the name is taken.
+        # The last of the invoice number, used only if the name is taken.
         out_path = unique_path(folder, filename, self.config["max_path_length"],
-                               distinguisher=(doc.document_id or "")[-6:])
+                               distinguisher=re.sub(r"[^A-Za-z0-9]", "", doc.document_id or "")[-6:])
         if out_path.name != filename:
             self.stats["duplicate_filenames"] += 1
         try:
-            saved = site.download_document(page, doc.title, doc.date, out_path,
-                                           occurrence=doc.occurrence,
-                                           account=doc.account)
+            saved = site.download_document(page, doc.to_dict(), out_path)
         except site.SessionExpired:
             print("\n  !! 1&1 answered with a sign-in page instead of a document.")
             print("     Your session has expired. Sign in again in the open")
@@ -491,12 +516,15 @@ class App:
             self.stats["session_expired"] = 1
             raise
         if not saved:
-            self._record(doc, State.FAILED,
-                         notes="Could not capture the document PDF")
+            note, step, reason = self._REFUSED.get(site.last_refusal(), self._REFUSED[""])
+            if site.last_refusal() == "wrong":
+                # Which puts the run's other documents in doubt too (run_reporting).
+                self.stats["wrong_document"] = self.stats.get("wrong_document", 0) + 1
+            self._record(doc, State.FAILED, notes=note)
             self._write_row(doc, "Capture failed", State.FAILED.value)
-            self.write_failure('capture the document', 'the document would not render')
+            self.write_failure(step, reason)
             self.stats["failed"] += 1
-            print("  Could not capture this document. Nothing was saved, and the next run tries it again.")
+            print(f"  {note}. Nothing was saved, and the next run tries it again.")
             return
 
         doc.pdf_path, doc.pdf_filename = str(out_path), out_path.name
@@ -529,12 +557,7 @@ class App:
         self.stats["new_files"].append(str(out_path))
         if doc.date:
             self.stats["dates"].append(doc.date)
-        if doc.category == doc_types.TAX:
-            self.stats["tax_documents"] += 1
-        elif doc.category == doc_types.STATEMENT:
-            self.stats["statements"] += 1
-        else:
-            self.stats["other"] += 1
+        self.stats["statements"] += 1
         print(f"  Saved: {out_path.name}")
 
     # -- records -----------------------------------------------------------
@@ -620,9 +643,13 @@ class App:
         print("Nothing further runs until you explicitly start a full command.")
 
     def cmd_run(self, mode_name: str):
+        if mode_name == "all" and not self.args.yes:
+            print("This downloads ALL the invoices in your 1&1 archive.")
+            print("Type YES to continue:")
+            if ask("> ").strip().upper() != "YES":
+                print("Aborted. (Run the pilot first if you haven't: --pilot)")
+                return
         self.stats["mode"] = mode_name
-        # Not built, so there is nothing to ask YES for. Discover says so
-        # and stops before anything is asked of the browser.
         self.cmd_discover()
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
@@ -630,9 +657,14 @@ class App:
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
-        # Resume reads no list of its own. This first build never lists, so
-        # with nothing listed it says so and stops as a run that stopped,
-        # and Pilot then says it is not built yet (paperpull_core.listing).
+        # After a run that never read the list whole, such as one with no
+        # sign-in window open, the list is read first. Carrying on from the
+        # saved one would find nothing left and miss every new document. A dry
+        # run uses the records on disk, and with none Resume asks for a run
+        # that lists.
+        if (not self.args.dry_run and self.discovery.data
+                and listing.read_again_first(self, noun="invoices")):
+            self.cmd_discover(quiet=True)
         docs, waiting = listing.resume_batch(self)
         listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting)
 
@@ -763,13 +795,14 @@ class App:
                 # parts are ordinary words on the fixed list.
                 site.set_private_words([self.config.get("owner", "")])
                 info["challenge"] = site.detect_security_challenge(page)
-                info["mapped"] = not getattr(site, "NOT_MAPPED", "")
-                # The page the person left open, read and nothing else. Nothing
-                # is followed or pressed (oneandone_site.survey).
+                # The page the person left open, read and nothing else
+                # (oneandone_site.survey).
                 info["survey"] = site.survey(page)
                 try:
-                    info["collected"] = len(site.collect_documents(page))
-                except Exception as e:
+                    # Listed where a run lists. A documents page that will not
+                    # open stops a run (SystemExit) and here is a count of none.
+                    info["collected"] = len(site.collect_documents(self._on_its_site()))
+                except (Exception, SystemExit) as e:
                     # A count of none, and the error under a key of its own, so a
                     # report made on a sign-in page reads as one that collected
                     # nothing (test_diagnose_counts_what_it_collected).
@@ -797,11 +830,6 @@ class App:
         print(f"Pages surveyed: {len(pages)}   "
               f"on the provider's site: {sum(1 for p in pages if p.get('on_site'))}")
         print(f"Documents listed: {shape_tree(info.get('collected', '?'), words)}")
-        # Fixed words, as the census of what Diagnose prints reads any
-        # answer of a core function as a page's.
-        print("This first build lists nothing yet. A recording of one trip to a")
-        print("document is what it needs, Record steps in the panel (More, then")
-        print("Get help), or the record command in a terminal.")
 
     def cmd_record(self):
         """Record the path a person takes to a document, so this app can be
@@ -834,9 +862,7 @@ class App:
             f"Mode:                      {s['mode'] or '(none)'}",
             f"Documents known:           {s['discovered']}",
             f"NEW files this run:        {len(new_files)}",
-            f"Statements downloaded:     {s['statements']}",
-            f"Tax documents downloaded:  {s['tax_documents']}",
-            f"Other documents:           {s['other']}",
+            f"Invoices downloaded:       {s['statements']}",
             f"Skipped (already done):    {s['skipped_completed']}",
             f"Skipped (out of scope):    {s['skipped_out_of_scope']}",
             f"Needs manual review:       {s['manual_review']}",
@@ -867,17 +893,17 @@ class App:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         description="Local supervised 1&1 document downloader "
-                    "(read-only, not built yet)")
+                    "(read-only)")
     for name, help_text in [
             ("login", "check the connection to your browser"),
-            ("discover", "not built yet, says so and stops"),
-            ("pilot", "not built yet, says so and stops"),
-            ("all", "not built yet, says so and stops"),
-            ("resume", "nothing is listed yet, says so and stops"),
+            ("discover", "list the invoices, downloads nothing"),
+            ("pilot", "download the newest few, for you to check"),
+            ("all", "download every invoice in scope"),
+            ("resume", "carry on with what is left"),
             ("verify", "re-validate every saved PDF"),
             ("rename", "rename downloaded files to this app's current naming"),
             ("diagnose", "survey the open page (no downloads, nothing pressed)"),
-            ("record", "record your own path to a document, so this app can be built (downloads nothing)"),
+            ("record", "record your own path to a document, so this app can be repaired (downloads nothing)"),
             ]:
         ap.add_argument(f"--{name}", action="store_true", help=help_text)
     ap.add_argument("--apply", action="store_true",
@@ -888,7 +914,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--start-date")
     ap.add_argument("--end-date")
     ap.add_argument("--max-docs", type=int)
-    ap.add_argument("--type", help="a kind, such as Statement or 'Tax Document'")
+    ap.add_argument("--type", help="a kind, Statement being the only one here (the invoices)")
     ap.add_argument("--yes", action="store_true", help="skip the --all confirmation")
     ap.add_argument("--redownload", action="store_true",
                     help="re-download everything in scope, ignoring the "

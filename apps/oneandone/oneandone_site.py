@@ -2,39 +2,55 @@
 
 When the site changes, repair this file only.
 
-STATUS, NOT BUILT (#306). This is the shell a tester signs in with and
-Records in. It opens the 1&1 Control-Center in a browser profile of its own.
-The person signs in themselves. Record and Diagnose watch the tab they leave
-open. Where the documents are listed and how their PDFs arrive wait on the
-recording. Discover and every download raise NotBuilt, which says to Record
-one trip to a document, since a recording is what the real app is written
-from (docs/testing-a-provider.md).
+STATUS (#306). Written from one tester's recording and never run on an
+account. The recording hides every word it does not know, so what it hides is
+read off the page itself or stops the run.
 
-What this shell does know is how to tell a sign-in page, by its address or a
-password field. Record also looks for a sign-out control before it starts.
-The layout of the account pages waits for the recording. Every address it
-acts on is on 1und1.de or a subdomain.
+  The list. The invoice archive is invoice.html#/archive in the
+  Control-Center. The page asks its own host for the invoices of a range of
+  dates and gets them in JSON, with everything of that range in one answer.
+  It asked for two ranges of twelve invoices each, and shows a button for
+  more. The path has a word and the range has a name the recording hides, so
+  the run opens the archive, notes the address the page asks, and asks that
+  address again itself, a year at a time back to where nothing is left.
+  A document. Each invoice carries a link to its PDF on the same host, with
+  the invoice's number and date in it.
+  Not known. Whether the PDF needs more than the session, how far back the
+  site answers and what it says beyond that, how the dates and the links are
+  written, and what more than one contract or customer number looks like.
+  Each is read strictly, and anything else stops the run.
+
+The mailbox (dialogCenter.html) also has PDFs. It is not read, and no message
+is opened.
 
 SAFETY. A telecom account, with payments and contract settings.
-  Strictly READ-ONLY, and in this shell nothing is pressed at all. No
-  function here clicks, types, selects, submits a form or confirms a dialog.
-  The one navigation is opening the Control-Center, in a tab this run opened
-  itself, when no tab of the person's is on 1&1's site. Record
-  uses the guard below to mark each control a person pressed. Every host
-  outside the provider's own domains is refused.
+  Strictly READ-ONLY, and nothing is pressed at all. No function here clicks,
+  types, selects, submits a form or confirms a dialog. The pages loaded are
+  the Control-Center, in a tab this run opened itself, and the invoice
+  archive. The lists and the PDFs are asked for with GET from inside that
+  page, only on control-center.1und1.de, following no redirect. Record uses
+  the guard below to mark each control a person pressed. Every host outside
+  the provider's own domain is refused.
 """
 from __future__ import annotations
 
 import logging
 import re
-from typing import List, Optional
+from datetime import date, timedelta
+from hashlib import sha256
+from pathlib import Path
+from typing import List, Optional, Tuple
 from urllib.parse import unquote, urlsplit
 
-from paperpull_core import redirects
+from playwright.sync_api import Error as BrowserError
+
+from paperpull_core import intake, redirects, refused, shared_folder
+from paperpull_core.characters import whole_json
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
+from paperpull_core.dates import checked as _checked_date
+from paperpull_core.failure import error_kind
 # Everything on its way into a diagnostic file goes through here.
 from paperpull_core.redact import redact, set_private_words  # noqa: F401
-from paperpull_core.run_reporting import after_sign_in
 from paperpull_core.urls import is_safe_url as _host_allows, sign_in_address
 
 log = logging.getLogger("oneandone_docs.site")
@@ -42,50 +58,40 @@ log = logging.getLogger("oneandone_docs.site")
 # The provider's own domain.
 ALLOWED_HOSTS = ("1und1.de",)
 
-BASE = "https://control-center.1und1.de"
+# The one host the lists and the PDFs are asked of.
+CENTER_HOST = "control-center.1und1.de"
+BASE = "https://" + CENTER_HOST
+_ARCHIVE_PATH = "/invoice.html"
 URLS = {
     "home": BASE + "/",
     # Open the Control-Center for the person to sign in.
     "login": BASE + "/",
+    "documents": BASE + _ARCHIVE_PATH + "#/archive",
 }
 
-RECORDING_ADVICE = ("Then check the recording for private details and attach it "
-                    "to issue #306.")
-
-# Diagnose writes this down, so a survey file says it came from a shell.
-NOT_MAPPED = ("1&1 is not built yet. This first build only opens "
-              "the site for a sign-in, and Record and Diagnose. " + RECORDING_ADVICE)
-
-
-def not_built_words() -> str:
-    """What Discover, Pilot, Run All and every download say instead of
-    guessing, in the words of where the run is. Plain words, no address,
-    nothing from a page."""
-    return (
-        "1&1 is not built yet, so this run lists and downloads "
-        "nothing. This first build opens the site for you to sign in, and "
-        f"nothing more. To help build it, sign in, then {after_sign_in(record=True)}, "
-        "and click your way to one document the way you always do, then stop "
-        f"the recording. {RECORDING_ADVICE} Every run but the "
-        "sign-in, Record and the support report stops until it is built.")
-
-
-# The words as a terminal reads them, for anything that wants them without
-# asking where the run is.
-NOT_BUILT = not_built_words()
-
-
-class NotBuilt(RuntimeError):
-    """Asked for a list or a document this first build cannot read."""
-
-    def __init__(self, what: str = ""):
-        super().__init__(not_built_words())
-        self.what = what
+# Diagnose counts these in a failure file. Shapes only, never a word.
+FALLBACK = {"archive_months": "[data-testid='archive-month-title']"}
 
 
 class SessionExpired(RuntimeError):
-    """1&1 answered with a sign-in page instead of a document.
-    Nothing in this shell raises it yet. The engine stops a run on it."""
+    """1&1 needs the person to sign in again."""
+
+
+class ListStopped(RuntimeError):
+    """The invoice list could not be read whole. It carries no text, and
+    last_stop() says why in our own words, never the site's."""
+
+    def __init__(self, why: str = ""):
+        super().__init__()
+        _STOP["why"] = why
+
+
+_STOP = {"why": ""}
+
+
+def last_stop() -> str:
+    """Why the list last stopped, or ''."""
+    return _STOP["why"]
 
 
 def is_safe_url(url: str) -> bool:
@@ -155,9 +161,8 @@ SECURITY_CHALLENGE_MARKERS = [
     "your session has expired", "session timed out", "too many attempts",
 ]
 
-# Lowercased route fragments of a sign-in page. The address of a first
-# shell's sign-in is not known, so these are the routes sites commonly draw
-# one on. The password field below notices any sign-in form these miss.
+# Lowercased route fragments of a sign-in page. The address of 1&1's
+# sign-in is not known, so these are the routes sites commonly draw one on. The password field below notices any sign-in form these miss.
 LOGIN_URL_MARKERS = ["/login", "/logon", "/signin", "/sign-in", "/sign_in", "/identity/",
                      "/oauth", "/authorize"]
 # Route steps that ask for consent or a sign-in, wherever they sit.
@@ -342,17 +347,382 @@ def open_sign_in(page) -> bool:
     return redirects.open_sign_in(page, URLS["login"], is_safe_url)
 
 
-# -- what this first build cannot do yet ---------------------------------------
+# -- the invoice archive ---------------------------------------------------------
 
-def collect_documents(page, keep=None, config: Optional[dict] = None) -> List[dict]:
-    """The list of documents, which this first build cannot read."""
-    raise NotBuilt("the list of documents")
+# How long the archive may take to ask for its list, and how long after that
+# it is listened to for a second range.
+PAGE_WAIT_MS = 20000
+SETTLE_MS = 1500
 
 
-def download_document(page, *args, **kwargs) -> bool:
-    """Save one document. Not built, so this refuses rather than press or
-    fetch anything."""
-    raise NotBuilt("a document's PDF")
+def is_archive_url(url: str) -> bool:
+    if not is_safe_url(url):
+        return False
+    parts = urlsplit(url)
+    return (parts.hostname == CENTER_HOST and parts.path == _ARCHIVE_PATH
+            and re.match(r"/archive(?![^/?])", parts.fragment) is not None)
+
+
+def on_archive(page) -> bool:
+    """Whether the tab is on the invoice archive and not signed out. Whether
+    the session holds is for the list itself to say."""
+    try:
+        return is_archive_url(page.url or "") and not looks_signed_out(page)
+    except Exception:
+        return False
+
+
+# The address the archive asks its list at, /service/<word>/invoices with the
+# range and the two kinds after semicolons.
+_LIST_PATH = re.compile(r"(/service/[A-Za-z0-9_-]+)/invoices((?:;[A-Za-z_-]+=[A-Za-z0-9_-]+)+)")
+_RANGE = re.compile(r"(\d{4}-\d\d-\d\d)_(\d{4}-\d\d-\d\d)")
+_LIST_QUERY = re.compile(r"(?:per_page=(\d{1,6}))?")
+
+
+def read_list_address(url: str) -> Optional[dict]:
+    """The parts of an address the archive asked its invoices at, or None for
+    any other request of the page's. `params` keep the page's own order, and
+    `at` is where its range goes."""
+    if not is_safe_url(url):
+        return None
+    parts = urlsplit(url)
+    path, query = _LIST_PATH.fullmatch(parts.path), _LIST_QUERY.fullmatch(parts.query)
+    if parts.hostname != CENTER_HOST or not path or not query:
+        return None
+    params = [tuple(p.split("=", 1)) for p in path[2].split(";")[1:]]
+    ranges = [i for i, (_name, value) in enumerate(params) if _RANGE.fullmatch(value)]
+    kinds = sorted(value for name, value in params if name == "type")
+    # The overview's own requests ask for other kinds.
+    if len(ranges) != 1 or kinds != ["SINGLE", "SUMMARY"] or len(params) != 3:
+        return None
+    first, last = _RANGE.fullmatch(params[ranges[0]][1]).groups()
+    if not (_checked_date(first, None) and _checked_date(last, None)) or first > last:
+        return None
+    return {"service": path[1], "params": params, "at": ranges[0], "query": parts.query,
+            "most": int(query[1]) if query[1] else 0,
+            "first": date.fromisoformat(first), "last": date.fromisoformat(last)}
+
+
+def _list_path(asked: dict, first: date, last: date) -> str:
+    """That address again, for another range of dates."""
+    params = list(asked["params"])
+    params[asked["at"]] = (params[asked["at"]][0], "%s_%s" % (first, last))
+    return "%s/invoices%s%s" % (asked["service"], "".join(";%s=%s" % p for p in params),
+                                "?" + asked["query"] if asked["query"] else "")
+
+
+# The address the archive asked when this run opened it, None when it asked
+# none, and the tab it was opened in.
+_ASKED: dict = {}
+
+
+def open_archive(page) -> None:
+    """Load the invoice archive by its address and note the address it asks
+    its list at. The caller asks whether it arrived."""
+    _ASKED.clear()
+    heard = []
+
+    def note(request):
+        try:
+            asked = read_list_address(request.url) if request.method == "GET" else None
+            if asked:
+                accept = str(request.headers.get("accept") or "")
+                asked["accept"] = accept if re.fullmatch(r"[\x20-\x7e]{1,200}", accept) else "application/json"
+                heard.append(asked)
+        except Exception as e:
+            log.info("a request of the page's could not be read (%s)", error_kind(e))
+
+    page.on("request", note)
+    try:
+        there = urlsplit(page.url or "").path == _ARCHIVE_PATH
+        page.goto(URLS["documents"], wait_until="domcontentloaded", timeout=60000)
+        if there:
+            # Only the part after the # changed, which loads nothing.
+            page.reload(wait_until="domcontentloaded", timeout=60000)
+        for _ in range(PAGE_WAIT_MS // 250):
+            if heard or looks_signed_out(page):
+                break
+            page.wait_for_timeout(250)
+        if heard:
+            page.wait_for_timeout(SETTLE_MS)
+    except BrowserError as e:
+        # Never the error's words, which may hold an address.
+        log.info("The invoice archive did not load in time (%s)", error_kind(e))
+    finally:
+        page.remove_listener("request", note)
+    _ASKED.update(page=page, asked={**heard[0], "first": min(h["first"] for h in heard),
+                                    "last": max(h["last"] for h in heard)} if heard else None)
+
+
+def _require_archive(page) -> None:
+    if looks_signed_out(page):
+        raise SessionExpired()
+    if not is_archive_url(page.url or ""):
+        raise ListStopped("The tab is not on 1&1's invoice archive.")
+
+
+def _list_address(page) -> dict:
+    """The address the archive asks its list at, opening the archive when
+    this run has not opened it in this tab."""
+    _require_archive(page)
+    if _ASKED.get("page") is not page:
+        open_archive(page)
+        _require_archive(page)
+    if not _ASKED.get("asked"):
+        raise ListStopped("The invoice archive did not ask for its list the way it did before.")
+    return _ASKED["asked"]
+
+
+# -- the list ---------------------------------------------------------------------
+
+# Only this host, only over https and only from its own page. A redirect is
+# never followed, so nothing off this address is ever asked.
+_TARGET = """
+    const target = new URL(path, location.href);
+    if (target.protocol !== 'https:' || target.hostname !== 'control-center.1und1.de'
+            || target.username || target.password || (target.port && target.port !== '443')
+            || target.origin !== location.origin)
+        throw new Error('Refusing an off-host document request');
+"""
+_JSON_JS = "async ([path, accept]) => {" + _TARGET + """
+    const r = await fetch(target.href, {redirect: 'manual', credentials: 'same-origin',
+        headers: {'Accept': accept}, signal: AbortSignal.timeout(30000)});
+    const html = /^(text\\/html|application\\/xhtml)/i.test(r.headers.get('content-type') || '');
+    let body = null;
+    if (r.status === 200 && !html) {
+        try { body = JSON.parse(await r.text()); } catch (e) { body = null; }
+    }
+    return {status: r.status, moved: r.type === 'opaqueredirect', html, body};
+}"""
+_PDF_JS = "async path => {" + _TARGET + """
+    const r = await fetch(target.href, {redirect: 'manual', credentials: 'same-origin',
+        signal: AbortSignal.timeout(60000)});
+    const html = /^(text\\/html|application\\/xhtml)/i.test(r.headers.get('content-type') || '');
+    const moved = r.type === 'opaqueredirect';
+    if (r.status !== 200 || html) return {status: r.status, moved, html, b64: ''};
+    const bytes = await ppRead(r);
+    let s = '';
+    for (let i = 0; i < bytes.length; i += 0x8000)
+        s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return {status: r.status, moved, html, b64: btoa(s)};
+}"""
+
+_BUSY = "1&1 is limiting requests. Try again later."
+_OTHER_SHAPE = "The invoice list was not the list it was before."
+
+
+def _signed_out_answer(answer: dict) -> bool:
+    """A sign-in where the answer should be, as a redirect, a refusal or a
+    page."""
+    return bool(answer.get("moved") or answer.get("html")
+                or answer.get("status") in (401, 403))
+
+
+def _ask_list(page, asked: dict, first: date, last: date) -> List[dict]:
+    """The invoices 1&1 gives for a range of dates. An answer that is not
+    that list never reads as an empty one."""
+    try:
+        answer = page.evaluate(_JSON_JS, [_list_path(asked, first, last), asked["accept"]]) or {}
+    except BrowserError as e:
+        log.info("the invoice list request got no answer (%s)", error_kind(e))
+        raise ListStopped("The invoice list request got no answer.") from None
+    status = answer.get("status")
+    if _signed_out_answer(answer):
+        raise SessionExpired()
+    if status == 429:
+        raise ListStopped(_BUSY)
+    if status != 200:
+        raise ListStopped("The invoice list request answered %d." % int(status or 0))
+    body = whole_json(answer.get("body"))
+    rows = body.get("invoice") if isinstance(body, dict) else None
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        raise ListStopped(_OTHER_SHAPE)
+    if asked["most"] and len(rows) >= asked["most"]:
+        raise ListStopped("The invoice list had more than one page.")
+    return rows
+
+
+def _day(value) -> str:
+    """A date of the site's own, 2031-06-13 with or without a time, or
+    13.06.2031."""
+    text = value.strip() if isinstance(value, str) else ""
+    german = re.fullmatch(r"(\d\d)\.(\d\d)\.(\d{4})", text)
+    if german:
+        text = "-".join(reversed(german.groups()))
+    m = re.fullmatch(r"(\d{4}-\d\d-\d\d)(?:[T ].*)?", text)
+    return (_checked_date(m[1], None) or "") if m else ""
+
+
+_NUMBER = re.compile(r"([A-Za-z0-9_-]+)\.pdf")
+
+
+def read_document_link(link) -> Optional[Tuple[str, str]]:
+    """(number, date) of the invoice PDF a link of the list points to, or
+    None for a link that is not one. Only these two are taken from it, and
+    the address asked is put together here."""
+    values = [link.get("path"), link.get("href")] if isinstance(link, dict) else [link]
+    found = set()
+    for value in values:
+        if not isinstance(value, str):
+            continue
+        try:
+            parts = urlsplit(value)
+        except ValueError:
+            continue
+        if (parts.scheme or parts.netloc) and not is_safe_url(value):
+            continue
+        name, *params = parts.path.rpartition("/")[2].split(";")
+        said = dict(p.split("=", 1) for p in params if "=" in p)
+        number = _NUMBER.fullmatch(said.get("id", ""))
+        if (name == "documents" and len(params) == 3 and set(said) == {"type", "id", "date"}
+                and said["type"] == "invoice" and number and _day(said["date"]) == said["date"]):
+            found.add((number[1], said["date"]))
+    return found.pop() if len(found) == 1 else None
+
+
+def _year_before(day: date) -> date:
+    try:
+        return day.replace(year=day.year - 1)
+    except ValueError:      # February 29
+        return day.replace(year=day.year - 1, day=28)
+
+
+# Reading back stops after this many years in a row with no invoice, and
+# never before the oldest day the page itself asked for.
+EMPTY_YEARS = 2
+# Before 1&1 had any customer.
+_OLDEST = date(1990, 1, 1)
+# How far outside the dates asked for an invoice may be dated.
+_SLACK = timedelta(days=62)
+
+# The list this run read, by what an invoice is, and the page it read it on.
+_RUN: dict = {}
+REFUSALS = ("refused", "unreadable", "wrong", "gone")
+_REFUSAL = {"why": ""}
+
+
+def forget_list() -> None:
+    _RUN.clear()
+    _REFUSAL["why"] = ""
+
+
+def last_refusal() -> str:
+    """Why the last download saved nothing, one of REFUSALS, or ''."""
+    return _REFUSAL["why"]
+
+
+def without_pdf() -> int:
+    """How many invoices of the list this run read had no PDF."""
+    return _RUN.get("without", 0)
+
+
+def _what(d: dict) -> tuple:
+    return (str(d.get("document_id") or ""), str(d.get("filed") or ""))
+
+
+def _read_row(row: dict) -> Tuple[str, Optional[dict]]:
+    """An invoice's own id, and its document or None when it has no PDF."""
+    rid, links = row.get("invoiceId"), row.get("links")
+    if not (isinstance(rid, str) and rid.strip()) or not isinstance(links, dict):
+        raise ListStopped(_OTHER_SHAPE)
+    if links.get("invoice-document") is None:
+        return rid, None
+    said = read_document_link(links["invoice-document"])
+    if said is None:
+        raise ListStopped("An invoice's PDF is not at the address it was before.")
+    number, filed = said
+    return rid, {"document_id": number, "filed": filed, "date": _day(row.get("printDate")) or filed}
+
+
+def collect_documents(page) -> List[dict]:
+    """Every invoice of every year, newest first. Raises rather than hand
+    back a part of it."""
+    forget_list()
+    asked = _list_address(page)
+    rows, without, empty = {}, set(), 0
+    last = max(asked["last"], date.today())
+    while last > _OLDEST and (empty < EMPTY_YEARS or last > asked["first"]):
+        first = _year_before(last)
+        got = _ask_list(page, asked, first, last)
+        empty = 0 if got else empty + 1
+        for row in got:
+            rid, doc = _read_row(row)
+            if doc is None:
+                without.add(rid)
+                continue
+            if not first - _SLACK <= date.fromisoformat(doc["date"]) <= last + _SLACK:
+                raise ListStopped("The invoice list was not for the dates asked for.")
+            # The day two years meet on is in both, so an invoice of it is
+            # listed twice.
+            rows.setdefault(_what(doc), doc)
+        last = first
+    if without and not rows:
+        raise ListStopped("None of the invoices in the list had a PDF.")
+    _RUN.update(page=page, rows=rows, files={}, without=len(without))
+    return sorted(rows.values(), key=lambda d: (d["date"], d["document_id"]), reverse=True)
+
+
+def list_ready(page) -> bool:
+    """Whether the archive's list answers."""
+    try:
+        asked = _list_address(page)
+        last = max(asked["last"], date.today())
+        _ask_list(page, asked, _year_before(last), last)
+        return True
+    except (SessionExpired, ListStopped):
+        return False
+
+
+# -- one PDF ------------------------------------------------------------------------
+
+def _fetch(page, row: dict) -> bytes:
+    """The bytes of one invoice, b"" when it gave none."""
+    asked = _list_address(page)
+    path = "%s/documents;type=invoice;id=%s.pdf;date=%s" % (asked["service"], row["document_id"], row["filed"])
+    try:
+        answer = intake.evaluate(page, _PDF_JS, path) or {}
+        log.info("An invoice's address answered %d", int(answer.get("status") or 0))
+        if _signed_out_answer(answer):
+            raise SessionExpired()
+        if answer.get("status") == 429:
+            raise ListStopped(_BUSY)
+        return intake.decode(answer.get("b64") or "")
+    except (BrowserError, intake.TooLarge) as e:
+        log.info("An invoice did not arrive (%s)", error_kind(e))
+        return b""
+
+
+def download_document(page, doc: dict, out_path: Path) -> bool:
+    """Save one invoice of the list, `doc` being its record. False when it
+    alone could not be had, and last_refusal() says why."""
+    _REFUSAL["why"] = ""
+    if _RUN.get("page") is not page:
+        collect_documents(page)
+    row = _RUN["rows"].get(_what(doc))
+    if row is None:
+        _REFUSAL["why"] = "gone"
+        return False
+    try:
+        data = _fetch(page, row)
+    except SessionExpired:
+        # One refused invoice may be only that one. The list says whether
+        # the session is gone.
+        files = dict(_RUN["files"])
+        refused.list_again(lambda: collect_documents(page), SessionExpired, ListStopped)
+        _RUN.setdefault("files", {}).update(files)
+        _REFUSAL["why"] = "refused"
+        return False
+    if not data.startswith(b"%PDF-"):
+        _REFUSAL["why"] = "unreadable" if data else "refused"
+        return False
+    # Two invoices are never one file.
+    file, this = sha256(data).hexdigest(), _what(row)
+    if _RUN["files"].get(file, this) != this:
+        _REFUSAL["why"] = "wrong"
+        return False
+    shared_folder.write_new(out_path, data)
+    _RUN["files"][file] = this
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -415,7 +785,7 @@ def _page_summary(page) -> dict:
 def survey(page, dwell_ms: int = 2000) -> dict:
     """What the page the person left open looks like, without following,
     pressing or downloading anything."""
-    report = {"pages": [], "responses": [], "mapped": False}
+    report = {"pages": [], "responses": [], "mapped": True}
     try:
         page.wait_for_timeout(dwell_ms)
     except Exception:

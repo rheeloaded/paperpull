@@ -284,6 +284,10 @@ ITS_OWN = {
         "a refusal of one document's PDF, after which every account's list is asked for "
         "again. Sign-out or an unread list reaches the run, and a list that still reads "
         "leaves the refusal that document's alone",
+    ("oneandone", "download_document", ("_fetch",)):
+        "a refusal of one invoice's PDF, after which every year's list is asked for again. "
+        "Sign-out or an unread list reaches the run, and a list that still reads leaves the "
+        "refusal that invoice's alone",
     ("starlink", "download_bill", ("_fetch_pdf",)):
         "a refusal of one invoice PDF triggers a fresh invoice list read. Sign-out or "
         "an unread list reaches the run, and a readable list leaves only that invoice pending",
@@ -433,9 +437,6 @@ NOT_A_LIST = {
         "a first shell, which lists and downloads nothing until it is built, so no list "
         "read again changes it",
     ("officedepot", "NotBuilt"):
-        "a first shell, which lists and downloads nothing until it is built, so no list "
-        "read again changes it",
-    ("oneandone", "NotBuilt"):
         "a first shell, which lists and downloads nothing until it is built, so no list "
         "read again changes it",
     ("rocketmortgage", "NotBuilt"):

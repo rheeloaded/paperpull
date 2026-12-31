@@ -388,9 +388,9 @@ def test_resume_after_a_run_that_stopped_listing_is_not_clean(home):
     assert COMPLETE not in said, said[-1500:]
     # Ottonova also reads the list again when a partial list left records.
     # A profile whose claims list failed may have old records pending.
-    # Huntington does too, since what is new is only in the list.
-    if home.app.name in ("aliexpress", "cloudflare", "huntington", "kaiser", "mercury", "ottonova",
-                         "simplisafe", "sonic", "starlink", "ubiquiti", "united"):
+    # Huntington and 1&1 do too, since what is new is only in the list.
+    if home.app.name in ("aliexpress", "cloudflare", "huntington", "kaiser", "mercury", "oneandone",
+                         "ottonova", "simplisafe", "sonic", "starlink", "ubiquiti", "united"):
         assert home.listings == 2
         assert "Resume reads it before anything else" in said and stopped(result), said[-1500:]
         assert not told_to_list(said, result), said[-1500:]

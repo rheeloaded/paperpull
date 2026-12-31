@@ -33,6 +33,12 @@ All notable changes to PaperPull are recorded here. Versioning follows
   nothing. A list it cannot read whole stops the run, and Continue then reads the
   list again before it takes anything. Run on one sign-in with a checking account
   and a mortgage.
+- **1&1, the invoices (Rechnungen) in the Control-Center's archive, untested
+  (#306, thanks @OberstK).** It was a first shell and is built now, from a
+  tester's recording, and has not run on an account yet. After you sign in, the run
+  opens the invoice archive by its address, asks for the list that page asks
+  for, a year at a time back to two empty years in a row, and presses nothing. A list it cannot read whole stops the
+  run and records nothing. The mailbox and its attachments are not read.
 - **ING's Resume notices when you switch the Postbox to ten years (#378, thanks
   @dasHorst99).** A list read to its end now notes whether it covered one year
   or ten, as ING's own period control showed it. When you have applied another

@@ -5,7 +5,7 @@
   "profile_dir": "./oneandone-browser-profile",
   "cdp_url": "http://127.0.0.1:9349",
   "document_types": [
-    "Other Document"
+    "Statement"
   ],
   "default_start_date": "",
   "min_pdf_bytes": 2000,
