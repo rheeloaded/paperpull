@@ -321,7 +321,8 @@ def test_an_activity_of_another_kind_is_passed_over_and_the_rest_is_read(served,
         "host_labels": 4, "host_length": 3, "path_fields": 2, "path_length": [5, 12],
         "path_holds": ["letters", "other"], "query_fields": 0, "query_length": [],
         "with_fragment": False, "names_an_action": False,
-        "forms": {"host_form": True, "path_form": False, "query_form": True, "id_at": 0}}
+        "forms": {"host_form": True, "path_form": False, "query_form": True, "id_at": 0,
+                  "path_ends_with_separator": False}}
     assert served.elsewhere == []
 
 
@@ -1110,7 +1111,8 @@ def test_a_run_that_passed_a_contract_over_saves_the_rest_and_ends_not_whole(
         "host_labels": 4, "host_length": 3, "path_fields": 2, "path_length": [12, 12],
         "path_holds": ["letters", "other"], "query_fields": 0, "query_length": [],
         "with_fragment": False, "names_an_action": False,
-        "forms": {"host_form": True, "path_form": False, "query_form": True, "id_at": 0}}]
+        "forms": {"host_form": True, "path_form": False, "query_form": True, "id_at": 0,
+                  "path_ends_with_separator": False}}]
     assert extra["rows"]["taken"] == 1 and extra["downloads"] == {"whole_pdf": 1}
     text = written.read_text(encoding="utf-8")
     for word in ("Zorvex", "Quint", contract_id(1), "Rechnung", "127.0.0.1", "Strom"):
@@ -1414,7 +1416,7 @@ def mock_activity_pages(monkeypatch, activities, documents, statuses=None, redir
         "https://kundenbereich.check24.de/zz/api/activities", {"activities": activities})}
     for link, rows in documents.items():
         body = rows if isinstance(rows, dict) else {"success": True, "data": rows}
-        answers[link] = (link.split("?", 1)[0] + "/documents", body)
+        answers[link] = (link.split("?", 1)[0].rstrip("/") + "/documents", body)
 
     page = Mock()
     session = page.context.new_cdp_session.return_value
@@ -1447,11 +1449,12 @@ def mock_activity_pages(monkeypatch, activities, documents, statuses=None, redir
     return page, visited
 
 
-def test_activity_links_open_travel_and_energy_contracts_on_their_own_hosts(monkeypatch):
+@pytest.mark.parametrize("end", ["", "/"])
+def test_activity_links_open_travel_and_energy_contracts_on_their_own_hosts(monkeypatch, end):
     """The activity and document answers are made up, with the reported link shapes."""
     host = "https://zzzzzzzzz.check24.de"
     path = "/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
-    travel, redirected = host + "/zz" + path, host + path + "?zzzzzzz=7"
+    travel, redirected = host + "/zz" + path + end, host + path + end + "?zzzzzzz=7"
     energy = "https://zzzzzzzzzzzzz.zzzz.check24.de/zzzzz/%08d/zzzzzzz"
     energy_links = [energy % n for n in range(2, 6)]
     insurance = ("https://zzz.check24.de/zzzzzzzzzz/zzz/zorvex-%05d"
@@ -1490,9 +1493,10 @@ def test_activity_links_open_travel_and_energy_contracts_on_their_own_hosts(monk
     assert not site.list_is_whole()
 
 
-def test_a_travel_redirect_keeps_the_host_route_and_contract():
+@pytest.mark.parametrize("end", ["", "/"])
+def test_a_travel_redirect_keeps_the_host_route_and_contract(end):
     host = "https://zzzzzzzzz.check24.de"
-    path = "/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    path = "/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1) + end
     asked = site._route_of(site.contract_of(host + "/zz" + path))
     redirect = host + path + "?zzzzzzz=7"
     assert site._refused_load(redirect, asked=asked) == ""
@@ -1507,6 +1511,68 @@ def test_a_travel_redirect_keeps_the_host_route_and_contract():
         assert site._refused_load(host + path + suffix, asked=asked) == "another_address"
     for query in ("orderId=7", "zzzzzzz=cancel", "zzzzzzz=change"):
         assert site._refused_load(host + path + "?" + query, asked=asked) == "names_an_action"
+
+
+def test_one_slash_at_the_end_of_a_travel_address_is_the_same_contract():
+    travel = "https://zzzzzzzzz.check24.de/zz/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+    redirect = travel.replace("/zz/", "/", 1)
+    energy = "https://zzzzzzzzzzzzz.zzzz.check24.de/zzzzz/12345678/zzzzzzz"
+    query = "?zzzzzzz=7"
+    for plain, slashed in ((travel, travel + "/"), (redirect + query, redirect + "/" + query)):
+        contract = site.contract_of(plain)
+        assert contract and not contract.endswith("/")
+        assert site.contract_of(slashed) == contract
+        assert site._id_of(contract) and site._key_of(site.contract_of(slashed)) == site._key_of(contract)
+    # The link and the page it sends on to need not both have one.
+    for asked in (travel, travel + "/"):
+        for end in ("", "/"):
+            assert site._refused_load(redirect + end + query,
+                                      asked=site._route_of(site.contract_of(asked))) == ""
+    asked = site._route_of(site.contract_of(travel))
+    assert site.contract_of(energy)
+    for link in (travel + "//", energy + "/", energy + "//", redirect + "//" + query, redirect + "/" + query + "/",
+                 redirect + "/", redirect + "/?zzzzzz1=7", redirect + "/documents" + query):
+        assert site.contract_of(link) == "", link
+        assert site._refused_load(link, asked=asked) == "another_address", link
+
+
+def test_an_energy_link_with_a_slash_at_its_end_is_not_opened_and_the_rest_is_read(monkeypatch):
+    energy = "https://zzzzzzzzzzzzz.zzzz.check24.de/zzzzz/12345678/zzzzzzz/"
+    travel = "https://zzzzzzzzz.check24.de/zz/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1) + "/"
+    page, visited = mock_activity_pages(
+        monkeypatch, [activity(1, link=energy, label="Strom"), activity(2, link=travel, label="Reise")],
+        {travel: [document(1)]})
+    row, = site.collect_documents(page)
+    assert row["account"] == "Reise " + contract_id(1)[-4:].upper()
+    assert visited == [REAL_ACTIVITIES_URL, travel]
+    assert site.facts()["skipped"] == {"another_address": 1} and not site.list_is_whole()
+    note, = site.facts()["each_skipped"]
+    assert note["forms"]["energy_host_form"] and not note["forms"]["energy_path_form"]
+    assert note["forms"]["path_ends_with_separator"]
+
+
+def test_a_failure_file_tells_a_slash_at_the_end_and_names_that_are_not_letters_only(tmp_path):
+    """What the travel redirect's record in a tester's file did not tell."""
+    class Tab:
+        opened = False
+
+    site.reset()
+    try:
+        path = "https://zzzzzzzzz.check24.de/zzzzzzz/zzzz/zzzzzzz/" + contract_id(1)
+        for product, link in (("Reise", path + "?zorvex1=7"), ("Strom", path + "//?quilled=7"),
+                              ("Internet", path)):
+            site._note_skipped(Tab(), activity(1, key="x", label=product), "another_address", link)
+        written = failure.write_failure(str(tmp_path), "all", "read every contract",
+                                        "some were passed over", provider="CHECK24", say=lambda *a: None,
+                                        extra=site.facts())
+        text = Path(written).read_text(encoding="utf-8")
+        forms = [note["forms"] for note in json.loads(text)["extra"]["each_skipped"]]
+        assert [form["path_ends_with_separator"] for form in forms] == [False, True, False]
+        assert [form.get("query_names_letters") for form in forms] == [False, True, None]
+        for private in ("zorvex", "quilled", contract_id(1)):
+            assert private not in text
+    finally:
+        site.reset()
 
 
 def test_a_document_shaped_address_with_an_action_is_left(monkeypatch):
