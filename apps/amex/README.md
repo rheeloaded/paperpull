@@ -154,11 +154,10 @@ On an ending two cards share, the run tells the card on show by its whole
 label, its name as well as its digits, and chooses a card only by its option's
 own id in the switcher. If that id is gone it stops rather than pick a card by
 its digits. Two cards that share an ending and are both left in still stop the
-run. When every card before it is left out and the card to read shares its
-ending with one of them and is already on show, it cannot be reached through a
-switch, so the run stops and asks you to choose any other card in the switcher
-yourself and run again. A run that stopped partway can leave the card left
-out's list under it, and both PDFs name the same digits. A setting that leaves
+run. When every card before it is left out and the card to read is already
+on show, it cannot be reached through a switch, so the run stops and asks you
+to choose any other card in the switcher yourself and run again. A run that
+stopped partway can leave the list of a card left out under it. A setting that leaves
 out every card stops the run too. For anyone whose endings all differ nothing
 changes.
 

@@ -1734,9 +1734,10 @@ def test_part_of_a_name_leaves_no_card_out(switcher_run, tmp_path):
 
 
 def test_a_card_with_its_own_ending_left_out_is_never_pressed(switcher_run, tmp_path):
-    out, pressed, captures = switcher_run([A, B], settings={"leave_out_cards": ["Bravo Card"]})
+    # Bravo on show, so Alpha is reached through a switch.
+    out, pressed, captures = switcher_run([B, A], settings={"leave_out_cards": ["Bravo Card"]})
     assert panel_reads(out)["stopped"] == 0, out
-    assert 1 not in pressed and 1 not in captures
+    assert 0 not in pressed and 0 not in captures
     assert {r["account"] for r in saved(tmp_path).values()} == {"Alpha Card (11111)"}
     assert "Left out by leave_out_cards: Bravo Card (22222)." in out
 
@@ -1934,13 +1935,15 @@ def test_the_one_card_left_in_already_on_show_with_its_twin_left_out_stops(switc
     assert saved(tmp_path) == {}
 
 
-def test_a_card_with_its_own_ending_on_show_is_read_with_the_others_left_out(switcher_run,
-                                                                            tmp_path):
-    # Its PDF names digits no card left out has, so the PDF check holds it.
+def test_a_card_with_its_own_ending_on_show_with_the_others_left_out_stops_too(switcher_run,
+                                                                               tmp_path):
+    # The PDF check would refuse the other card's PDF, but its rows would be
+    # listed as this card's and its PDF downloaded, so it is not read either.
     out, pressed, captures = switcher_run([B, CORPORATE, A], settings={
         "leave_out_cards": ["Corporate Card", "Alpha Card"]})
-    assert panel_reads(out)["stopped"] == 0, out
-    assert captures == [0], (pressed, captures)
+    assert panel_reads(out)["stopped"] == 1, out
+    assert "Choose any other card in the card switcher yourself" in folded(out)
+    assert not pressed and not captures
 
 
 @pytest.mark.parametrize("unread", [[], None], ids=["no-switcher", "switcher-unread"])

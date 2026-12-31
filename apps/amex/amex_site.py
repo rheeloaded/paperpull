@@ -802,11 +802,6 @@ def _shared_endings(page) -> set:
     return _SHARED_ENDINGS.get(id(page), set())
 
 
-def ending_is_shared(page, card: dict) -> bool:
-    """Whether another card in the switcher ends in `card`'s digits."""
-    return bool(card.get("digits")) and card["digits"] in _shared_endings(page)
-
-
 def has_numberless_option(page) -> bool:
     return id(page) in _NUMBERLESS_SWITCHERS
 

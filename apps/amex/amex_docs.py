@@ -541,12 +541,12 @@ class App:
                     self.stats["skipped_without_number"] += 1
                     self.stats["manual_review"] += 1
                     continue
-                if self._cards_left_out and not switched_once \
-                        and site.ending_is_shared(page, card) and site.shows_card(page, card):
+                if self._cards_left_out and not switched_once and site.shows_card(page, card):
                     # Every card before it was left out, so this one would be
                     # read with no switch, and a run that stopped can leave the
-                    # list of the card left out that shares its ending under
-                    # it, whose PDF names the same digits. The card left out is
+                    # list of a card left out under it. On a shared ending its
+                    # PDF names the same digits, and on any ending its rows
+                    # would be listed as this card's and its PDF downloaded. The card left out is
                     # never pressed, so the person makes the switch.
                     log.info("the one card to read is on show with no card to switch through")
                     raise pressing.Stop("switch card", "no card to switch through", [
