@@ -502,12 +502,14 @@ class App:
             raise pressing.no_answer("read the card switcher", "the card options did not show",
                                      "The card switcher could not be read, and this archive "
                                      "holds statements filed by card.")
+        if not cards and site.shows_left_out_card(page, leave_out):
+            # No switcher shows, or none could be read, and the card on show
+            # may be one left out, so it is not read as the one card.
+            raise pressing.no_answer(
+                "read the card switcher", "the card options did not show",
+                "The card switcher could not be read, and the card on show may be one "
+                "leave_out_cards names, so it was not read.")
         if cards is None:
-            if site.shows_left_out_card(page, leave_out):
-                raise pressing.no_answer(
-                    "read the card switcher", "the card options did not show",
-                    "The card switcher could not be read, and the card on show may be one "
-                    "leave_out_cards names, so it was not read.")
             self._only_the_card_on_show(page)
             cards = []
         if cards and all(c.get("left_out") for c in cards):
@@ -524,6 +526,7 @@ class App:
             # certain. So no card is read on the switcher's word, and each is
             # reached through a real switch and its waits, the one on show last.
             cards = site.card_on_show_last(page, cards)
+            switched_once = False
             for card in cards:
                 if card.get("left_out"):
                     # Never pressed, and said in the summary. It is the
@@ -538,10 +541,25 @@ class App:
                     self.stats["skipped_without_number"] += 1
                     self.stats["manual_review"] += 1
                     continue
+                if self._cards_left_out and not switched_once \
+                        and site.ending_is_shared(page, card) and site.shows_card(page, card):
+                    # Every card before it was left out, so this one would be
+                    # read with no switch, and a run that stopped can leave the
+                    # list of the card left out that shares its ending under
+                    # it, whose PDF names the same digits. The card left out is
+                    # never pressed, so the person makes the switch.
+                    log.info("the one card to read is on show with no card to switch through")
+                    raise pressing.Stop("switch card", "no card to switch through", [
+                        f"{card['label']} is already on show, and every card read before it is "
+                        "left out by leave_out_cards, so it could not be reached through a switch, "
+                        "and the list on show may still be another card's.",
+                        "Choose any other card in the card switcher yourself, wait for its "
+                        "statements to show, then run this again.", "Nothing was pressed."])
                 switched = site.select_card(page, card)
                 if card.get("turned_off"):
                     self._leave_card(card["label"])
                     continue
+                switched_once = switched_once or bool(switched)
                 if not switched:
                     raise pressing.no_answer("switch card", "the card did not switch",
                                              f"{card.get('label', 'A card')} could not be chosen in the card "
@@ -1026,10 +1044,12 @@ class App:
         docs = self._select(limit=self.config.get("pilot_count", 5))
         if not docs:
             print("\nNo documents in scope to pilot. Run --diagnose.")
+            self._say_cards_left()
             return
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
         self._pilot_report(docs)
+        self._say_cards_left()
 
     def _pilot_report(self, docs: List[Document]):
         print("\n" + "=" * 70)
@@ -1096,6 +1116,7 @@ class App:
         # (paperpull_core.listing).
         docs, waiting = listing.resume_batch(self, select=self._select)
         listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting)
+        self._say_cards_left()
 
 
     def cmd_rename(self):
@@ -1420,7 +1441,8 @@ def main(argv=None):
             app.cmd_login()
         elif args.discover:
             app.stats["mode"] = "discover"
-            app._leave_out()
+            # The shared census runs main on a stand-in app without it.
+            getattr(app, "_leave_out", list)()
             app.cmd_discover()
         elif args.pilot:
             app.cmd_pilot()

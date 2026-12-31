@@ -1921,3 +1921,45 @@ def test_a_hidden_first_copy_of_a_card_option_is_passed_over_for_the_one_that_sh
     finally:
         site._SHARED_ENDINGS.pop(id(page), None)
     assert pressed == [shown]
+
+
+def test_the_one_card_left_in_already_on_show_with_its_twin_left_out_stops(switcher_run, tmp_path):
+    # A run that stopped can leave the switcher on Alpha with the corporate
+    # card's list still under it, and both PDFs name 11111, so Alpha is never
+    # read with no switch made.
+    out, pressed, captures = switcher_run([A, CORPORATE], settings=LEAVE_OUT_CORPORATE)
+    assert panel_reads(out)["stopped"] == 1, out
+    assert "Choose any other card in the card switcher yourself" in folded(out)
+    assert not pressed and not captures
+    assert saved(tmp_path) == {}
+
+
+def test_a_card_with_its_own_ending_on_show_is_read_with_the_others_left_out(switcher_run,
+                                                                            tmp_path):
+    # Its PDF names digits no card left out has, so the PDF check holds it.
+    out, pressed, captures = switcher_run([B, CORPORATE, A], settings={
+        "leave_out_cards": ["Corporate Card", "Alpha Card"]})
+    assert panel_reads(out)["stopped"] == 0, out
+    assert captures == [0], (pressed, captures)
+
+
+@pytest.mark.parametrize("unread", [[], None], ids=["no-switcher", "switcher-unread"])
+def test_a_first_run_with_no_switcher_never_reads_a_card_left_out(switcher_run, tmp_path,
+                                                                  monkeypatch, unread):
+    monkeypatch.setattr(site, "list_cards", lambda page, leave_out=(): unread)
+    out, pressed, captures = switcher_run([CORPORATE], settings=LEAVE_OUT_CORPORATE)
+    assert panel_reads(out)["stopped"] == 1, out
+    assert "may be one leave_out_cards names" in folded(out)
+    assert not pressed and not captures
+
+
+@pytest.mark.parametrize("command", [("--pilot",), ("--resume",)], ids=["pilot", "resume"])
+def test_pilot_and_resume_name_the_cards_left_out_at_the_end(switcher_run, tmp_path, command):
+    # Resume reads no list, so it names the card whose records it passed over.
+    resume = command == ("--resume",)
+    out, pressed, captures = switcher_run([A, CORPORATE] if resume else [CORPORATE, A, B],
+                                          settings=LEAVE_OUT_CORPORATE, resume=resume,
+                                          command=command)
+    assert panel_reads(out)["stopped"] == 0, out
+    tail = out.rsplit("PAPERPULL_RUN_RESULT", 1)[0].strip().splitlines()[-6:]
+    assert "Left out by leave_out_cards: Corporate Card (11111)." in tail, out

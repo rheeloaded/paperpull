@@ -143,7 +143,8 @@ in this app's `config.json`, as the switcher shows it, for example
 letter case, extra spaces and the ® and ™ signs do not matter. A card left out
 is never pressed, its statements are not read, any of its records an earlier
 list holds are not downloaded, and it is named at the end of the run and in
-`run-summary.txt`. Leaving a card out is your choice, so the list still counts
+`run-summary.txt`. Resume reads no list, so it names the cards left out whose
+records it passed over. Leaving a card out is your choice, so the list still counts
 as whole. Empty, `[]`, leaves no card out, as before. Anything but a list of
 names stops the run before the browser is asked anything. The setting can
 leave out a card with its own ending too. It is in `config.json` only, and
@@ -153,7 +154,13 @@ On an ending two cards share, the run tells the card on show by its whole
 label, its name as well as its digits, and chooses a card only by its option's
 own id in the switcher. If that id is gone it stops rather than pick a card by
 its digits. Two cards that share an ending and are both left in still stop the
-run. For anyone whose endings all differ nothing changes.
+run. When every card before it is left out and the card to read shares its
+ending with one of them and is already on show, it cannot be reached through a
+switch, so the run stops and asks you to choose any other card in the switcher
+yourself and run again. A run that stopped partway can leave the card left
+out's list under it, and both PDFs name the same digits. A setting that leaves
+out every card stops the run too. For anyone whose endings all differ nothing
+changes.
 
 ## If a site change breaks it
 
