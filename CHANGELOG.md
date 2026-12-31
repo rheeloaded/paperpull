@@ -131,7 +131,7 @@ All notable changes to PaperPull are recorded here. Versioning follows
   `default_start_date`, the run still paged through the rest of that year's
   orders and left each one out. It now stops after the first page whose orders
   are all dated before it. A page with an order whose date could not be read
-  is paged past as before, and the run finds the same orders. Without a start
+  is paged past as before, and the run finds the same orders in your date range. Without a start
   date, a pilot still reads the whole list first.
 
 ## [0.83.0] - 2026-12-27
