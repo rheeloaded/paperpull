@@ -518,14 +518,32 @@ def test_a_receipt_answer_that_is_not_a_known_no_data_stops_the_list(answer):
     assert "no_receipt" not in site._RUN
 
 
+def test_an_invoice_answer_that_succeeds_with_an_empty_object_is_no_invoices():
+    """An order with no seller invoice can answer data that is an empty
+    object rather than an empty list (issue #495). Its receipt is listed,
+    and the other orders keep their papers."""
+    usual = site.collect_download_docs(Page())
+    page = Page()
+    page.invoice_answer[SAME_DAY] = {"succeeded": True, "data": {}}
+    docs = site.collect_download_docs(page)
+    assert [d.title.split(":")[0] for d in by_number(docs)[SAME_DAY]] == [f"AliExpress Receipt {SAME_DAY}"]
+    assert ([d for d in docs if d.number != SAME_DAY]
+            == [d for d in usual if d.number != SAME_DAY])
+    assert len(docs) == len(usual) - 1
+    assert site._RUN["pending_invoices"] == site._RUN["other_kinds"] == 0
+
+
 @pytest.mark.parametrize("answer", [
     {"succeeded": True},
     {"succeeded": True, "data": None},
-    {"succeeded": True, "data": {}},
+    {"succeeded": True, "data": {"orderId": OLD}},
     {"succeeded": True, "data": {"invoiceInfoDTOList": None}},
     {"succeeded": False, "data": {"invoiceInfoDTOList": []}},
     {"data": {"invoiceInfoDTOList": []}},
-], ids=["no-data", "data-none", "no-list", "list-none", "failed", "no-succeeded"])
+    {"succeeded": False, "data": {}},
+    {"data": {}},
+], ids=["no-data", "data-none", "other-data-no-list", "list-none", "failed", "no-succeeded",
+        "failed-empty", "no-succeeded-empty"])
 def test_an_invoice_list_that_is_not_a_known_empty_list_stops_the_list(answer):
     page = Page()
     page.invoice_answer[OLD] = answer

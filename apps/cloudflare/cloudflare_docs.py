@@ -27,7 +27,7 @@ import cloudflare_site as site
 from paperpull_core.models import State
 from paperpull_core.keys import account_component as _account_component
 from paperpull_core.keys import migrate_account_keys as _migrate_account_keys
-from paperpull_core.words import shape_tree, words_for, write_shaped
+from paperpull_core.words import Fixed, shape_tree, words_for, write_shaped
 from storage import (CsvFile, DOCUMENT_INDEX_COLUMNS, JsonStore, Paths,
                      atomic_write_text, build_pdf_filename, load_config,
                      now_iso, sanitize_component, unique_path)
@@ -359,7 +359,8 @@ class App:
         except site.ListStopped as stop:
             self.write_failure("read the invoice list", "the invoice list did not answer",
                                stop=stop)
-            print(f"Cloudflare invoice discovery stopped. {stop}")
+            print(f"Cloudflare invoice discovery stopped ({failure.list_code(stop)}).")
+            self._say_next_step(stop)
             raise SystemExit(0)
         for r in docs:
             n_new += self._record_rawdoc(r, site.BILLING_URL)
@@ -509,13 +510,16 @@ class App:
                 self.stats["failed"] += 1
             self._delay()
 
+    def _say_next_step(self, stop) -> None:
+        print(site.next_step(stop))
+
     def list_changed(self, stop) -> None:
         """Leave the invoice pending when the list or session needs attention."""
         log.info("Cloudflare invoice download stopped before the selected document was saved")
         self.write_failure("read the invoices list again", "the invoices list did not answer",
                            stop=stop)
         listing.read_again_stopped(self, (
-            f"Cloudflare invoice download stopped. {stop}"))
+            f"Cloudflare invoice download stopped ({failure.list_code(stop)}). {site.next_step(stop)}"))
 
     # What a refusal of download_bill is recorded and said as, by
     # site.last_refusal(): the record's note, the failure file's step and
@@ -814,7 +818,7 @@ class App:
         # Which check stopped the list, in this app's own words, and the
         # HTTP status of the answer that stopped it, never the answer (#297).
         if isinstance(stop, site.ListStopped):
-            extra["list_stop"] = {"kind": stop.kind, "status": stop.status}
+            extra["list_stop"] = {"kind": Fixed(failure.list_code(stop)), "status": stop.status}
         extra = extra or None
         # A checkpoint at the moment it gave up. It is also what makes the
         # journal when nothing had written to it yet, and every tester file

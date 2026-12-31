@@ -1612,7 +1612,8 @@ def test_a_list_that_stopped_partway_is_kept_and_never_called_whole(tmp_path):
     assert stop.value.code == 1
     assert len(app.discovery.data) == 2
     assert listing.last(app) != listing.COMPLETE
-    assert "First Horizon statement list stopped partway" in said.getvalue()
+    assert ("First Horizon statement list stopped partway "
+            "(an accounts cards do not match its documents answer)") in said.getvalue()
 
 
 def key_of(app, doc_id):
@@ -1623,8 +1624,21 @@ def without_times(records):
     return {k: {f: v for f, v in r.items() if f != "updated_at"} for k, r in records.items()}
 
 
+def reasons_kept(monkeypatch):
+    """The fixed words of every list stop raised from here on, which the run
+    says in place of the stop's own text."""
+    reasons, made = [], site.ListStopped.__init__
+
+    def init(self, why="", docs=None, *, code=""):
+        reasons.append(code)
+        made(self, why, docs, code=code)
+    monkeypatch.setattr(site.ListStopped, "__init__", init)
+    return reasons
+
+
 @pytest.mark.parametrize("held_by", ["discovery", "progress"])
-def test_an_id_seen_again_under_another_date_stops_the_list_and_keeps_its_record(tmp_path, held_by):
+def test_an_id_seen_again_under_another_date_stops_the_list_and_keeps_its_record(
+        tmp_path, monkeypatch, held_by):
     """The record's key holds no date. Were the bank's statement id a place
     in its list rather than the statement's own, a new statement would come
     with an old one's id and be skipped as done. The list stops instead,
@@ -1647,10 +1661,12 @@ def test_an_id_seen_again_under_another_date_stops_the_list_and_keeps_its_record
     # The id moves on to a new statement, and the one it named is gone.
     bank.accounts[0]["statements"] = [("2026-10-16", DOC1), ("2026-08-15", DOC2)]
     app.write_failure = lambda *a, **k: None
+    reasons = reasons_kept(monkeypatch)
     with redirect_stdout(io.StringIO()) as said, pytest.raises(SystemExit) as stop:
         app.cmd_discover()
     assert stop.value.code == 1
-    assert "one statement id under two dates" in said.getvalue()
+    assert "one statement id under two dates" in reasons[-1]
+    assert "stopped partway (%s)." % reasons[-1] in said.getvalue()
     assert (app.discovery.data, app.progress.data) == before
     assert listing.last(app) != listing.COMPLETE
     for w in (ACCT1, DOC1):
@@ -1690,17 +1706,19 @@ def test_a_record_kept_with_no_date_is_given_the_listed_one(tmp_path):
     assert listing.last(app) == listing.COMPLETE
 
 
-def test_an_account_listing_one_id_twice_stops_discovery(tmp_path):
+def test_an_account_listing_one_id_twice_stops_discovery(tmp_path, monkeypatch):
     """What the accounts walked before it listed is kept."""
     from paperpull_core import listing
     app = make_app(tmp_path, "--discover")
     bank = Bank([acct2(), acct1(statements=[("2026-09-16", DOC1), ("2026-08-15", DOC1)])])
     wire(app, bank, tmp_path)
     app.write_failure = lambda *a, **k: None
+    reasons = reasons_kept(monkeypatch)
     with redirect_stdout(io.StringIO()) as said, pytest.raises(SystemExit) as stop:
         app.cmd_discover()
     assert stop.value.code == 1
-    assert "carry one id" in said.getvalue()
+    assert "carry one id" in reasons[-1]
+    assert "stopped partway (%s)." % reasons[-1] in said.getvalue()
     assert {r["document_id"] for r in app.discovery.data.values()} == {DOC3, DOC4}
     assert listing.last(app) != listing.COMPLETE
 

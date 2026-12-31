@@ -157,6 +157,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from paperpull_core import shared_folder
 from paperpull_core import pdf_reader
+from paperpull_core import failure
 from paperpull_core import intake
 from paperpull_core import pressing
 from paperpull_core import redirects
@@ -405,11 +406,16 @@ class SessionExpired(Exception):
 class ListStopped(Exception):
     """The list has a part this could not read, so what was read is not all
     of it. `docs` holds what was read before it stopped. Its words are this
-    module's own, never the page's."""
+    module's own, never the page's.
 
-    def __init__(self, why: str, docs=None):
-        super().__init__(why)
+    `code` names the check that stopped it, in fixed words of this file's own
+    and never the page's, for the run to say and a failure file to carry
+    (failure.list_code)."""
+
+    def __init__(self, why: str = "", docs=None, *, code: str = ""):
+        super().__init__(why or code)
         self.docs = list(docs or [])
+        self.code = code
 
 
 def _tidy(name) -> str:
@@ -855,15 +861,16 @@ def _json_of(response, what: str):
     try:
         body = intake.body(response)
     except Exception as e:
-        raise ListStopped("the %s answer could not be read (%s)" % (what, type(e).__name__))
+        raise ListStopped("the %s answer could not be read (%s)" % (what, type(e).__name__),
+                          code="the %s answer could not be read" % what)
     if _ctype(response).startswith("text/html") or body.lstrip()[:1] == b"<":
         raise SessionExpired("the %s answer was a page" % what)
     if _status(response) != 200:
-        raise ListStopped("the %s answer was not 200" % what)
+        raise ListStopped("the %s answer was not 200" % what, code="the %s answer was not ok" % what)
     try:
         return whole_json(json.loads(body.decode("utf-8")))
     except (ValueError, UnicodeDecodeError):
-        raise ListStopped("the %s answer was not JSON" % what)
+        raise ListStopped("the %s answer was not JSON" % what, code="the %s answer was not json" % what)
 
 
 # What a statements answer holds, all of it. The live answer held these two
@@ -879,29 +886,30 @@ def statements_of(got) -> List[Statement]:
     with a statementId of the expected shape and a calendar date, and no id
     or date twice, or the list stops."""
     if not isinstance(got, dict) or not isinstance(got.get("statements"), list):
-        raise ListStopped("the statements answer is not the expected shape")
+        raise ListStopped(code="the statements answer is not the expected shape")
     entries = got["statements"]
     _guard_words([e.get("statementId") for e in entries if isinstance(e, dict)])
     if set(got) - LIST_KEYS:
         raise ListStopped("the statements answer holds more than its list and its count, which "
-                          "may say there are more statements, so it is not read as the whole list")
+                          "may say there are more statements, so it is not read as the whole list",
+                          code="the statements answer holds more than its list")
     count = got.get("count")
     if isinstance(count, bool) or not isinstance(count, int) or count != len(entries):
-        raise ListStopped("the statements answer's count is not its list")
+        raise ListStopped(code="the statements answer's count is not its list")
     out: List[Statement] = []
     for e in entries:
         if not isinstance(e, dict):
-            raise ListStopped("a statement could not be read")
+            raise ListStopped(code="a statement could not be read")
         sid = e.get("statementId")
         if not isinstance(sid, str) or not STATEMENT_ID_RE.fullmatch(sid) or set(sid) == {"-"}:
-            raise ListStopped("a statement's id is not one this can read")
+            raise ListStopped(code="a statement's id is not one this can read")
         iso = statement_date(e.get("date"))
         if not iso:
-            raise ListStopped("a statement's date is not a calendar date")
+            raise ListStopped(code="a statement's date is not a calendar date")
         if any(s.date == iso for s in out):
-            raise ListStopped("two statements carry one date")
+            raise ListStopped(code="two statements carry one date")
         if any(s.statement_id == sid for s in out):
-            raise ListStopped("two statements carry one id")
+            raise ListStopped(code="two statements carry one id")
         out.append(Statement(iso, sid))
     return out
 
@@ -910,7 +918,7 @@ def read_list(response, card_id: str) -> List[Statement]:
     """The statements of the list answer the page got, for `card_id`."""
     got_card = list_card_id(response.url)
     if not got_card or got_card != card_id:
-        raise ListStopped("the statements answer is for another card")
+        raise ListStopped(code="the statements answer is for another card")
     return statements_of(_json_of(response, "statements"))
 
 
@@ -920,17 +928,17 @@ def read_details(response, card_id: str, statement: Statement) -> str:
     statement's id and date, or the run stops."""
     got_card, got_sid = details_ids(response.url)
     if got_card != card_id or got_sid != statement.statement_id:
-        raise ListStopped("the details answer is for another statement")
+        raise ListStopped(code="the details answer is for another statement")
     got = _json_of(response, "details")
     if not isinstance(got, dict):
-        raise ListStopped("the details answer is not the expected shape")
+        raise ListStopped(code="the details answer is not the expected shape")
     url = got.get("downloadUrl")
     _guard_address(url)
     if got.get("statementId") != statement.statement_id \
             or statement_date(got.get("date")) != statement.date:
-        raise ListStopped("the details answer names another statement")
+        raise ListStopped(code="the details answer names another statement")
     if not isinstance(url, str) or not url.strip():
-        raise ListStopped("the details answer holds no address")
+        raise ListStopped(code="the details answer holds no address")
     return url
 
 
@@ -1096,9 +1104,10 @@ def _read(page) -> dict:
     try:
         state = page.evaluate(_STATE_JS)
     except Exception as e:
-        raise ListStopped("the wallet could not be read (%s)" % type(e).__name__)
+        raise ListStopped("the wallet could not be read (%s)" % type(e).__name__,
+                          code="the wallet could not be read")
     if not isinstance(state, dict):
-        raise ListStopped("the wallet could not be read")
+        raise ListStopped(code="the wallet could not be read")
     _guard_state(state)
     return state
 
@@ -1165,7 +1174,8 @@ def _no_pager(state: dict) -> None:
     on a part of the list, and nothing would say so."""
     if state.get("pagers"):
         raise ListStopped("the statements sheet shows a control for more or older statements, "
-                          "so what it shows may be only a part of the list")
+                          "so what it shows may be only a part of the list",
+                          code="the sheet shows a control for more statements")
 
 
 def sheet_dates(state: dict) -> Optional[List[str]]:
@@ -1211,26 +1221,28 @@ def _press(page, locator, *, what: str, guard, step: str, run: Run,
     Anything else the core raises (covered, unreadable) still stops the
     run."""
     if guard not in PRESS_GUARDS:
-        raise ListStopped("a press was asked for with no guard of this app's own")
+        raise ListStopped(code="a press was asked for with no guard of this app's own")
     if not run.staged:
-        raise ListStopped("the browser's download folder could not be set, so nothing is pressed")
+        raise ListStopped("the browser's download folder could not be set, so nothing is pressed",
+                          code="the download folder could not be set")
     check_signed_in(page)
     try:
         if locator.count() != 1 or not locator.is_visible():
-            raise ListStopped("%s is not one control on the page" % what)
+            raise ListStopped("%s is not one control on the page" % what, code="%s is not one control" % what)
     except ListStopped:
         raise
     except Exception as e:
-        raise ListStopped("%s could not be read (%s)" % (what, type(e).__name__))
+        raise ListStopped("%s could not be read (%s)" % (what, type(e).__name__),
+                          code="%s could not be read" % what)
     labels = _labels_of(locator)
     ok = bool(labels) and all(guard(t) if expect is None else guard(t, expect) for t in labels)
     if not ok:
-        raise ListStopped("the guard refused %s" % what)
+        raise ListStopped("the guard refused %s" % what, code="the guard refused %s" % what)
     try:
         pressing.click(page, locator, css=pressing.BUTTONS, what=what, words=_words(), step=step)
     except pressing.TurnedOff:
         if not leave_if_off:
-            raise ListStopped("%s is turned off on the page" % what)
+            raise ListStopped("%s is turned off on the page" % what, code="%s is turned off" % what)
         log.info("%s is turned off on the page, and nothing was pressed", what)
         return False
     check_signed_in(page)
@@ -1279,13 +1291,14 @@ def _open(page, run: Run) -> Tuple[str, str, Tuple[int, int]]:
     except Exception as e:
         log.info("opening the wallet failed (%s)", type(e).__name__)
         check_signed_in(page)
-        raise ListStopped("the wallet did not open")
+        raise ListStopped(code="the wallet did not open")
     check_signed_in(page)
     if not is_wallet_url(page.url or ""):
-        raise ListStopped("the wallet settled off its own address")
+        raise ListStopped(code="the wallet settled off its own address")
     state = _wait_for(page, run, _wallet_ready, READY_WAIT_MS)
     if state is None:
-        raise ListStopped("the wallet does not show one Bilt Card with its balance summary")
+        raise ListStopped("the wallet does not show one Bilt Card with its balance summary",
+                          code="the wallet does not show one card with its summary")
     card_id, last4 = card_of(state)
     return card_id, last4, mark
 
@@ -1303,7 +1316,7 @@ def read_listing(page, run: Optional[Run] = None) -> Listing:
     _press(page, _button(page, SUMMARY_LABEL), what="the balance summary button",
            guard=is_balance_summary, step="open the balance summary", run=run)
     if _wait_for(page, run, lambda s: len(_shown(s.get("openers"))) == 1, LIST_WAIT_MS) is None:
-        raise ListStopped("the balance summary did not show View statements")
+        raise ListStopped(code="the balance summary did not show View statements")
     _press(page, _view_statements(page), what="View statements",
            guard=is_view_statements, step="open the statements", run=run)
     got: dict = {}
@@ -1312,7 +1325,7 @@ def read_listing(page, run: Optional[Run] = None) -> Listing:
         _no_pager(state)
         answers = run.watch.lists_since(mark, page)
         if len(answers) > 1:
-            raise ListStopped("the page asked for the statements more than once")
+            raise ListStopped(code="the page asked for the statements more than once")
         if not answers:
             return False
         if "statements" not in got:
@@ -1321,12 +1334,12 @@ def read_listing(page, run: Optional[Run] = None) -> Listing:
 
     if _wait_for(page, run, ready, LIST_WAIT_MS) is None:
         if not run.watch.lists_since(mark, page):
-            raise ListStopped("no statements answer came")
-        raise ListStopped("the sheet's statements do not match the statements answer")
+            raise ListStopped(code="no statements answer came")
+        raise ListStopped(code="the sheet's statements do not match the statements answer")
     _settle(page, run)
     state = _read(page)
     if not ready(state) or card_of(state) != (card_id, last4):
-        raise ListStopped("the statements changed while the list was read")
+        raise ListStopped(code="the statements changed while the list was read")
     return Listing(card_id, last4, list(got["statements"]))
 
 
@@ -1623,7 +1636,7 @@ def _catch_statement(page, run: Run, target: Target, out_path: Path,
     _still_on_bilt(page)
     why = bind(data, target, out_path, trace, own_files)
     if why:
-        log.info("the PDF of the statement dated %s was not kept: %s", target.date, why)
+        log.info("the PDF of a statement was not kept: %s", why)
         raise _stop("The statement's PDF was not kept, since %s." % why, "the pdf is not this statement")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     shared_folder.write_bytes(out_path, data)
@@ -1883,7 +1896,7 @@ def _page_stopped(stop: ListStopped) -> pressing.Stop:
     Its words are this app's own, never the page's. An opener may have been
     pressed on the way, so it counts as a stop after a press."""
     return pressing.Stop("find the statement", "the statements list stopped", [
-        "The statements list stopped before this statement was saved, since %s." % stop,
+        "The statements list stopped before this statement was saved (%s)." % failure.list_code(stop),
         "Nothing more was pressed, and the run stops here rather than meet the same page "
         "for the next statement."], after_a_press=True, list_unread=True)
 

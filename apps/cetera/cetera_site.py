@@ -425,11 +425,16 @@ class RawDoc:
 
 class ListStopped(Exception):
     """The list has a part this could not read, so what was read is not all
-    of it. `docs` holds what was read before it stopped."""
+    of it. `docs` holds what was read before it stopped.
 
-    def __init__(self, why: str, docs=None):
-        super().__init__(why)
+    `code` names the check that stopped it, in fixed words of this file's own
+    and never the page's, for the run to say and a failure file to carry
+    (failure.list_code)."""
+
+    def __init__(self, why: str = "", docs=None, *, code: str = ""):
+        super().__init__(why or code)
         self.docs = list(docs or [])
+        self.code = code
 
 
 @dataclass
@@ -510,16 +515,17 @@ def _open(page, timeout_ms: int = 45000) -> _Session:
     if looks_signed_out(page):
         raise SessionExpired("the portal showed its sign-in page")
     if not got:
-        raise ListStopped("Statements & Notices did not ask for its statements")
+        raise ListStopped(code="Statements & Notices did not ask for its statements")
     if not _settled_here(page):
-        raise ListStopped("Statements & Notices settled off its own address")
+        raise ListStopped(code="Statements & Notices settled off its own address")
     req = got[0]
     try:
         headers = {k: v for k, v in req.all_headers().items() if k.lower() in _CARRIED_HEADERS and v}
     except Exception as e:
-        raise ListStopped(f"the page's own request could not be read ({type(e).__name__})")
+        raise ListStopped(f"the page's own request could not be read ({type(e).__name__})",
+                          code="the pages own request could not be read")
     if not headers.get("authorization"):
-        raise ListStopped("the page's own statements request carried no authorization")
+        raise ListStopped(code="the page's own statements request carried no authorization")
     accounts = _accounts_of(req.method, req.url, req.post_data)
     _keep_private([_ACCOUNT_NUM_RE.fullmatch(a["accountNum"]).group(1) for a in accounts]
                   + [str(a["accountId"]) for a in accounts])
@@ -552,11 +558,12 @@ def _ask(page, session: _Session, url: str, body) -> dict:
     try:
         got = intake.evaluate(page, _ASK_JS, [url, method, session.headers, body], limit=MAX_LIST_BYTES) or {}
     except intake.TooLarge:
-        raise ListStopped("a document list is larger than any history")
+        raise ListStopped(code="a document list is larger than any history")
     if got.get("redirected") or got.get("status") in (401, 403):
         raise SessionExpired("the portal refused the session")
     if got.get("status") != 200 or not isinstance(got.get("data"), dict):
-        raise ListStopped(f"a document list was answered with {got.get('status')}")
+        raise ListStopped(f"a document list was answered with {got.get('status')}",
+                          code="a document list was not answered ok")
     return got["data"]
 
 
@@ -564,7 +571,7 @@ def _total(answer) -> int:
     try:
         return int(str(answer.get("totalItems")))
     except (TypeError, ValueError):
-        raise ListStopped("a document list does not say how many it holds")
+        raise ListStopped(code="a document list does not say how many it holds")
 
 
 def _ask_statements(page, session: _Session) -> Tuple[list, int]:
@@ -577,18 +584,19 @@ def _ask_statements(page, session: _Session) -> Tuple[list, int]:
         total = _total(answer) if total is None else total
         part = answer.get("statementData")
         if not isinstance(part, list):
-            raise ListStopped("the statement list holds no statements")
+            raise ListStopped(code="the statement list holds no statements")
         rows += part
         if not part or len(rows) >= total:
             return rows, total
-    raise ListStopped(f"the statement list runs past {MAX_PAGES} pages")
+    raise ListStopped(f"the statement list runs past {MAX_PAGES} pages",
+                      code="the statement list runs past the page limit")
 
 
 def _ask_reports(page, session: _Session) -> Tuple[list, int]:
     answer = _ask(page, session, QPR_LIST_URL, None)
     rows = answer.get("statementData")
     if not isinstance(rows, list):
-        raise ListStopped("the report list holds no reports")
+        raise ListStopped(code="the report list holds no reports")
     return rows, _total(answer)
 
 
@@ -610,19 +618,19 @@ def statements_of(rows, total: int, accounts=None) -> List[RawDoc]:
     ids = set()
     for r in rows or []:
         if not isinstance(r, dict):
-            raise ListStopped("a statement is not an object", docs)
+            raise ListStopped(code="a statement is not an object", docs=docs)
         acct = str(r.get("accountNum") or "")
         m = _ACCOUNT_NUM_RE.fullmatch(acct)
         if not m or (known is not None and acct not in known):
-            raise ListStopped("a statement's account is not one the page asked for", docs)
+            raise ListStopped(code="a statement's account is not one the page asked for", docs=docs)
         sid = str(r.get("statementId") or "")
         if not STATEMENT_ID_RE.fullmatch(sid):
-            raise ListStopped("a statement's id is not one this can read", docs)
+            raise ListStopped(code="a statement's id is not one this can read", docs=docs)
         if sid in ids:
-            raise ListStopped("two statements carry one id", docs)
+            raise ListStopped(code="two statements carry one id", docs=docs)
         iso = statement_date(r.get("statementDateFormated"))
         if not iso:
-            raise ListStopped("a statement's date is not a calendar date", docs)
+            raise ListStopped(code="a statement's date is not a calendar date", docs=docs)
         ids.add(sid)
         doc_id = f"statement-{m.group(1)}-{iso.replace('-', '')}"
         name = statement_name(r.get("statementName"))
@@ -631,10 +639,11 @@ def statements_of(rows, total: int, accounts=None) -> List[RawDoc]:
                            row_index=len(docs), kind="statement", document_id=doc_id,
                            statement_id=sid))
     if len(docs) != total:
-        raise ListStopped(f"the statement list read {len(docs)} of the {total} it holds", docs)
+        raise ListStopped(f"the statement list read {len(docs)} of the {total} it holds", docs,
+                          code="the statement list read fewer than it holds")
     if not docs:
         raise ListStopped("the statement list holds no statements, and a history with none "
-                          "has not been seen")
+                          "has not been seen", code="the statement list holds none")
     return docs
 
 
@@ -669,23 +678,23 @@ def reports_of(rows, total: int) -> List[RawDoc]:
     ids = set()
     for r in rows or []:
         if not isinstance(r, dict):
-            raise ListStopped("a report is not an object", docs)
+            raise ListStopped(code="a report is not an object", docs=docs)
         sid = str(r.get("statementId") or "")
         if not QPR_ID_RE.fullmatch(sid):
-            raise ListStopped("a report's id is not one this can read", docs)
+            raise ListStopped(code="a report's id is not one this can read", docs=docs)
         acct_id = str(r.get("accountId") or "")
         if not _ACCOUNT_ID_RE.fullmatch(acct_id):
-            raise ListStopped("a report's account is not one this can read", docs)
+            raise ListStopped(code="a report's account is not one this can read", docs=docs)
         iso = statement_date(r.get("statementDateFormated"))
         if not iso:
-            raise ListStopped("a report's date is not a calendar date", docs)
+            raise ListStopped(code="a report's date is not a calendar date", docs=docs)
         if sid in ids:
-            raise ListStopped("two reports carry one id", docs)
+            raise ListStopped(code="two reports carry one id", docs=docs)
         # The report is asked for as an advisory one or not by this flag,
         # so anything but true or false is not guessed at.
         is_ria = r.get("isRia")
         if not isinstance(is_ria, bool):
-            raise ListStopped("a report's isRia is not true or false", docs)
+            raise ListStopped(code="a report's isRia is not true or false", docs=docs)
         ids.add(sid)
         m = _QPR_NAME_RE.fullmatch(re.sub(r"\s+", " ", str(r.get("statementName") or "")).strip())
         quarter = f" {m.group(1)} Q{m.group(2)}" if m else ""
@@ -694,7 +703,8 @@ def reports_of(rows, total: int) -> List[RawDoc]:
                            row_index=len(docs), kind="report", document_id=f"qpr-{sid}",
                            statement_id=sid, account_id=acct_id, is_ria=is_ria))
     if len(docs) != total:
-        raise ListStopped(f"the report list read {len(docs)} of the {total} it holds", docs)
+        raise ListStopped(f"the report list read {len(docs)} of the {total} it holds", docs,
+                          code="the report list read fewer than it holds")
     return docs
 
 
@@ -749,7 +759,7 @@ def _read(page) -> List[RawDoc]:
         rows, total = _ask_reports(page, session)
         docs = docs + reports_of(rows, total)
     except ListStopped as stop:
-        raise ListStopped(str(stop), docs + stop.docs)
+        raise ListStopped(str(stop), docs + stop.docs, code=stop.code)
     _RUN.update(session=session, docs=docs)
     return docs
 

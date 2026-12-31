@@ -462,7 +462,9 @@ class App:
             # Nothing of this listing is recorded, and the listing stays
             # noted as one that stopped, so neither this run nor a Resume
             # calls it whole.
-            print(f"\n!! The Consorsbank list could not be read whole, since {stop}.")
+            # The site layer's own fixed name for the check, never the stop's text.
+            check = site.last_read().get("stop") or "stopped"
+            print(f"\n!! The Consorsbank list could not be read whole ({check}).")
             print("   The run stops here on purpose, since a list that does not add up")
             print("   could save the wrong document or miss one. Nothing was saved and")
             print("   nothing was changed at the bank. Please attach the failure file below")
@@ -633,7 +635,8 @@ class App:
                  failure.error_kind(stop))
         self.write_failure("read the documents list again", "the list stopped partway")
         listing.read_again_stopped(self, (
-            "The Consorsbank list could not be read again whole (%s), so this run stops here." % stop))
+            "The Consorsbank list could not be read again whole (%s), so this run stops here."
+            % failure.list_code(stop)))
 
     def download_one(self, page, doc: Document, filename: str):
         """Download one document PDF straight to its final path.

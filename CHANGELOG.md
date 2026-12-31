@@ -26,6 +26,26 @@ All notable changes to PaperPull are recorded here. Versioning follows
   them where set. The file has the accounts in its name, so it never replaces the
   full one, and the export says which accounts it holds, how much each gave and
   what was left out. With none chosen, the file takes every account, as before.
+- **Huntington Bank, account and mortgage statements, escrow analyses, tax forms
+  and letters, untested beyond one sign-in (#421).** It was a first shell and
+  downloads now. After you sign in, the run opens View Statements and Documents by
+  its address, asks for the list that page asks for, for every account, and presses
+  nothing. A list it cannot read whole stops the run, and Continue then reads the
+  list again before it takes anything. Run on one sign-in with a checking account
+  and a mortgage.
+- **1&1, the invoices (Rechnungen) in the Control-Center's archive, untested
+  (#306, thanks @OberstK).** It was a first shell and is built now, from a
+  tester's recording, and has not run on an account yet. After you sign in, the run
+  opens the invoice archive by its address, asks for the list that page asks
+  for, a year at a time back to two empty years in a row, and presses nothing. A list it cannot read whole stops the
+  run and records nothing. The mailbox and its attachments are not read.
+- **ING's Resume notices when you switch the Postbox to ten years (#378, thanks
+  @dasHorst99).** A list read to its end now notes whether it covered one year
+  or ten, as ING's own period control showed it. When you have applied another
+  period since, Resume reads the lists again before it calls anything complete,
+  also after a run that stopped while listing and for a list from before this
+  was noted. PaperPull only reads the control. You still choose the period and
+  press Apply yourself, again for each list when Resume asks.
 
 ### Fixed
 
@@ -91,6 +111,36 @@ All notable changes to PaperPull are recorded here. Versioning follows
   discount. When the items read do not add up to the subtotal on the receipt,
   the run says so and the Notes column gives both amounts. The PDFs, dates and
   totals were right and do not change, and neither do receipts already saved.
+- **Eighteen more apps keep an error's own text out of their logs and messages
+  (#308).** Alpaca, Amazon Visa, BBVA, Best Buy, Bilt, BW-Bank, Cetera, Chase
+  business, Cloudflare, Coinbase, Consorsbank, 1822direkt, DKB, FedEx, First
+  Horizon, Hanseatic Bank, the IRS and Kaiser Permanente no longer put an
+  error's own text in a log or on screen when a list or a document fails. That
+  text can carry a file path, an address or a page's words, and a log can be
+  shared. When a list stops, most of them name the check that stopped it in
+  fixed words, on screen and in the failure file. Where only you can clear the
+  stop, Cloudflare, Hanseatic Bank, Kaiser Permanente and BW-Bank say how, such
+  as trying again later when Cloudflare limits requests. A BW-Bank inbox batch
+  asks you to sign in again only when that can help, not when its ZIP is too
+  large or holds no PDF.
+- **AOK reads a Postfach of more than one page when its list also names the box
+  and a sort (#303).** The run stopped on both, though they leave no document
+  out. It now takes the Postfach's own word under a name it does not know, and a
+  sort by one date in one direction. Any other setting it cannot explain still
+  stops the list, and every page and count is checked as before. Not tried yet
+  on the account that reported it.
+- **CHECK24 takes a travel contract's address that ends in a slash (#290).** A
+  travel contract may be sent on to one, and it was passed over as another
+  address. Its documents are read as before. This is for travel only. The
+  energy contracts, whose recorded page ends in a slash, are still left out,
+  not opened and counted as passed over. A failure file now also says whether
+  a skipped address ends in a slash and whether its query names are letters
+  only. Not tried yet on the account that reported it.
+- **AliExpress lists an order that has no seller invoice (#495, thanks
+  @KnechtOC).** AliExpress can answer such an order's invoice list with an empty
+  object, and the run stopped there before it saved anything. That one answer
+  now means no invoices, and the order's receipt and the other orders' papers
+  are listed as before. Any other answer without a list still stops the run.
 
 ## [0.83.0] - 2026-12-27
 

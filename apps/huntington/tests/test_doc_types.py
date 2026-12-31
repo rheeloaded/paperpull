@@ -20,24 +20,52 @@ def test_the_folders_and_categories_are_what_the_index_expects():
     assert storage.SPEC.provider == "Huntington Bank"
     assert [f.name for f in storage.SPEC.folders
             if not f.name.startswith(("Backups", "Logs", "Diagnostics", "Manual"))] == \
-        ['Documents']
-    assert storage.SPEC.routes == {}
-    assert storage.SPEC.default_route == "huntington_documents"
+        ['Statements', 'Escrow Analyses', 'Tax Documents', 'Correspondence', 'Other Documents']
+    assert storage.SPEC.routes == {
+        "Statement": "statements", "Escrow Analysis": "escrow_analyses",
+        "Tax Document": "tax_documents", "Correspondence": "correspondence"}
+    assert storage.SPEC.default_route == "other_documents"
+    assert "Account" in storage.DOCUMENT_INDEX_COLUMNS
 
 
-def test_an_install_starts_with_the_shells_document_defaults():
-    every = [storage.OTHER]
+def test_an_install_starts_with_every_kind_the_site_names():
+    every = ["Statement", "Escrow Analysis", "Tax Document", "Correspondence"]
     template = json.loads((APP / "config.example.json").read_text(encoding="utf-8"))
     assert template["document_types"] == every
     assert storage.SPEC.config_defaults["document_types"] == every
     assert template["cdp_url"] == "http://127.0.0.1:9350"
 
 
-@pytest.mark.parametrize("title", ["Document", "Account Correspondence"])
-def test_titles_classify(title):
-    rules = doc_types.load_rules()
-    got = doc_types.classify_document(title, rules)
-    assert (got[0], got[1]) == ("Other Document", "Document")
+@pytest.mark.parametrize("title,summary", [
+    ("2031 1098 YEAR-END STATEMENT", "1098 Tax Form"),
+    ("2031 1099-INT", "1099-INT Tax Form"),
+    ("2031 FORM 5498", "5498 Tax Form"),
+])
+def test_a_tax_form_is_named_by_its_number(title, summary):
+    got = doc_types.classify_document(title, doc_types.load_rules())
+    assert (got[0], got[1]) == ("Tax Document", summary)
+
+
+@pytest.mark.parametrize("kind,title,start,end,said", [
+    ("statement", "05/14/2031 - 06/13/2031", "2031-05-14", "2031-06-13",
+     ("Statement", "2031-06-13", "05/14/2031 - 06/13/2031")),
+    # The title's own closing day when the site gives no dates.
+    ("statement", "05/14/2031 - 06/13/2031", "", "",
+     ("Statement", "2031-06-13", "05/14/2031 - 06/13/2031")),
+    ("statement", "02/11/2031 Escrow Analysis", "2031-02-11", "2031-02-11",
+     ("Escrow Analysis", "2031-02-11", "")),
+    ("taxDocument", "2031 1098 YEAR-END STATEMENT", "2031-01-01", "2031-12-31",
+     ("Tax Document", "2031-12-31", "2031")),
+    ("taxDocument", "2031 1098 YEAR-END STATEMENT", "", "", ("Tax Document", "2031-12-31", "2031")),
+    ("correspondence", "03/04/2031 Correspondence", "2031-03-04", "2031-03-07",
+     ("Correspondence", "2031-03-04", "")),
+    ("somethingNew", "A thing", "2031-03-04", "2031-03-04", ("Other Document", "2031-03-04", "")),
+    # A day no calendar has is no date.
+    ("statement", "13/45/2031 Notice", "2031-02-31", "", ("Statement", "", "")),
+])
+def test_a_record_is_filed_by_the_kind_and_the_dates_the_site_gives(kind, title, start, end, said):
+    got = site.classify_record({"recordType": kind, "title": title, "startDate": start, "endDate": end})
+    assert got == (*said, title)
 
 
 @pytest.mark.parametrize("name", [
@@ -97,8 +125,26 @@ def test_the_sign_in_opens_the_address_the_request_names():
 
 
 def test_the_document_key_tells_two_accounts_apart():
-    one = app_mod.Document(category="Other Document", date="2026-03-31", title="Document",
-                           account="Account 1111")
-    two = app_mod.Document(category="Other Document", date="2026-03-31", title="Document",
-                           account="Account 2222")
+    long = "An Account With A Name Of More Than Forty Letters"
+    one, two = (app_mod.Document(record_type="statement", start="2031-05-14", end="2031-06-13",
+                                 title="05/14/2031 - 06/13/2031", account=f"{long} (...{last4})")
+                for last4 in ("1111", "2222"))
     assert one.key != two.key
+
+
+def test_the_document_key_never_changes():
+    """An archive is found again by it, so a new shape downloads everything again."""
+    doc = app_mod.Document(record_type="statement", start="2031-05-14", end="2031-06-13",
+                           title="05/14/2031 - 06/13/2031", account="Checking (...1111)")
+    assert doc.key == "Checking (...1111):statement:2031-05-14:2031-06-13:05142031 - 06132031"
+    doc.occurrence = 1
+    assert doc.key.endswith("06132031#1")
+
+
+def test_records_with_neither_date_are_told_apart_by_the_one_in_the_title():
+    one, two = (app_mod.Document(account="Checking (...1111)", record_type="correspondence",
+                         title="Notice", date=day) for day in ("2031-01-15", "2031-02-15"))
+    assert one.key != two.key
+    # With either of the site's own dates, the one worked out stays out of it.
+    dated = app_mod.Document(record_type="statement", start="2031-05-14", title="A", date="2031-06-13")
+    assert dated.key.endswith(":2031-05-14::A")

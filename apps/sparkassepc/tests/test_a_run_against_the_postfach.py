@@ -922,7 +922,7 @@ def test_a_page_button_that_stays_covered_is_pressed_once_more_and_then_stops_sa
     assert report["extra"]["why"] == "covered"
 
 
-@pytest.mark.parametrize("why", ["unsure", "unknown", "not found", "no call log"])
+@pytest.mark.parametrize("why", ["unsure", "not found", "no call log"])
 def test_a_press_that_may_have_begun_is_never_made_again(home, monkeypatch, why):
     def held(n, real, page, locator, **kw):
         raise not_pressed(why)
@@ -935,6 +935,37 @@ def test_a_press_that_may_have_begun_is_never_made_again(home, monkeypatch, why)
     assert report["extra"]["why"] == why
 
 
+def test_an_unknown_page_press_that_reached_its_target_is_not_repeated(home, monkeypatch):
+    def late(n, real, page, locator, **kw):
+        real(page, locator, **kw)
+        raise not_pressed("unknown")
+    asked = turn_presses(monkeypatch, late)
+    home.bank.pager = "form"
+    home.bank.folders["Posteingang"] = many("P", 11)
+    code, said = home.run("--discover")
+    assert code == 0, said
+    assert len(home.store("discovery.json")) == 11, said
+    assert home.listed_whole()
+    assert len(asked) == 1
+    assert [press[1] for press in home.bank.presses] == [2]
+
+
+def test_an_unknown_page_press_still_on_the_old_page_is_retried_once(home, monkeypatch):
+    def unclear(n, real, page, locator, **kw):
+        if n == 1:
+            raise not_pressed("unknown")
+        return real(page, locator, **kw)
+    asked = turn_presses(monkeypatch, unclear)
+    home.bank.pager = "form"
+    home.bank.folders["Posteingang"] = many("P", 11)
+    code, said = home.run("--discover")
+    assert code == 0, said
+    assert len(home.store("discovery.json")) == 11, said
+    assert home.listed_whole()
+    assert len(asked) == 2
+    assert [press[1] for press in home.bank.presses] == [2]
+
+
 def test_a_first_press_that_lands_late_is_read_as_its_page_and_never_pressed_again(
         home, monkeypatch):
     # The first press reaches the bank, and Playwright says it never began.
@@ -942,7 +973,7 @@ def test_a_first_press_that_lands_late_is_read_as_its_page_and_never_pressed_aga
     # no second press and no page skipped.
     def late(n, real, page, locator, **kw):
         real(page, locator, **kw)
-        raise not_pressed("not still")
+        raise not_pressed("unknown")
     asked = turn_presses(monkeypatch, late)
     home.bank.pager = "form"
     home.bank.folders["Posteingang"] = many("P", 25)
@@ -961,7 +992,7 @@ def test_a_page_that_moved_elsewhere_while_its_press_was_held_stops_the_listing(
     def elsewhere(n, real, page, locator, **kw):
         page.locator('%s[value="3"]' % site.PAGER_CSS).click()
         page.wait_for_load_state()
-        raise not_pressed("not still")
+        raise not_pressed("unknown")
     asked = turn_presses(monkeypatch, elsewhere)
     home.bank.pager = "form"
     home.bank.folders["Posteingang"] = many("P", 25)

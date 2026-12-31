@@ -123,6 +123,17 @@ class SupervisedPage:
         self.refresh_request = {}
         self.refresh_frame = ""
         self.frame_decisions = []
+        # What ING's period control has selected, and whether the page came so.
+        self.opens_at = ("MONATE12", "1 Jahr")
+        self.reset_period()
+
+    def reset_period(self):
+        """A page opened afresh, at the period ING opens it at."""
+        self.period = self.opens_at + (True,)
+
+    def apply_maximum(self):
+        """The holder's filter: the rows are new and the page is the same."""
+        self.period = ("MONATE120", "max. Zeitraum (10 Jahre)", False)
 
     def supervised_evaluate(self, js, arg=None):
         if js == "() => performance.timeOrigin":
@@ -130,6 +141,9 @@ class SupervisedPage:
         if js == site._FILTER_STATE_JS:
             assert dict(arg) == FIELDS
             return self.maximum_address == self.url
+        if js == site._PERIOD_JS:
+            assert arg == "erweiterterFilter:zeitraum:zeitraum"
+            return self.period and dict(zip(("value", "label", "loaded"), self.period))
         raise AssertionError("unexpected supervised evaluate")
 
     def on(self, name, callback):
@@ -170,6 +184,7 @@ class SupervisedPage:
         # ING can leave the account callback address in the address bar.
         # No navigation took place and performance.timeOrigin stays put.
         self.maximum_address = self.url
+        self.apply_maximum()
         if self.finish_filter:
             self.listeners["requestfinished"](request)
         pending.value = response

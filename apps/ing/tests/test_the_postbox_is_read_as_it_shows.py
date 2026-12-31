@@ -88,6 +88,7 @@ class Page(SupervisedPage):
             return self.list_session.navigate(url)
         self.gotos.append(url)
         self.version += 1
+        self.reset_period()
         self.url = self.lands.get(url, url)
 
     def wait_for_timeout(self, _ms):
@@ -101,7 +102,7 @@ class Page(SupervisedPage):
                       selector == site._PARTS["wrapper"] else 0, self)
 
     def evaluate(self, js, arg=None):
-        if js in ("() => performance.timeOrigin", site._FILTER_STATE_JS):
+        if js in ("() => performance.timeOrigin", site._FILTER_STATE_JS, site._PERIOD_JS):
             return self.supervised_evaluate(js, arg)
         if isinstance(arg, dict) and "rowSelectors" in arg:
             area = site._list_area(self.url)
@@ -1081,7 +1082,8 @@ def test_nothing_on_the_page_is_pressed_typed_into_or_changed():
                  ".dblclick(", ".check(", ".select_option(", ".set_input_files(",
                  ".dispatch_event(", ".type("):
         assert word not in src, word
-    for js in (site._ROWS_JS, site._POSTBOX_CENSUS_JS, site._FETCH_JS, site._TABS_JS):
+    for js in (site._ROWS_JS, site._POSTBOX_CENSUS_JS, site._FETCH_JS, site._TABS_JS,
+               site._PERIOD_JS):
         for word in ("click", "submit", "focus(", "innerHTML", ".remove(", ".value =",
                      "setAttribute", "classList.add", "classList.remove"):
             assert word not in js, word

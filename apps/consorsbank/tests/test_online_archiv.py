@@ -748,7 +748,7 @@ def test_a_stopped_list_says_nothing_was_saved_and_what_to_send(tmp_path, capsys
     said = _say(capsys)
     assert "Look at the browser window" not in said
     assert "Nothing was saved and nothing was changed at the bank" in said
-    assert "more documents than its total" in said
+    assert "could not be read whole (more documents than total)." in said
     assert "issue #178" in said
 
 
