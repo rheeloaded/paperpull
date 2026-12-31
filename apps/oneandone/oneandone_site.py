@@ -18,9 +18,7 @@ read off the page itself or stops the run.
   Not known. Whether the PDF needs more than the session, how far back the
   site answers and what it says beyond that, how the dates and the links are
   written, and what more than one contract or customer number looks like.
-  Each is read strictly, and anything else stops the run. In a year older
-  than the page itself asks for it ends the list there, and the invoices
-  read until then are kept.
+  Each is read strictly, and anything else stops the run.
 
 The mailbox (dialogCenter.html) also has PDFs. It is not read, and no message
 is opened.
@@ -83,13 +81,12 @@ class ListStopped(RuntimeError):
     """The invoice list could not be read whole. It carries no text, and
     last_stop() says why in our own words, never the site's."""
 
-    def __init__(self, why: str = "", status: int = 0):
+    def __init__(self, why: str = ""):
         super().__init__()
-        _STOP.update(why=why, status=status)
+        _STOP["why"] = why
 
 
-# `status` is what the list's address answered, 0 for another kind of stop.
-_STOP = {"why": "", "status": 0}
+_STOP = {"why": ""}
 
 
 def last_stop() -> str:
@@ -512,7 +509,6 @@ _PDF_JS = "async path => {" + _TARGET + """
 
 _BUSY = "1&1 is limiting requests. Try again later."
 _OTHER_SHAPE = "The invoice list was not the list it was before."
-_REQUEST_ANSWERED = "The invoice list request answered %d."
 
 
 def _signed_out_answer(answer: dict) -> bool:
@@ -530,16 +526,13 @@ def _ask_list(page, asked: dict, first: date, last: date) -> List[dict]:
     except BrowserError as e:
         log.info("the invoice list request got no answer (%s)", error_kind(e))
         raise ListStopped("The invoice list request got no answer.") from None
-    status = int(answer.get("status") or 0)
+    status = answer.get("status")
     if _signed_out_answer(answer):
-        refusal = status in (401, 403)
-        _STOP.update(status=status if refusal else 0, why=_REQUEST_ANSWERED % status if refusal
-                     else "The invoice list request answered with another page.")
         raise SessionExpired()
     if status == 429:
-        raise ListStopped(_BUSY, status)
+        raise ListStopped(_BUSY)
     if status != 200:
-        raise ListStopped(_REQUEST_ANSWERED % status, status)
+        raise ListStopped("The invoice list request answered %d." % int(status or 0))
     body = whole_json(answer.get("body"))
     rows = body.get("invoice") if isinstance(body, dict) else None
     if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
@@ -604,7 +597,7 @@ _SLACK = timedelta(days=62)
 
 # The list this run read, by what an invoice is, and the page it read it on.
 _RUN: dict = {}
-REFUSALS = ("refused", "unreadable", "wrong", "gone", "unlisted")
+REFUSALS = ("refused", "unreadable", "wrong", "gone")
 _REFUSAL = {"why": ""}
 
 
@@ -621,13 +614,6 @@ def last_refusal() -> str:
 def without_pdf() -> int:
     """How many invoices of the list this run read had no PDF."""
     return _RUN.get("without", 0)
-
-
-def cut_short() -> Optional[dict]:
-    """Where the list this run read ended early, None when it did not. `first`
-    and `last` are the years the unread range of dates begins and ends in,
-    `why` our own words and `status` what 1&1 answered, 0 for no such answer."""
-    return _RUN.get("short")
 
 
 def _what(d: dict) -> tuple:
@@ -648,62 +634,31 @@ def _read_row(row: dict) -> Tuple[str, Optional[dict]]:
     return rid, {"document_id": number, "filed": filed, "date": _day(row.get("printDate")) or filed}
 
 
-def _range_to(asked: dict, last: date) -> date:
-    """The first day of the range asked for that ends on `last`, a year
-    before it. No range holds both days the page itself asked for and older
-    ones, so what an error is about is always known."""
-    first = _year_before(last)
-    return asked["first"] if first < asked["first"] < last else first
-
-
-def _read_range(page, asked: dict, first: date, last: date) -> Tuple[dict, set]:
-    """The invoices of a range by what each is, and the ids of those with no
-    PDF."""
-    rows, without = {}, set()
-    for row in _ask_list(page, asked, first, last):
-        rid, doc = _read_row(row)
-        if doc is None:
-            without.add(rid)
-            continue
-        if not first - _SLACK <= date.fromisoformat(doc["date"]) <= last + _SLACK:
-            raise ListStopped("The invoice list was not for the dates asked for.")
-        rows[_what(doc)] = doc
-    return rows, without
-
-
 def collect_documents(page) -> List[dict]:
-    """The invoices of the archive, newest first, back to EMPTY_YEARS with
-    none. Raises when a range the page itself asks for does not read. An
-    older one that does not ends the list there, and cut_short() says where."""
+    """Every invoice of every year, newest first. Raises rather than hand
+    back a part of it."""
     forget_list()
     asked = _list_address(page)
-    rows, without, empty, short = {}, set(), 0, None
-    newest = last = max(asked["last"], date.today())
+    rows, without, empty = {}, set(), 0
+    last = max(asked["last"], date.today())
     while last > _OLDEST and (empty < EMPTY_YEARS or last > asked["first"]):
-        first = _range_to(asked, last)
-        try:
-            got, none = _read_range(page, asked, first, last)
-        except (SessionExpired, ListStopped) as e:
-            if last > asked["first"]:
-                raise
-            short = {"first": first.year, "last": last.year, **_STOP}
-            if isinstance(e, SessionExpired):
-                # Signed out only when the page's own newest range is
-                # refused now too.
-                _ask_list(page, asked, _range_to(asked, newest), newest)
-            break
-        if got or none:
-            empty = 0
-        elif first == _year_before(last):
-            empty += 1
-        # The day two years meet on is in both, so an invoice of it is
-        # listed twice.
-        rows = {**got, **rows}
-        without |= none
+        first = _year_before(last)
+        got = _ask_list(page, asked, first, last)
+        empty = 0 if got else empty + 1
+        for row in got:
+            rid, doc = _read_row(row)
+            if doc is None:
+                without.add(rid)
+                continue
+            if not first - _SLACK <= date.fromisoformat(doc["date"]) <= last + _SLACK:
+                raise ListStopped("The invoice list was not for the dates asked for.")
+            # The day two years meet on is in both, so an invoice of it is
+            # listed twice.
+            rows.setdefault(_what(doc), doc)
         last = first
     if without and not rows:
         raise ListStopped("None of the invoices in the list had a PDF.")
-    _RUN.update(page=page, rows=rows, files={}, without=len(without), short=short)
+    _RUN.update(page=page, rows=rows, files={}, without=len(without))
     return sorted(rows.values(), key=lambda d: (d["date"], d["document_id"]), reverse=True)
 
 
@@ -712,7 +667,7 @@ def list_ready(page) -> bool:
     try:
         asked = _list_address(page)
         last = max(asked["last"], date.today())
-        _ask_list(page, asked, _range_to(asked, last), last)
+        _ask_list(page, asked, _year_before(last), last)
         return True
     except (SessionExpired, ListStopped):
         return False
@@ -745,20 +700,16 @@ def download_document(page, doc: dict, out_path: Path) -> bool:
         collect_documents(page)
     row = _RUN["rows"].get(_what(doc))
     if row is None:
-        # A list that ended early says nothing of an invoice it lacks.
-        _REFUSAL["why"] = "unlisted" if cut_short() else "gone"
+        _REFUSAL["why"] = "gone"
         return False
     try:
         data = _fetch(page, row)
     except SessionExpired:
         # One refused invoice may be only that one. The list says whether
         # the session is gone.
-        rows, files = _RUN["rows"], _RUN["files"]
+        files = dict(_RUN["files"])
         refused.list_again(lambda: collect_documents(page), SessionExpired, ListStopped)
-        _RUN["files"].update(files)
-        if cut_short():
-            # What this run listed before stays listed.
-            _RUN["rows"] = {**rows, **_RUN["rows"]}
+        _RUN.setdefault("files", {}).update(files)
         _REFUSAL["why"] = "refused"
         return False
     if not data.startswith(b"%PDF-"):

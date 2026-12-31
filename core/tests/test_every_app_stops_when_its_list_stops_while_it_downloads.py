@@ -284,11 +284,6 @@ ITS_OWN = {
         "a refusal of one document's PDF, after which every account's list is asked for "
         "again. Sign-out or an unread list reaches the run, and a list that still reads "
         "leaves the refusal that document's alone",
-    ("oneandone", "collect_documents", ("_read_range",)):
-        "a year older than the archive page itself asks for, which ends the list there and "
-        "keeps the newer invoices. The listing is never noted as whole and the run ends on "
-        "ListNotRead. A range of the page's own still stops the run, and a sign-in in place "
-        "of an older one is weighed against the page's newest range",
     ("oneandone", "download_document", ("_fetch",)):
         "a refusal of one invoice's PDF, after which every year's list is asked for again. "
         "Sign-out or an unread list reaches the run, and a list that still reads leaves the "
