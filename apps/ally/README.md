@@ -58,9 +58,9 @@ column).
   clicked is an inference, so the app watches which `documentId` Ally actually
   serves and **discards the file** if it isn't the one that was asked for. The
   bytes must also start with `%PDF-` before anything is written.
-- **Session timeouts.** Ally shows an inactivity modal; the tool clicks only
-  its keep-alive ("I'm still here" / "Stay signed in"). On a real sign-out it
-  stops and hands control back to you.
+- **Session timeouts.** Ally shows an inactivity modal. The app never
+  answers it. The run stops and asks you to sign in again, and Resume picks up
+  where it stopped. On a sign-out it stops and hands control back to you.
 - **Read-only.** `FORBIDDEN_CONTROL_RE` blocks anything that transfers, pays,
   deposits, opens or closes an account, renews or rolls over a CD, creates a
   bucket, or changes a setting; a control must *also* look like a document

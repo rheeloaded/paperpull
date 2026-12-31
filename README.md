@@ -88,8 +88,8 @@ signed installer and automatic updates. Or download it free from the
 is held back from the free build. See [Support](#support).
 
 One hundred three providers are supported today.
-Twenty more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
-Hanseatic Bank, Republic Services, comdirect, AOK, CHECK24, BW-Bank, norisbank, WelcomeLink, Municipal Online Payments and Connected Care, are built and
+Twenty-two more, SBA, American Family, Stripe, FedEx, Trade Republic, Raisin, Scalable Capital, Consorsbank, Santander, Fidelity Direct,
+Hanseatic Bank, Republic Services, comdirect, AOK, CHECK24, BW-Bank, norisbank, WelcomeLink, Municipal Online Payments, Huntington Bank, 1&1 and Connected Care, are built and
 waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/28),
 [#45](https://github.com/rheeloaded/paperpull/issues/45),
 [#53](https://github.com/rheeloaded/paperpull/issues/53),
@@ -106,17 +106,17 @@ waiting for more testers ([#28](https://github.com/rheeloaded/paperpull/issues/2
 [#173](https://github.com/rheeloaded/paperpull/issues/173),
 [#294](https://github.com/rheeloaded/paperpull/issues/294),
 [#456](https://github.com/rheeloaded/paperpull/issues/456),
-[#462](https://github.com/rheeloaded/paperpull/issues/462), Trade Republic and Raisin have no issue yet), and CIBC,
-MBNA, Progressive, Office Depot, Sam's Club, Rocket Mortgage, Huntington Bank
-and 1&1 are first shells waiting for a tester to Record a trip to a document
+[#462](https://github.com/rheeloaded/paperpull/issues/462),
+[#421](https://github.com/rheeloaded/paperpull/issues/421),
+[#306](https://github.com/rheeloaded/paperpull/issues/306), Trade Republic and Raisin have no issue yet), and CIBC,
+MBNA, Progressive, Office Depot, Sam's Club
+and Rocket Mortgage are first shells waiting for a tester to Record a trip to a document
 ([#204](https://github.com/rheeloaded/paperpull/issues/204),
 [#205](https://github.com/rheeloaded/paperpull/issues/205),
 [#369](https://github.com/rheeloaded/paperpull/issues/369),
 [#370](https://github.com/rheeloaded/paperpull/issues/370),
 [#371](https://github.com/rheeloaded/paperpull/issues/371),
-[#387](https://github.com/rheeloaded/paperpull/issues/387),
-[#421](https://github.com/rheeloaded/paperpull/issues/421),
-[#306](https://github.com/rheeloaded/paperpull/issues/306)):
+[#387](https://github.com/rheeloaded/paperpull/issues/387)):
 
 <details>
 <summary>Every provider, with what it saves and how</summary>
@@ -158,12 +158,12 @@ and 1&1 are first shells waiting for a tester to Record a trip to a document
 | [`consorsbank`](apps/consorsbank) | Consorsbank | Germany | Statements, securities documents, tax certificates from the Online-Archiv | **Untested, built from [@MelleD](https://github.com/MelleD)'s recording without an account. Have one? [Help test it](apps/consorsbank/README.md#help-test-it-no-programming-needed)** Reads the list call the Online-Archiv page made itself, for each account whose archive the tab has shown, and each PDF through the archive's own direct download from inside the signed-in tab, nothing clicked. A document the bank does not show as read is never opened and waits for you. Each PDF is checked for its account number before it is filed. Requested in [#178](https://github.com/rheeloaded/paperpull/issues/178) |
 | [`costco`](apps/costco) | Costco Wholesale | United States | Receipts, in-warehouse, gas, pharmacy and costco.com orders | **Written from a member's recording and run against their account, 34 purchases back to July 2024** ([#47](https://github.com/rheeloaded/paperpull/issues/47)). Each receipt names its part of Costco, Warehouse or Gas Station, for a file name pattern ([#60](https://github.com/rheeloaded/paperpull/issues/60)). One membership so far, so a second Pilot is welcome. Two tabs, quarters walked, the warehouse receipt is a dialog rendered with printToPDF, real Edge/Chrome |
 | [`direkt1822`](apps/direkt1822) | 1822direkt | Germany | Account and card statements, securities documents, tax certificates and other Postbox PDFs | **Contributed by [@MelleD](https://github.com/MelleD), run on the contributor's own account** ([#213](https://github.com/rheeloaded/paperpull/pull/213)). The Postbox's own API from inside the page, nothing clicked. A conversation is never opened, since opening one marks it read at the bank, so a thread's further attachments are left out and counted. A Pilot saved five documents, and a whole run has not been reported yet. Requested in [#174](https://github.com/rheeloaded/paperpull/issues/174) |
-| [`discoverbank`](apps/discoverbank) | Discover Bank | United States | Checking and savings statements | **Contributed by [@appchamp](https://github.com/appchamp), 100 checking and 100 savings statements saved on a full run** ([#151](https://github.com/rheeloaded/paperpull/pull/151)). The statements page's own list call for each account its account menu holds, read from inside the page, nothing clicked but the inactivity dialog's keep-alive. A list of exactly 100 statements, which looks like the most one answer holds, may have older statements this app cannot reach, and the run says so. Money market and CD accounts are untested |
+| [`discoverbank`](apps/discoverbank) | Discover Bank | United States | Checking and savings statements | **Contributed by [@appchamp](https://github.com/appchamp), 100 checking and 100 savings statements saved on a full run** ([#151](https://github.com/rheeloaded/paperpull/pull/151)). The statements page's own list call for each account its account menu holds, read from inside the page, nothing clicked. A list of exactly 100 statements, which looks like the most one answer holds, may have older statements this app cannot reach, and the run says so. Money market and CD accounts are untested |
 | [`discovercard`](apps/discovercard) | Discover (credit cards) | United States | Card statements | Capital One is moving these accounts onto its own site. A card that has moved is read there by the [`capitalone`](apps/capitalone) app ([#13](https://github.com/rheeloaded/paperpull/issues/13)) |
 | [`dkb`](apps/dkb) | DKB (Deutsche Kreditbank) | Germany | Kontoauszüge, Kreditkartenabrechnungen, Wertpapierdokumente, Steuerbescheinigungen, Vertragsinformationen and Mitteilungen, from the Postfach and its archive | **Contributed by [@tabacha](https://github.com/tabacha), 611 documents saved on a full run of the contributor's own account.** The Postfach's own API from inside the page, nothing clicked. DKB answers 500 for most archived securities documents, which its own page cannot open either |
 | [`dominion`](apps/dominion) | Dominion Energy (VA) | United States | Billing statements | Paginated MUI accordion; ~18-month limit |
 | [`ebay`](apps/ebay) | eBay | United States | Order receipts, ten years of purchase history | **Confirmed by [@jpfieber](https://github.com/jpfieber), every order back to 2017.** Order-details page rendered to PDF, nothing clicked but the order list's Show more, real Edge/Chrome. Requested in [#44](https://github.com/rheeloaded/paperpull/issues/44) |
-| [`huntington`](apps/huntington) | Huntington Bank | United States | None yet | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/huntington/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in so Record can follow one trip to a document. Requested in [#421](https://github.com/rheeloaded/paperpull/issues/421) |
+| [`huntington`](apps/huntington) | Huntington Bank | United States | Account and mortgage statements, escrow analyses, tax forms, letters | **Untested beyond the contributor's own sign-in, a checking account and a mortgage. Have an account? [Help test it](apps/huntington/README.md#help-test-it-no-programming-needed)** The documents page's own lists, asked for from inside the page, nothing clicked. Requested in [#421](https://github.com/rheeloaded/paperpull/issues/421) |
 | [`ing`](apps/ing) | ING (ING-DiBa) | Germany | Kontoauszüge, Kreditkartenabrechnungen, Wertpapierdokumente, Steuerbescheinigungen, Vertragsinformationen and Mitteilungen, from the Postbox and its archive | **Contributed by [@MelleD](https://github.com/MelleD), run on the contributor's own account** ([#203](https://github.com/rheeloaded/paperpull/pull/203)). The Postbox rows are read from the page and each PDF fetched from inside it, nothing clicked. A populated archive and some document types have not been checked. Requested in [#169](https://github.com/rheeloaded/paperpull/issues/169) |
 | [`lowes`](apps/lowes) | Lowe's Home Improvement | United States | Store and online receipts, and returns | **Built on the maintainer's own account.** The purchase history read by address, each purchase's details page saved as the receipt, nothing clicked, real Edge/Chrome |
 | [`hanseatic`](apps/hanseatic) | Hanseatic Bank | Germany | Account and card statements, tax and other account documents | **Untested across all products.** One PDF verified in a live run. Reads the signed-in Postbox and expands older entries. Manual verification may be required. Requested in [#176](https://github.com/rheeloaded/paperpull/issues/176) |
@@ -202,7 +202,7 @@ and 1&1 are first shells waiting for a tester to Record a trip to a document
 | [`norisbank`](apps/norisbank) | norisbank | Germany | Account statements and other Postfach PDFs you have already opened | **Untested beyond the contributor's own account.** Contributed by [@MelleD](https://github.com/MelleD) ([#296](https://github.com/rheeloaded/paperpull/pull/296)). Each row's own Herunterladen menu entry in Nachrichten, taken once its title, date and account match one row of the list. A row shown as unread waits until you open it at norisbank. Requested in [#294](https://github.com/rheeloaded/paperpull/issues/294) |
 | [`nwnatural`](apps/nwnatural) | NW Natural (Oregon and Washington natural gas) | United States | Monthly bills, the whole history the payment portal keeps | **Built and run on a contributor's own account, 84 bills listed and the newest saved by a Pilot.** Read from the Paymentus portal's Bill History and each bill's View address, from inside the tab you signed in with, nothing clicked. One account at a time |
 | [`officedepot`](apps/officedepot) | Office Depot | United States | Receipts | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/officedepot/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in and nothing more, so Record can follow one trip to one receipt. Requested in [#370](https://github.com/rheeloaded/paperpull/issues/370) |
-| [`oneandone`](apps/oneandone) | 1&1 | Germany | None yet | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/oneandone/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in so Record can follow one trip to a document. Requested in [#306](https://github.com/rheeloaded/paperpull/issues/306) |
+| [`oneandone`](apps/oneandone) | 1&1 | Germany | Invoices (Rechnungen) from the archive | **Untested, built from a tester's recording and never run on an account. Have an account? [Help test it](apps/oneandone/README.md#help-test-it-no-programming-needed)** The invoice archive's own list, asked for from inside the page a year at a time, nothing clicked. The mailbox is not read. Requested in [#306](https://github.com/rheeloaded/paperpull/issues/306) |
 | [`paylocity`](apps/paylocity) | Paylocity | United States | **Pay statements** | Escher JSON API, enqueue-poll-fetch PDF; nothing clicked |
 | [`pge`](apps/pge) | PG&E (Pacific Gas and Electric) | United States | Billing statements | Salesforce portal with a paginated history. Contributed by [@appchamp](https://github.com/appchamp). Repaired in 0.37.1 and confirmed on a real account by [@watling777](https://github.com/watling777) ([#33](https://github.com/rheeloaded/paperpull/issues/33)) |
 | [`poppins`](apps/poppins) | Poppins Payroll | United States | **Pay stubs, W-2, W-3, Schedule H** | Household employers, server pages read by address, nothing clicked |
@@ -656,6 +656,27 @@ remembered in a cache beside the installs, so the first build of a big
 archive takes minutes and the next takes seconds. The panel's Spreadsheets
 page has this too, as Bank transactions, showing its progress.
 
+One login often holds several people's accounts. To export some of a
+provider's accounts and not the others, choose the provider in the panel
+and tick them, or name them on the command line.
+
+```
+python tools/export_transactions.py --root "C:\path\to\your\installs" --list-accounts
+python tools/export_transactions.py --root "C:\path\to\your\installs" --provider Chase --account "Checking 1111" --account "Savings 2222"
+```
+
+With none chosen, every account is taken, as before. The accounts go by
+the names your `account_aliases` give them, or else the ones the site
+does. A file of chosen accounts has them in its name, so it never replaces
+the full one, an Account Name column, and in Excel an Accounts sheet of what
+is in and what is not. Where the names are too long for a file name, it is
+shortened and ends in a short code, the same for the same accounts each
+time and different for others. The export also says which accounts it holds, how
+many statements each gave and which were left out. A statement goes in
+whole, so one that covers two accounts brings both. Statements with no
+account recorded are left out of a choice, with their number said, and can
+be chosen as "No account recorded".
+
 ## Naming your files your way
 
 Files are named `2026-03-09 Target Coffee Receipt.pdf` unless you say
@@ -751,7 +772,8 @@ file naming pattern, `Blue Card 1111` for a site's `Blue Card (...1111)`
 say, and Rename moves the files saved before, see
 [file naming](docs/file-naming.md#a-name-of-your-own-for-each-account).
 `"kind_aliases"` does the same for the kind `{kind}` writes,
-`Kontoauszüge` for `Statement` say, see
+`Kontoauszüge` for `Statement` say, and the File names page sets those names
+once for every provider, see
 [file naming](docs/file-naming.md#a-name-of-your-own-for-each-kind).
 
 ## Moving to another computer
@@ -1128,9 +1150,9 @@ and [SECURITY.md](SECURITY.md).
 ## Status & roadmap
 
 - ✅ All **one hundred thirty-one** apps pass their tests, the one hundred three that are
-  supported, the twenty still waiting for a tester and the CIBC, MBNA,
-  Progressive, Office Depot, Sam's Club, Rocket Mortgage, Huntington Bank and
-  1&1 shells, 71,529 of them
+  supported, the twenty-two still waiting for a tester and the CIBC, MBNA,
+  Progressive, Office Depot, Sam's Club and
+  Rocket Mortgage shells, 72,341 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).

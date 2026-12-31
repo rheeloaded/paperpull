@@ -228,6 +228,12 @@ def fake_target(server, monkeypatch):
     left wherever the test before left it, so no list is ever read where it
     stands, which the list Login opened is (#48), and every run loads it."""
     SITE.reset()
+    # Login's redirect guard asks this of every address the tab is sent to.
+    # The made-up site is let through beside the provider's own hosts, and
+    # anywhere else is still refused.
+    own_hosts = site.is_safe_url
+    monkeypatch.setattr(site, "is_safe_url", lambda url: (
+        (url or "").startswith(server + "/") or own_hosts(url)))
     monkeypatch.setitem(site.URLS, "orders", server + "/orders")
     monkeypatch.setitem(site.URLS, "home", server + "/")
     monkeypatch.setattr(site, "FRESH_LIST_MS", 0, raising=False)

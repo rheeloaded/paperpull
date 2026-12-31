@@ -589,10 +589,12 @@ def _turn(page, target, config=None, shown=None):
     must then still show `shown`, the page number it showed before the
     first press, or the second press is not made. A page that shows
     `target` by then is the first press landing late and is read as it is.
-    Any other page stops the listing. The second press goes through every
-    check the first did, and a second press that does not go through stops
-    the run as the first would have. Any other stop, a press Playwright may
-    have begun among them, is never followed by another press."""
+    Any other page stops the listing. An unknown result is handled the same
+    way only for this read-only pager: the active page is checked first, and
+    a second press is made only if the original page is still active. The
+    second press goes through every check the first did, and a second press
+    that does not go through stops the run as the first would have. Any
+    other stop is never followed by another press."""
     path = urlsplit(page.url).path
     if path not in FOLDERS.values() or not is_safe_url(page.url) or not is_safe_control(str(target)):
         raise ListStopped("The Postfach page control is outside the mailbox.")
@@ -612,16 +614,32 @@ def _turn(page, target, config=None, shown=None):
             return _settled(page, target)
         if now["number"] != shown:
             raise ListStopped("The Postfach page changed while its page press was held.") from None
+        if why == "unknown":
+            facts = stop.facts or {}
+            snapshot_is_safe = (
+                facts.get("attached") is True
+                and facts.get("another_button") is False
+                and facts.get("visible") is True
+                and facts.get("enabled") is True
+                and facts.get("moved") is False
+                and facts.get("dialog_over_button") is False
+            )
+            snapshot_was_lost = facts.get("pager_state_read") is False
+            if not snapshot_is_safe and not (
+                    snapshot_was_lost and target in now["offered"]):
+                raise
         _press_turn(page, target, path)
     return _settled(page, target)
 
 
 # What Playwright said held a press it never began
 # (paperpull_core.pressing.waited_on), for which a page turn is pressed once
-# more. "unsure", "unknown", "not found" and "no call log" are not here,
-# since a press that may have begun is never made again.
+# more. "unknown" is safe here only after _turn reads the stable active
+# page and confirms the original button is still safe (or that a newly read
+# page still offers the target button). "unsure", "not found" and "no call
+# log" are never pressed again.
 _PRESSED_AGAIN_FOR = frozenset(("not visible", "not still", "not enabled", "off screen",
-                                "covered", "detached"))
+                                "covered", "detached", "unknown"))
 
 # How long the page is given between a page press that never began and the
 # one more press it gets.

@@ -138,6 +138,26 @@ def error_kind(err) -> str:
     return "unknown"
 
 
+def list_code(stop) -> str:
+    """Which check stopped a list, in the fixed words the app's site layer
+    gave the stop where it raised it (`code`, or `kind` in the apps that call
+    it that), and never the stop's own text. Those words are cut to what a
+    failure file takes for a step, lowercase and short. A stop given none is
+    "stopped", and an error that is no list stop is named by error_kind."""
+    code = getattr(stop, "code", getattr(stop, "kind", None))
+    if not isinstance(code, str):
+        return error_kind(stop)
+    words = " ".join(re.sub(r"[^a-z]+", " ", re.sub(r"['\u2019]", "", code.lower())).split())
+    if len(words) > 60:
+        words = words[:61].rsplit(" ", 1)[0]
+    return words if _STEP_RE.match(words) else "stopped"
+
+
+def list_stop(code: str) -> dict:
+    """What list_code said, as a failure file's `extra` carries it."""
+    return {Fixed("list_stop"): Fixed(code)}
+
+
 def playwright_only(selector: str) -> str:
     """The Playwright-only part of this selector, or "". """
     selector = (selector or "").strip()

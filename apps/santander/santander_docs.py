@@ -476,7 +476,7 @@ class App:
                                            account=doc.account)
         except Exception:
             if out_path.is_file() and out_path.stat().st_size == 0:
-                out_path.unlink()
+                receipt_pdf.remove_unkept(out_path)
             raise
         if not saved:
             self._record(doc, State.FAILED,

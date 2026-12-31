@@ -378,12 +378,16 @@ CONTRACT_ID_RE = re.compile(r"(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[0-9A-Za-z]{18}")
 CONTRACT_PATH_RE = re.compile(r"/[A-Za-z]{2}/(" + CONTRACT_ID_RE.pattern + ")")
 # The travel link in the failure file keeps that host form and has its id
 # at the end of a deeper path. It may redirect to the same route without
-# the first path word, with one short numeric query.
+# the first path word, with one short numeric query. Either may end in one
+# slash, which contract_of leaves out.
 TRAVEL_REDIRECT_PATH_RE = re.compile(r"/[A-Za-z]{7}/[A-Za-z]{4}/[A-Za-z]{7}/("
-                                     + CONTRACT_ID_RE.pattern + ")")
+                                     + CONTRACT_ID_RE.pattern + ")/?")
 TRAVEL_PATH_RE = re.compile(r"/[A-Za-z]{2}" + TRAVEL_REDIRECT_PATH_RE.pattern)
 # Energy links have two labels before check24.de and eight digits between
-# two path words. Both orders of the host labels are supported.
+# two path words. Both orders of the host labels are supported. The recorded
+# page's address ends in a slash, and such a link is left unopened. A code
+# asked for on a page stops every later contract, and what an energy page
+# shows is not known.
 ENERGY_HOST_RE = re.compile(
     r"(?:[a-z0-9_-]{13}\.[a-z0-9_-]+|[a-z0-9_-]{4}\.[a-z0-9_-]{13})\.check24\.de")
 ENERGY_PATH_RE = re.compile(r"/[A-Za-z]{5}/([0-9]{8})/[A-Za-z]{7}")
@@ -607,8 +611,9 @@ def _query_known(url: str) -> bool:
 
 
 def contract_of(url: str) -> str:
-    """The contract a page address is of, as its host and path, or "" for an
-    address that is not a contract's page."""
+    """The contract a page address is of, as its host and path without the
+    slash a travel address may end in, or "" for an address that is not a
+    contract's page."""
     if not is_safe_url(url):
         return ""
     host, path = _netloc(url), _path(url)
@@ -618,12 +623,12 @@ def contract_of(url: str) -> str:
     if "#" in url or sign_in_address(url):
         return ""
     if recorded_host and TRAVEL_REDIRECT_PATH_RE.fullmatch(path) and _query_known(url):
-        return host + path
+        return host + path.removesuffix("/")
     if "?" in url:
         return ""
     if ((recorded_host and TRAVEL_PATH_RE.fullmatch(path))
             or (ENERGY_HOST_RE.fullmatch(host) and ENERGY_PATH_RE.fullmatch(path))):
-        return host + path
+        return host + path.removesuffix("/")
     return ""
 
 
@@ -677,7 +682,10 @@ def address_shape(url: str) -> dict:
     forms = {"host_form": bool(CONTRACT_HOST_RE.fullmatch(parts.netloc.lower())),
              "path_form": bool(CONTRACT_PATH_RE.fullmatch(parts.path)),
              "query_form": _query_known(url),
-             "id_at": next((i for i, p in enumerate(path, 1) if CONTRACT_ID_RE.fullmatch(p)), 0)}
+             "id_at": next((i for i, p in enumerate(path, 1) if CONTRACT_ID_RE.fullmatch(p)), 0),
+             "path_ends_with_separator": parts.path.endswith("/")}
+    if pairs:
+        forms["query_names_letters"] = all(re.fullmatch(r"[A-Za-z]+", n) for n, _ in pairs)
     if found:
         forms.update(action_in=found[0], action_list=found[1], action_entry=found[2])
     shape = {"on_site": is_safe_url(url), "host_labels": len(host),
@@ -756,6 +764,9 @@ class _Guard:
         self._session = tab.context.new_cdp_session(tab)
         self._session.on("Fetch.requestPaused", self._held)
         self.find_main()
+        # A service worker can load a page without its request being held here.
+        self._session.send("Network.enable")
+        self._session.send("Network.setBypassServiceWorker", {"bypass": True})
         self._session.send("Fetch.enable", {"patterns": [
             {"urlPattern": "*", "resourceType": "Document", "requestStage": "Request"}]})
 

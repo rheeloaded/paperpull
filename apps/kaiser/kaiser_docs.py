@@ -451,11 +451,10 @@ class App:
         except (site.SessionExpired, site.ListStopped, BrowserError) as stop:
             if not isinstance(stop, site.SessionExpired) and (
                     page is None or not site.looks_signed_out(page)):
-                self.write_failure("read my documents", "my documents did not answer")
-                # A browser's own message can quote the page, so only the
-                # list's fixed words are said.
-                said = str(stop) if isinstance(stop, site.ListStopped) else site.OPEN_BILL_LIST
-                print(f"Kaiser Permanente document discovery stopped. {said}")
+                self.write_failure("read my documents", "my documents did not answer",
+                                   extra=failure.list_stop(failure.list_code(stop)))
+                print(f"Kaiser Permanente document discovery stopped ({failure.list_code(stop)}).")
+                self._say_next_step(stop, site.OPEN_BILL_LIST)
                 raise SystemExit(0)
             docs = None
         except pressing.Stop:
@@ -604,12 +603,16 @@ class App:
                 self.stats["failed"] += 1
             self._delay()
 
+    def _say_next_step(self, stop, otherwise: str) -> None:
+        print(site.next_step(stop) or otherwise)
+
     def list_changed(self, stop) -> None:
         """Leave the statement pending when the list or session needs attention."""
         log.info("Kaiser Permanente bill download stopped before the selected document was saved")
-        self.write_failure("read my documents again", "my documents did not answer")
-        listing.read_again_stopped(self, (
-            f"Kaiser Permanente bill download stopped. {stop}"))
+        self.write_failure("read my documents again", "my documents did not answer",
+                           extra=failure.list_stop(failure.list_code(stop)))
+        said = f"Kaiser Permanente bill download stopped ({failure.list_code(stop)})."
+        listing.read_again_stopped(self, " ".join([said, site.next_step(stop)]).strip())
 
     def _known_pdfs(self) -> dict[str, Path]:
         """Find completed PDFs already saved by the connector, including earlier views."""

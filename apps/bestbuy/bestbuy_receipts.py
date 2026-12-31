@@ -25,6 +25,7 @@ from paperpull_core import tabs
 from paperpull_core import listing
 from paperpull_core import not_shown
 from paperpull_core import pressing
+from paperpull_core import redirects
 from paperpull_core import renaming
 from paperpull_core import saved_copy
 from paperpull_core.journal import Journal
@@ -349,7 +350,9 @@ class App:
         print("Sign in manually (username, password, any verification codes).")
         print("This tool never touches your credentials.\n")
         page = self.page()
-        page.goto(site.URLS["home"], wait_until="domcontentloaded", timeout=60000)
+        if not redirects.open_sign_in(page, site.URLS["home"], site.is_safe_url):
+            raise SystemExit("The sign-in page did not open. Check the connection, then run "
+                             "--login again.")
         # Under the panel there is no console to press Enter at, and this
         # used to read end-of-file and stop the run before it could check
         # anything, with a message about .bat files (#48). Nothing is
@@ -1323,19 +1326,20 @@ class App:
             history = history or {}
         except Exception as e:
             print(f"  Could not survey the purchase history: {type(e).__name__}")
+        report = history
         if stopped is not None:
             # The file says the history was not read and why, in the stop's
             # own words.
             stop = stopped
-            history = dict(history or {}, documents_page_opened=bool(opened),
-                           stopped={"step": stop.step, "reason": stop.reason, "facts": stop.facts})
-        if history is not None:
-            counted = [h for k, h in history.items() if k.isdigit()]
+            report = dict(history or {}, documents_page_opened=bool(opened),
+                          stopped={"step": stop.step, "reason": stop.reason, "facts": stop.facts})
+        if report is not None:
+            counted = [h for k, h in (history or {}).items() if k.isdigit()]
             after = {"cards_collected": sum(h.get("entries", 0) for h in counted),
                      "became_purchases": sum(h.get("entries", 0) for h in counted)}
             out = self.paths.diagnostics / "diagnose-history.json"
-            tab.keep(history)
-            write_shaped(out, history, words)
+            tab.keep(report)
+            write_shaped(out, report, words)
             print(f"  Wrote {out}")
             print("  That is the detailed file, for repairing this provider. Any word")
             print("  in it that is not on PaperPull's fixed list is written as its")

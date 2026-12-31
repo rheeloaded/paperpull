@@ -247,8 +247,9 @@ def test_empty_or_ambiguous_control_not_safe():
     assert not site.is_safe_control("Give us a call")
 
 
-def test_the_keepalive_is_safe_but_plain_continue_is_not():
-    assert site.is_safe_control("Continue session")
+def test_neither_the_keepalive_nor_a_plain_continue_is_safe():
+    assert not site.is_safe_control("Continue session")
+    assert not site.is_safe_control("I'm still here")
     assert not site.is_safe_control("Continue")
 
 

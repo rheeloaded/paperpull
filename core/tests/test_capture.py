@@ -57,14 +57,15 @@ def test_an_empty_file_is_not_taken(tmp_path):
     assert take_new_pdf(dl, before, out) is False
 
 
-def test_it_replaces_whatever_was_at_the_destination(tmp_path):
+def test_it_never_replaces_what_is_at_the_destination(tmp_path):
     dl, out = tmp_path / "dl", tmp_path / "out.pdf"
     dl.mkdir()
-    out.write_bytes(b"stale")
+    out.write_bytes(b"somebody else's")
     before = snapshot(dl)
     (dl / "new.pdf").write_bytes(PDF)
-    assert take_new_pdf(dl, before, out) is True
-    assert out.read_bytes() == PDF
+    assert take_new_pdf(dl, before, out) is False
+    assert out.read_bytes() == b"somebody else's"
+    assert (dl / "new.pdf").read_bytes() == PDF
 
 
 def test_no_download_folder_is_not_an_error(tmp_path):

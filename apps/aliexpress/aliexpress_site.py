@@ -527,9 +527,12 @@ def _receipt_info(receipt: dict, order_id: str):
 
 def _invoice_entries(listed: dict) -> list:
     """The invoice list's entries. An order with no papers answers a list
-    that is empty. An answer that did not succeed, or holds no list, is not
-    read as no papers."""
+    that is empty, or succeeds with its data an empty object (issue #495).
+    An answer that did not succeed, has no data, or whose data holds
+    anything else without the list, is not read as no papers."""
     data = listed.get("data") if listed.get("succeeded") is True else None
+    if data == {}:
+        return []
     entries = data.get("invoiceInfoDTOList") if isinstance(data, dict) else None
     if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
         raise ListStopped("AliExpress returned an unrecognized invoice list")
@@ -583,11 +586,11 @@ def _receipt_pdf(page, paper: Paper, out_path: Path) -> bool:
     try:
         text = " ".join(pdf_reader.page_texts(out_path.read_bytes(), pages=2))
     except Exception:
-        out_path.unlink(missing_ok=True)
+        shared_folder.remove_unkept(out_path, missing_ok=True)
         return _refuse("unreadable")
     if not (re.search(r"order\s+id", text, re.I) and _printed(text, paper.order_id)
             and _printed_date(text, paper.date) and re.search(TOTAL_WORD, text, re.I)):
-        out_path.unlink(missing_ok=True)
+        shared_folder.remove_unkept(out_path, missing_ok=True)
         return _refuse("wrong")
     return True
 

@@ -307,6 +307,23 @@ def test_a_second_print_that_passes_takes_the_first_ones_place(tmp_path, monkeyp
     assert sorted(f.name for f in out.parent.iterdir()) == [out.name]
 
 
+def test_a_second_print_left_by_a_killed_run_does_not_cost_the_retry(tmp_path):
+    """The core refuses a name something has, and a leftover had it (#362).
+    The core's own print here, with only the browser stood in for."""
+    import base64
+    session = SimpleNamespace(
+        send=lambda *a, **kw: {"data": base64.b64encode(RECEIPT).decode()}, detach=lambda: None)
+    page = SimpleNamespace(evaluate=lambda *a: "screen", emulate_media=lambda **kw: None,
+                           context=SimpleNamespace(new_cdp_session=lambda page: session))
+    app = _app(tmp_path)
+    out = app.paths.folder_for(IN_STORE, "Receipt") / "2026-09-19 Meijer Mixed Purchases Receipt.pdf"
+    out.write_bytes(SOMETHING_ELSE)
+    out.with_name(out.name + ".second").write_bytes(b"half a print")
+    assert app._finish_pdf(page, _purchase(), out, source_page=page) is True
+    assert out.read_bytes() == RECEIPT
+    assert [f.name for f in out.parent.iterdir()] == [out.name]
+
+
 def test_verified_direct_pdf_replaces_list_placeholder_before_history_write(tmp_path):
     from paperpull_core.models import Item
     purchase = _purchase()

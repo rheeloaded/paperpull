@@ -663,7 +663,7 @@ READS_THE_TAB_LEFT_OPEN = {
     "huntington",
     "invest529", "marinwater", "mbna", "mercury", "mtb", "municipalonlinepayments", "mypay",
     "norisbank", "nwnatural",
-    "officedepot", "oneandone", "progressive", "raisin", "renaultbank", "republicservices",
+    "officedepot", "progressive", "raisin", "renaultbank", "republicservices",
     "rocketmortgage", "samsclub", "santander", "santanderus", "sonic", "strike", "traderepublic",
     "treasurydirect", "tsp", "ubiquiti", "welcomelink", "wellsfargo",
 }
@@ -678,6 +678,7 @@ LOADS_ONLY_A_TAB_ON_ITS_SITE = {
     "kaiser": "the bills are read only in a tab already on My Documents (_require_history_frame)",
     "netbenefits": "make_statement and read_plan_choices ask only a tab already on a signed-in "
                    "workplaceservices page",
+    "oneandone": "collect_documents stops as signed out at a tab that is not on 1&1's site",
     "ottonova": "its page() opens the sign-in page in a blank tab of the run's own before "
                 "Diagnose is handed it, which no stand-in for page() does here",
     "scalable": "Diagnose lists with none_off_the_mailbox, which finds nothing off the mailbox",

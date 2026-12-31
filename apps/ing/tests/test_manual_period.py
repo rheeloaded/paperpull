@@ -55,8 +55,11 @@ class Bank(SupervisedPage):
         return self.list_session.navigate(url)
     def wait_for_timeout(self, _ms):
         pass
+    def evaluate(self, js, arg=None):
+        return self.supervised_evaluate(js, arg)
     def move(self,source,tab):
         self.active=(source,tab); self.origin+=1; self.url=site._AREAS[source]+f"?{self.origin}"
+        self.reset_period()
     def accounts(self,page,source,*,require_readable=False):
         self.move(source,""); return ["","Child"]
     def open(self,page,source,again=False):
@@ -75,6 +78,7 @@ class Bank(SupervisedPage):
             raise site.ListStopped("simulated filter confirmation failure")
         self.origin+=1; self.url=site._AREAS[source]+f"?{self.origin}"
         self.maximum_address = self.url
+        self.apply_maximum()
         if self.changed==self.active and self.filters.count(self.active)>1:
             self.lists[self.active].append(candidate("unexpected"))
         element = MagicMock()
@@ -211,10 +215,15 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.run_app("--resume"),0)
         self.assertEqual(set(self.bank.fetches)&first,set())
         self.assertEqual(len(self.bank.fetches),4)
-    def test_resume_when_everything_is_complete_does_not_open_ing(self):
+    def test_resume_when_everything_is_complete_reads_only_the_period(self):
         self.assertEqual(self.run_app("--all", "--yes"), 0)
-        with patch.object(docs.App, "page", side_effect=AssertionError("opened ING")):
+        before = list(self.bank.history), self.bank.origin
+        with patch.object(docs.App, "cmd_discover", side_effect=AssertionError("read the lists")), \
+                patch.object(site, "_look", side_effect=AssertionError("read a list")):
             self.assertEqual(self.run_app("--resume"), 0)
+        self.assertEqual((self.bank.history, self.bank.origin), before)
+        with patch.object(docs.App, "page", side_effect=AssertionError("opened ING")):
+            self.assertEqual(self.run_app("--resume", "--dry-run"), 0)
     def test_changed_view_stops_before_fetch(self):
         # First batch contains newest document in child postbox.
         self.bank.changed=("postbox","Child")

@@ -488,10 +488,12 @@ class App:
             # Nothing of this listing is recorded, and the listing stays
             # noted as one that stopped, so neither this run nor a Resume
             # calls it whole.
-            print(f"\n!! The BW-Bank list could not be read whole, since {stop}.")
+            print(f"\n!! The BW-Bank list could not be read whole ({failure.list_code(stop)}).")
+            self._say_next_step(stop)
             print("   Nothing from this listing is recorded, and this run stops rather than")
             print("   call the list read. Look at the browser window, then run it again.")
-            self.write_failure("read the documents list", "the list stopped partway")
+            self.write_failure("read the documents list", "the list stopped partway",
+                               extra=failure.list_stop(failure.list_code(stop)))
             raise SystemExit(1)
         log.info("BW-Bank: %d document(s) in the Postfach", len(raw))
         # A document with no date the app can read has no key, so it is
@@ -647,6 +649,10 @@ class App:
             "window, then run this again.",
         ])
 
+    def _say_next_step(self, stop) -> None:
+        if site.next_step(stop):
+            print("   " + site.next_step(stop))
+
     def list_changed(self, stop) -> None:
         """Stop the run because the list could not be read again while a
         document was sought. Nothing is recorded against the document, and
@@ -654,9 +660,11 @@ class App:
         that lists carries on from (listing.read_again_stopped)."""
         log.info("the list could not be read again (%s, %s)", type(stop).__name__,
                  failure.error_kind(stop))
-        self.write_failure("read the documents list again", "the list stopped partway")
-        listing.read_again_stopped(self, (
-            "The BW-Bank list could not be read again whole (%s), so this run stops here." % stop))
+        self.write_failure("read the documents list again", "the list stopped partway",
+                           extra=failure.list_stop(failure.list_code(stop)))
+        said = ("The BW-Bank list could not be read again whole (%s), so this run stops here."
+                % failure.list_code(stop))
+        listing.read_again_stopped(self, " ".join([said, site.next_step(stop)]).strip())
 
     def download_one(self, page, doc: Document, filename: str):
         """Download one document PDF straight to its final path.
@@ -1202,8 +1210,18 @@ def main(argv=None):
                 bwbank_batch.run(app.page(), "pilot" if args.batch_pilot else "all",
                                  app.paths.root / "Sammeldownloads")
             except bwbank_batch.PostboxError as error:
-                app.write_failure("download an inbox batch", "the inbox batch did not finish")
-                print(error)
+                app.write_failure("download an inbox batch", "the inbox batch did not finish",
+                                  extra=failure.list_stop(failure.list_code(error)))
+                print(f"The BW-Bank inbox batch did not finish ({failure.list_code(error)}).")
+                if isinstance(error, bwbank_batch.ZipNotKept):
+                    print("That ZIP was not kept. Without a batch, the app saves the documents one")
+                    print("at a time.")
+                elif isinstance(error, bwbank_batch.TooManyPages):
+                    print("The ZIPs saved so far are kept. Without a batch, the app saves the")
+                    print("documents one at a time.")
+                else:
+                    print("Sign in to BW-Bank, open the Posteingang with no row selected, then run")
+                    print("it again.")
                 return 2
         elif args.login:
             app.cmd_login()

@@ -85,9 +85,10 @@ is correspondingly small.
   freezes/locks/replaces a card, requests a credit-line increase, disputes,
   applies, or changes a setting; a control must *also* look like a document
   action before it may be clicked.
-- **Session timeouts.** Discover shows an inactivity "stay logged in?" modal;
-  only its keep-alive control is ever clicked. On a real sign-out the app stops
-  and hands control back to you.
+- **Session timeouts.** Discover shows an inactivity "stay logged in?" modal.
+  The app never answers it. The run stops and asks you to sign in again, and
+  Resume picks up where it stopped. On a sign-out the app stops and hands
+  control back to you.
 
 ## History available
 

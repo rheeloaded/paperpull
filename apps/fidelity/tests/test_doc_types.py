@@ -89,6 +89,13 @@ def test_epoch_dates_are_midnight_eastern_in_both_halves_of_the_year():
     assert site.epoch_date(None) == "" and site.epoch_date("x") == ""
 
 
+def test_an_unset_epoch_is_no_date_and_the_tax_year_stands_in():
+    assert site.epoch_date(-62135751600) == ""
+    assert site.epoch_date(0) == ""
+    row = site._row("Tax Form", "Tax Document", {"docDetail": {"docPeriodStartDate": -62135751600, "docPeriodEndDate": -62135751600}}, {}, "TAX", year=2022)
+    assert row["date"] == "2022-12-31"
+
+
 ACCOUNTS = {"123456789": {"type": "Brokerage", "name": "BrokerageLink"},
             "12345": {"type": "WPS", "name": "SOME EMPLOYER RETIREMENT SAVINGS PLAN"}}
 

@@ -229,7 +229,7 @@ def _clear(path) -> None:
     if not path:
         return
     try:
-        Path(path).unlink(missing_ok=True)
+        shared_folder.remove_unkept(path, missing_ok=True)
     except OSError:
         pass
 

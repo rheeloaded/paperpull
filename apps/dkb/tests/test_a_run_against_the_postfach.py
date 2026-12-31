@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import storage  # noqa: F401  binds this provider's AppSpec
 import dkb_docs as docs
 import dkb_site as site
+from paperpull_core import failure
 from paperpull_core import storage as core_storage
 from paperpull_core.run_reporting import ListNotRead
 
@@ -301,14 +302,20 @@ def test_a_list_that_stops_while_documents_download_stops_the_run_once(home, pat
 
 def discover_stops(home) -> str:
     """Discover stopped with its list not called whole and nothing recorded,
-    and what it said."""
+    and why. The run says the stop's fixed words and never its own text,
+    which can hold a count, so the reason is read from the stop itself."""
     with pytest.raises(SystemExit) as stop:
         home.run("--discover")
     said = " ".join(home.capsys.readouterr().out.split())
     assert stop.value.code == 1
     assert not home.listed_whole()
     assert home.store("discovery.json") == {}
-    return said
+    listed = stop.value.__context__
+    assert isinstance(listed, site.ListStopped)
+    code = failure.list_code(listed)
+    assert code != "stopped" and "!! The DKB list could not be read whole (%s)." % code in said
+    assert str(listed) == listed.code or str(listed) not in said
+    return str(listed)
 
 
 @pytest.mark.parametrize("left_out", [{"P1", "P2"}, {"P2"}], ids=["no_messages", "one_message_short"])
@@ -319,8 +326,7 @@ def test_messages_that_leave_a_document_out_stop_the_listing(home, left_out):
     the day the messages came back, and it was saved again."""
     home.bank.documents = [statement("P1", 1), cost_note("P2")]
     home.bank.no_message = left_out
-    said = discover_stops(home)
-    assert "messages leave out %d document" % len(left_out) in said
+    assert "messages leave out %d document" % len(left_out) in discover_stops(home)
 
 
 def test_a_postfach_answering_empty_while_its_messages_name_documents_stops(home):

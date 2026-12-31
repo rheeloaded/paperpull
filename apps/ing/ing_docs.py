@@ -577,6 +577,11 @@ class App:
                 # clean, as a Resume after it does (paperpull_core.listing).
                 raise SystemExit(0)
         self.check_session(page)
+        if self.stats.get("mode") == "resume":
+            # Before a list is opened, which puts ING's own period back.
+            self._period_before = site.period_shown(page)
+            if self._period_before == site.TEN_YEARS:
+                print("\nEach list opens at ING's own period again, so apply ten years when asked.")
 
         # The Postbox and its archive, read from the page as it shows them.
         # Two documents can share a title and a date (a statement and its
@@ -648,6 +653,8 @@ class App:
         for d, (occ, sure) in zip(raw, self._numbered(raw)):
             n_new += self._record_statement_doc(d, occ, sure)
         self.discovery.save()
+        # Which period the list covered, for Resume to compare (#378).
+        listing.covers(self, site.period_read())
         # Keep the home rows from a first run with unreadable tabs. Its
         # listing stays incomplete so Resume still calls for a new list.
         if not unread_tabs:
@@ -806,17 +813,16 @@ class App:
             if owner is None:
                 return False
             claims = self._folder_claims.setdefault(site.folder_key(label), set())
-            # Move also supplies a required first folder for an ordinary
-            # naming pattern (such as {year}). It is not a named home folder
-            # just because it is required. Keep the extra check for the
-            # configured option and for home names recorded by earlier runs.
-            adopting_home = (owner == "" and bool(required)
-                             and (bool(self.home_account_folder)
-                                  or site.folder_key(required) in self._named_home_folders))
-            # Known conflicting owners are always refused. Without the
-            # option, an index-only row of unknown ownership must not block
-            # ordinary filing; the core still chooses a free filename.
-            allowed = {owner} if self.home_account_folder or adopting_home else {owner, None}
+            # The home account requires a folder only when it is a named home
+            # folder, the configured one or one an earlier run used. A folder
+            # of an ordinary naming pattern (such as {year}) is not required
+            # for it, so it is never taken for one (#410).
+            adopting_home = owner == "" and bool(required)
+            # Known conflicting owners are always refused. An index-only row
+            # of unknown ownership must not block ordinary filing; the core
+            # still chooses a free filename.
+            allowed = ({owner} if adopting_home or (owner and self.home_account_folder)
+                       else {owner, None})
             if claims - allowed:
                 return False
             first = root / label
@@ -1287,16 +1293,43 @@ class App:
         self.process(docs, dry_run=self.args.dry_run)
         self._finish_partial_download()
 
+    def _another_period(self) -> bool:
+        """Whether the last whole list may not cover the period ING shows
+        now, so that nothing left to download does not mean nothing left. A
+        period not known on either side counts as another. Reads the Postbox
+        on screen as it stands, opening it only when neither list is shown. A
+        session that has ended stops here, before the note is touched."""
+        page = self.page()
+        site.ensure_statements(page)
+        self.check_session(page)
+        shown, noted = site.period_shown(page), listing.last_period(self)
+        if shown == noted and shown != site.UNKNOWN_PERIOD:
+            return False
+        print("\nThe last list may not cover the period ING shows now, so the lists are")
+        print("read again first.")
+        return True
+
     def cmd_resume(self):
         self.stats["mode"] = "resume"
         docs, waiting = listing.resume_batch(self)
-        if docs and not self.args.dry_run:
+        cut_short = None
+        if not self.args.dry_run:
+            # A dry run asks nothing of the browser.
+            cut_short = listing.before_resume(self)
             # A pending download may need the holder's filter again.
-            listing.before_resume(self)
-            self.cmd_discover(quiet=True, finish=False)
-            docs, waiting = listing.resume_batch(self)
+            if docs or self._another_period():
+                self._period_before = ""
+                self.cmd_discover(quiet=True, finish=False)
+                if (self._period_before == site.TEN_YEARS
+                        and site.period_read() != site.TEN_YEARS):
+                    print("\n!! ING showed ten years before this run, and not every list was read at")
+                    print("   ten years, so older documents may be missing. Run Discover and apply")
+                    print("   ten years for each list when asked.")
+                docs, waiting = listing.resume_batch(self)
+                cut_short = None
         self._finish_partial_download(lambda: listing.resume(
-            self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting))
+            self, docs, lambda left: self.process(left, dry_run=self.args.dry_run),
+            waiting=waiting, cut_short=cut_short))
 
 
     def cmd_rename(self):
@@ -1316,10 +1349,21 @@ class App:
             if record is None:
                 return None
             if not record:
-                # An index-only copy cannot safely be assigned to an account.
-                # Preserve the old behaviour for a flat file without this option.
+                # An index-only copy cannot safely be assigned to an account,
+                # unless its row carries the key of a home account document,
+                # as the older copy Download again leaves does. That one is
+                # filed as the newer one is, in the home account's folder
+                # when the setting names one (#410).
                 path = Path(row["PDF Full Path"])
-                if self.home_account_folder or self._reserved_home_names:
+                if self._row_owners(row) == {""}:
+                    if not self.home_account_folder:
+                        return record
+                    required_folders[id(row)] = self.home_account_folder
+                    return {"account_folder": self.home_account_folder}
+                if self.home_account_folder:
+                    return None
+                # Preserve the old behaviour for a flat file without this option.
+                if self._reserved_home_names:
                     return None
                 if not any(path.parent == Path(f) for f in self.paths.filing_folders()):
                     return None
@@ -1338,6 +1382,14 @@ class App:
                 if root in path.parents and self.paths.filed_here(path):
                     return root
             return home
+
+        def pattern_folder(row):
+            """The first folder today's naming pattern files a home account
+            document in, "" for a pattern without folders."""
+            record = next((rec for key, rec in self.progress.data.items()
+                           if isinstance(rec, dict)
+                           and document_digest(key) == row.get(DOCUMENT_KEY_COLUMN)), {})
+            return site.folder_key(renaming.pattern_folder(row, record))
 
         def rename_folder_ok(home, name, where, row):
             if Path(home) == self.paths.manual_review:
@@ -1360,6 +1412,17 @@ class App:
             if os.environ.get(renaming.MOVE_DOCUMENTS_ENV, "").strip() in ("1", "new"):
                 # Move preserves the saved folder, not the current setting.
                 account_folder = parts[0] if len(parts) >= 2 else ""
+                # For the home account that is a folder only when it is a
+                # named home folder. A naming pattern's own, {year} say, may
+                # be left out where it has no room, and may hold files saved
+                # there by hand (#410). With the setting on, a folder that is
+                # neither may be a home folder an earlier version's Rename
+                # used and wrote down nowhere, so it is checked like one.
+                if (owner == "" and site.folder_key(account_folder) not in (
+                        self._named_home_folders | {site.folder_key(self.home_account_folder)})
+                        and (not self.home_account_folder
+                             or site.folder_key(account_folder) == pattern_folder(row))):
+                    account_folder = ""
             if owner and site.folder_key(account_folder) != owner:
                 return False
             return self._destination_ok(home, where / "document.pdf",
@@ -1369,6 +1432,33 @@ class App:
                                   naming_record=rename_record, rename_home=rename_home,
                                   destination_ok=rename_folder_ok)
         self.stats["failed"] += result.failed
+        if apply_changes:
+            self._note_home_folder()
+
+    def _note_home_folder(self) -> None:
+        """Write the home account's folder into the record of each of its
+        documents in that folder, as a download into it does. Rename moved
+        them there without it, so once the setting was cleared a Move took
+        the folder for an ordinary one and filed them beside another
+        account's hand-saved PDFs (#410). Read from where each file is, so
+        one an earlier version renamed is written down as well. The save on
+        the way out writes the records."""
+        if not self.home_account_folder:
+            return
+        for key, rec in list(self.progress.data.items()):
+            if (not isinstance(rec, dict) or rec.get("tab") or key.startswith("@")
+                    or rec.get("account_folder") == self.home_account_folder):
+                continue
+            raw = shared_folder.path_text(rec.get("pdf_path"))
+            path = Path(raw) if raw else None
+            root = self._filing_root(path) if path else None
+            if root is None or root == self.paths.manual_review:
+                continue
+            parts = path.relative_to(root).parts
+            if len(parts) >= 2 and (site.folder_key(parts[0])
+                                    == site.folder_key(self.home_account_folder)):
+                self.progress.update(key, {"account_folder": self.home_account_folder},
+                                     save=False)
 
     def cmd_verify(self):
         self.stats["mode"] = "verify"

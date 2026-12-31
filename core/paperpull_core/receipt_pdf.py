@@ -25,7 +25,7 @@ from . import browser as _launcher
 from . import intake as _intake
 from . import pdf_reader as _pdf_reader
 from . import shared_folder as _shared_folder
-from .shared_folder import move_to_review
+from .shared_folder import move_to_review, remove_unkept
 from .characters import whole_characters
 from .identity import MIN_TEXT, amount_variants, date_variants, on_its_own
 from .models import ValidationResult
@@ -314,9 +314,9 @@ def print_page_to_pdf(page, out_path: Path) -> None:
                 pass
         if not data.startswith(PDF_MAGIC):
             raise RuntimeError("printToPDF returned non-PDF data")
-        # On PaperPull Server never written through a link left at its name,
-        # a staged ".delivering" name among them.
-        _shared_folder.write_bytes(out_path, data)
+        # Never written over a file that came meanwhile, nor through a link
+        # left at its name, a staged ".delivering" name among them.
+        _shared_folder.write_print(out_path, data)
     finally:
         try:
             page.emulate_media(media="print" if before == "print" else "null")
@@ -875,21 +875,18 @@ def _resolver_rules(hosts) -> str:
 
 def _print_checked(page, out_path: Path, still_the_providers) -> None:
     """Print the page, asking still_the_providers before and after, and
-    remove what was printed when the page left while it printed."""
+    save nothing when the page left while it printed."""
     still_the_providers()
     page.emulate_media(media="print")
     # Printed to bytes and written by the core, never by Playwright's own
     # plain open, which follows a link left at out_path.
-    _shared_folder.write_bytes(out_path, page.pdf(
+    data = page.pdf(
         format="Letter", print_background=True, prefer_css_page_size=True,
         display_header_footer=False,
-        margin={"top": "0.4in", "bottom": "0.4in", "left": "0.4in", "right": "0.4in"}))
-    try:
-        still_the_providers()
-    except ValueError:
-        # Left while it printed, so what was printed is in doubt.
-        out_path.unlink(missing_ok=True)
-        raise
+        margin={"top": "0.4in", "bottom": "0.4in", "left": "0.4in", "right": "0.4in"})
+    # Left while it printed, what was printed is in doubt.
+    still_the_providers()
+    _shared_folder.write_print(out_path, data)
 
 
 def _tab_frame_id(context, page) -> str:
@@ -928,9 +925,8 @@ def render_url_headless(playwright, storage_state: dict, url: str,
     person's browser and printed.
 
     Nothing is printed when the tab was sent off the provider's hosts at any
-    point, or is not on them at the moment of printing, and a PDF already
-    written then is removed. Raises ValueError for those, SandboxRefused
-    when the browser's sandbox cannot start, NoOwnChromium when Playwright's
+    point, and nothing is saved when it is not on them once it is printed.
+    Raises ValueError for those, SandboxRefused when the browser's sandbox cannot start, NoOwnChromium when Playwright's
     own Chromium is not on this computer, RuntimeError(PROXY_REFUSED)
     behind a proxy, and Playwright's own error when the page could not be
     opened at all.
@@ -1702,10 +1698,11 @@ def _same_bytes(a, b) -> bool:
 
 
 def save_download(download, out_path: Path) -> None:
-    """Save a Playwright download event directly to its final path.
+    """Save a Playwright download event under a new name.
 
     One larger than a document may be is never put there, and raises
-    TooLarge (intake.save_download_as)."""
+    TooLarge (intake.save_download_as). Nor is one put over a file that has
+    the name, which raises FileExistsError."""
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     _intake.save_download_as(download, out_path)

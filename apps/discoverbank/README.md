@@ -94,12 +94,9 @@ Walmart, Verizon and Chase apps, never the bundled Playwright Chromium.
   hold `%PDF-` within their first 1024 bytes before anything is written to
   disk, and the saved file must then open as a PDF with a page, or it is
   moved to Manual Review.
-- **Read-only.** The one control a run presses is the keep-alive button of
-  Discover's inactivity dialog, when it shows, a button whose whole name is
-  *I'm still here*, *Stay signed in*, *Continue session* or *Keep me signed
-  in* (or *logged in* in either), so a long run is not signed out partway. It only keeps the session.
-  Nothing else on the page is pressed, chosen or typed into, Diagnose
-  included. The guards refuse transfers, wires, Zelle, payments and profile
+- **Read-only.** Nothing on the page is pressed, chosen or typed into, Diagnose
+  included. When Discover's inactivity dialog shows, the run stops and asks
+  you to sign in again, and Resume picks up where it stopped. The guards refuse transfers, wires, Zelle, payments and profile
   changes, and `card.discover.com` and `cards.discover.com` are refused
   hosts.
 

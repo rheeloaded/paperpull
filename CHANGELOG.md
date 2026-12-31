@@ -9,6 +9,129 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ## [Unreleased]
 
+### Added
+
+- **Your own names for the kinds of document, set once for every provider
+  (#300, thanks @MelleD).** The File names page has a box for each kind,
+  `Kontoauszüge` for `Statement` say, and saves the names for every provider
+  or only the one chosen. They are written to each config.json as
+  `shared_kind_aliases`, and a provider's own `kind_aliases` still wins. The
+  preview shows them before they are saved. Saving renames nothing, and the
+  files already saved change only through the Rename preview the page offers
+  afterwards.
+- **Bank transactions can take some of a provider's accounts (#404, thanks
+  @tobintax).** Choose one provider on the Spreadsheets page and tick the
+  accounts to export, or name them with `--account` on the command line, where
+  `--list-accounts` lists them. They go by the names your `account_aliases` give
+  them where set. The file has the accounts in its name, so it never replaces the
+  full one, and the export says which accounts it holds, how much each gave and
+  what was left out. With none chosen, the file takes every account, as before.
+- **Huntington Bank, account and mortgage statements, escrow analyses, tax forms
+  and letters, untested beyond one sign-in (#421).** It was a first shell and
+  downloads now. After you sign in, the run opens View Statements and Documents by
+  its address, asks for the list that page asks for, for every account, and presses
+  nothing. A list it cannot read whole stops the run, and Continue then reads the
+  list again before it takes anything. Run on one sign-in with a checking account
+  and a mortgage.
+- **1&1, the invoices (Rechnungen) in the Control-Center's archive, untested
+  (#306, thanks @OberstK).** It was a first shell and is built now, from a
+  tester's recording, and has not run on an account yet. After you sign in, the run
+  opens the invoice archive by its address, asks for the list that page asks
+  for, a year at a time back to two empty years in a row, and presses nothing. A list it cannot read whole stops the
+  run and records nothing. The mailbox and its attachments are not read.
+- **ING's Resume notices when you switch the Postbox to ten years (#378, thanks
+  @dasHorst99).** A list read to its end now notes whether it covered one year
+  or ten, as ING's own period control showed it. When you have applied another
+  period since, Resume reads the lists again before it calls anything complete,
+  also after a run that stopped while listing and for a list from before this
+  was noted. PaperPull only reads the control. You still choose the period and
+  press Apply yourself, again for each list when Resume asks.
+
+### Fixed
+
+- Fidelity no longer stops listing documents when a tax form carries an unset
+  date. The hub sends a negative epoch for it, which crashed the run with "year
+  0 is out of range". Such a date is now ignored and the tax year stands in.
+- Poppins Payroll saves the setup forms (SS-4, 2848, IL-2848 and the Illinois
+  unemployment insurance power of attorney). Poppins stores them under names
+  with no .pdf at the end, which the app refused, so each one failed on every
+  run.
+- Ally, Capital One, Chase, Discover, Discover Bank, Navy Federal, U.S. Bank
+  and Vanguard stop and ask you to sign in again when the provider asks whether
+  you are still there, as Schwab does. They used to press its "Continue session"
+  or "I'm still here" button themselves. Nothing on that prompt is pressed now,
+  and Resume picks up where the run stopped. The panel says the provider needed
+  you and offers the sign-in, for Schwab too (#474).
+- More sign-in pages refuse a redirect off the provider's hosts before it is
+  followed, as comdirect's and others already did (#332). Bank of America's
+  is one, and so is the page a shop's app opens when it starts its own
+  browser, for Amazon, Apple, Best Buy, Costco, eBay, Gap, GitHub, Home Depot,
+  Kroger, Lowe's, Meijer, Target, Uber and Walmart. CHECK24 checked its
+  redirects already, and now also when the other site left a service worker in
+  the browser.
+- **A download saved by the shared code never replaces a file that came
+  meanwhile (#362).** An app picks a free name before it asks for a document.
+  A sync client or another run can put a file under that name while the
+  document is on its way, and a browser download, a document read from a tab
+  or a printed receipt was then written over it. These are now put in place
+  only under a name nothing has. Otherwise the document counts as not saved,
+  the file that came is left alone, by the app's cleanup after a failed save
+  too, and the next run asks for the document again under a free name. The
+  apps that write a document themselves still can replace one, and follow
+  later.
+
+- **Rename and Move no longer refuse or leave behind files in seven unusual
+  setups (#410).** ING remembers the `home_account_folder` a Rename filed
+  documents in, so after the setting is cleared a Move still stops before a
+  folder of that name holding another account's PDF. An ING Move files a
+  statement in the folder of its kind when the year folder its naming pattern
+  gives it has no room, and a PDF saved by hand in that year folder no longer
+  blocks it when the setting is on. An ING Rename takes the older copy
+  Download Again left in a year folder, or in the home account's own folder,
+  along with the newer one. In every app, a Move works into a folder that can be
+  written to and not listed, takes documents out of an archive filed with kind
+  folders when the documents folder becomes its parent with kind folders off,
+  and no longer mistakes a folder of a kind for a naming pattern's folder of
+  the same name. Nothing is deleted or replaced, as before.
+- **Costco's item lists no longer miss items without saying so (#483, thanks
+  @irashad05).** A warehouse item with a number under five digits, as much of
+  the fresh food has, was left out of the order history. An online item with a
+  discount of its own was listed at its price before it, and now has it taken
+  off when the prices add up to the order's subtotal and the discounts to its
+  discount. When the items read do not add up to the subtotal on the receipt,
+  the run says so and the Notes column gives both amounts. The PDFs, dates and
+  totals were right and do not change, and neither do receipts already saved.
+- **Eighteen more apps keep an error's own text out of their logs and messages
+  (#308).** Alpaca, Amazon Visa, BBVA, Best Buy, Bilt, BW-Bank, Cetera, Chase
+  business, Cloudflare, Coinbase, Consorsbank, 1822direkt, DKB, FedEx, First
+  Horizon, Hanseatic Bank, the IRS and Kaiser Permanente no longer put an
+  error's own text in a log or on screen when a list or a document fails. That
+  text can carry a file path, an address or a page's words, and a log can be
+  shared. When a list stops, most of them name the check that stopped it in
+  fixed words, on screen and in the failure file. Where only you can clear the
+  stop, Cloudflare, Hanseatic Bank, Kaiser Permanente and BW-Bank say how, such
+  as trying again later when Cloudflare limits requests. A BW-Bank inbox batch
+  asks you to sign in again only when that can help, not when its ZIP is too
+  large or holds no PDF.
+- **AOK reads a Postfach of more than one page when its list also names the box
+  and a sort (#303).** The run stopped on both, though they leave no document
+  out. It now takes the Postfach's own word under a name it does not know, and a
+  sort by one date in one direction. Any other setting it cannot explain still
+  stops the list, and every page and count is checked as before. Not tried yet
+  on the account that reported it.
+- **CHECK24 takes a travel contract's address that ends in a slash (#290).** A
+  travel contract may be sent on to one, and it was passed over as another
+  address. Its documents are read as before. This is for travel only. The
+  energy contracts, whose recorded page ends in a slash, are still left out,
+  not opened and counted as passed over. A failure file now also says whether
+  a skipped address ends in a slash and whether its query names are letters
+  only. Not tried yet on the account that reported it.
+- **AliExpress lists an order that has no seller invoice (#495, thanks
+  @KnechtOC).** AliExpress can answer such an order's invoice list with an empty
+  object, and the run stopped there before it saved anything. That one answer
+  now means no invoices, and the order's receipt and the other orders' papers
+  are listed as before. Any other answer without a list still stops the run.
+
 ## [0.83.0] - 2026-12-27
 
 PaperPull adds two providers built and run by their contributor, WelcomeLink

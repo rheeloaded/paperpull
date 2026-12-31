@@ -630,7 +630,7 @@ class App:
         # A ZIP the capture took stays, for the branch below that opens it.
         if out_path.exists() and not (saved and receipt_pdf.is_zip(out_path)) and (
                 out_path.stat().st_size == 0 or out_path.read_bytes()[:5] != b"%PDF-"):
-            out_path.unlink()
+            receipt_pdf.remove_unkept(out_path)
             saved = False
         if not saved:
             attempt = self.paths.diagnostics / "download-attempt.json"

@@ -488,6 +488,8 @@ table.t.mono td { font-family: var(--mono); font-size: 12.5px; }
 .pick:hover .c, .pick:focus-visible .c { color: var(--accent-ink); }
 .pick.none { color: var(--muted); }
 .opts { display: flex; gap: var(--s5); flex-wrap: wrap; margin-top: var(--s5); align-items: flex-end; }
+.kindrows { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: var(--s4); margin-top: var(--s4); }
+.kindrows .field, .kindrows input { min-width: 0; width: 100%; overflow-wrap: anywhere; }
 .checkline { display: flex; gap: 10px; align-items: center; min-height: 44px; font-weight: 500; font-size: 14px; color: var(--ink-2); }
 .checkline input { width: 18px; height: 18px; }
 

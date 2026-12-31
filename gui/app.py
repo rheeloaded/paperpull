@@ -49,7 +49,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 import time
-from typing import Optional
+from typing import Annotated, List, Optional
 import sys
 from pathlib import Path
 
@@ -57,7 +57,7 @@ import run_result
 from paperpull_core import ubuntu
 
 from anyio import from_thread, sleep as async_sleep, to_thread
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import MutableHeaders
@@ -1377,14 +1377,35 @@ def api_export_transactions_providers():
     tool = _transactions_tool()
     if tool is None:
         return {"available": False, "providers": [], "reason": "This copy of PaperPull is missing export_transactions.py. Download PaperPull again to repair it."}
-    import importlib.util
     try:
-        spec = importlib.util.spec_from_file_location("paperpull_export_tx", tool)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return {"available": True, "providers": mod.providers(apps_root())}
+        return {"available": True, "providers": _transactions_module(tool).providers(apps_root())}
     except Exception as e:
         return {"available": False, "providers": [], "reason": str(e).splitlines()[0][:120]}
+
+
+def _transactions_module(tool: Path):
+    """The tool loaded in the panel, for what it can say without opening a
+    PDF."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("paperpull_export_tx", tool)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@app.get("/api/export/transactions/accounts", dependencies=[Depends(_same_origin_only), Depends(_terms_first)])
+def api_export_transactions_accounts(provider: str = ""):
+    """The accounts of one provider a transactions workbook can be made for
+    (#404), by the names PaperPull shows them under. Why there are none
+    when they could not be read, which the page says, since a file made
+    then takes every account."""
+    tool = _transactions_tool()
+    if tool is None:
+        return {"accounts": [], "reason": "This copy of PaperPull is missing export_transactions.py."}
+    try:
+        return {"accounts": _transactions_module(tool).provider_accounts(apps_root(), provider.strip())}
+    except Exception as e:
+        return {"accounts": [], "reason": "%s while reading the records" % type(e).__name__}
 
 
 def _event(data="", name: Optional[str] = None) -> str:
@@ -1402,9 +1423,13 @@ def _event(data="", name: Optional[str] = None) -> str:
 
 
 @app.get("/api/export/transactions", dependencies=[Depends(_same_origin_only), Depends(_terms_first)])
-def api_export_transactions(provider: str = "", csv: str = ""):
+def api_export_transactions(provider: str = "", csv: str = "",
+                            account: Annotated[Optional[List[str]], Query()] = None):
     """Build the transactions workbook, streaming the tool's progress the
-    way a run streams. Only a provider the tool itself lists may be named."""
+    way a run streams. Only a provider the tool itself lists may be named,
+    and only its accounts as listed (#404). With no account named, every
+    one is taken. One that is no longer there is refused rather than left
+    out, and so is an empty name, which would otherwise read as none."""
     tool = _transactions_tool()
     if tool is None:
         raise HTTPException(404, "This copy of PaperPull is missing export_transactions.py. Download PaperPull again to repair it.")
@@ -1415,9 +1440,18 @@ def api_export_transactions(provider: str = "", csv: str = ""):
         if provider.lower() not in known:
             raise HTTPException(400, f"No statements saved for {provider} yet. Get new documents first.")
         provider = known[provider.lower()]
+    accounts = list(dict.fromkeys(account or []))
+    if accounts:
+        if not provider:
+            raise HTTPException(400, "Choose a provider before choosing its accounts.")
+        listed = {a["account"] for a in api_export_transactions_accounts(provider)["accounts"]}
+        if not listed.issuperset(accounts):
+            raise HTTPException(400, "The accounts at %s have changed. Reload this page and choose again." % provider)
     cmd = [sys.executable, str(tool), "--root", str(apps_root())]
     if provider:
         cmd += ["--provider", provider]
+    # One word each, so a name that starts with a dash is never an option.
+    cmd += ["--account=" + a for a in accounts]
     if csv in ("1", "true", "yes"):
         cmd += ["--csv"]
 
@@ -1450,7 +1484,7 @@ def api_export_transactions(provider: str = "", csv: str = ""):
                 yield _event("[failed to start] %s" % e)
                 yield _event(1, "done")
                 return
-            wrote = None
+            wrote, holds = None, []
             try:
                 while True:
                     line = await to_thread.run_sync(proc.stdout.readline)
@@ -1458,7 +1492,7 @@ def api_export_transactions(provider: str = "", csv: str = ""):
                         break
                     said = run_result.exported(line.rstrip("\r\n"), mark)
                     if said is not None:
-                        wrote = said
+                        wrote, holds = said, run_result.export_holds(line.rstrip("\r\n"), mark)
                         continue
                     yield _event(line.rstrip())
                 code = await to_thread.run_sync(proc.wait)
@@ -1466,7 +1500,7 @@ def api_export_transactions(provider: str = "", csv: str = ""):
                 # anywhere else is not its spreadsheet.
                 if code == 0 and wrote and Path(wrote).resolve().parent == apps_root().resolve():
                     _LAST_EXPORT = Path(wrote)
-                    yield _event(json.dumps({"path": wrote}), "result")
+                    yield _event(json.dumps({"path": wrote, "holds": holds}), "result")
                 yield _event(code, "done")
             finally:
                 if proc.poll() is None:
@@ -4660,7 +4694,8 @@ def _left_out_note(left_out: list) -> str:
     "kind_folders" is said apart, since it was left out for another reason
     (tools/migrate.py settings_to_apply)."""
     addresses = sorted(set(k for k in left_out
-                           if k not in ("kind_folders", "account_aliases", "kind_aliases")))
+                           if k not in ("kind_folders", "account_aliases", "kind_aliases",
+                                        "shared_kind_aliases")))
     said = []
     if addresses:
         said.append("Its %s was left out, since it is not an address on the provider's own "
@@ -4680,14 +4715,16 @@ def _left_out_note(left_out: list) -> str:
                     % ("Its account_aliases map was" if one
                        else "%d account_aliases maps were" % refused,
                        "it" if one else "them", "it" if one else "them"))
-    refused = left_out.count("kind_aliases")
-    if refused:
+    for key in ("kind_aliases", "shared_kind_aliases"):
+        refused = left_out.count(key)
+        if not refused:
+            continue
         one = refused == 1
         said.append("%s left out, since this copy of PaperPull would refuse %s, and every "
                     "run that saves or moves documents would stop. Write %s again in "
                     "config.json, as docs/file-naming.md says."
-                    % ("Its kind_aliases map was" if one
-                       else "%d kind_aliases maps were" % refused,
+                    % ("Its %s map was" % key if one
+                       else "%d %s maps were" % (refused, key),
                        "it" if one else "them", "it" if one else "them"))
     return " ".join(said)
 
@@ -6248,6 +6285,9 @@ _NAMING = None
 SHARED_KEYS = {"receipts": "filename_pattern_receipts",
                "statements": "filename_pattern_statements"}
 OWN_KEY = "filename_pattern"
+# The kinds the page always offers a name for (#300). A provider that files
+# others adds its own, from its records and the maps already saved.
+USUAL_KINDS = ("Statement", "Tax Document", "Other Document", "Receipt", "Invoice")
 
 
 def _naming():
@@ -6494,7 +6534,48 @@ def api_naming(app: str):
         "shared": cfg.get(SHARED_KEYS[kind]) or "",
         "own": cfg.get(OWN_KEY) or "",
         "fill": naming.fill_rates(records, receipts=(kind == "receipts")),
+        "kinds": _kinds_answer(naming, cfg, records, kind == "receipts"),
     }
+
+
+def _kind_rows(raw) -> list:
+    """A map of kind names as the page shows it, [[kind, name], ...], and
+    [] for anything that is no map."""
+    return [[k, v] for k, v in raw.items() if isinstance(v, str)] if isinstance(raw, dict) else []
+
+
+def _kinds_answer(naming, cfg: dict, records, receipts: bool) -> dict:
+    """The kind names the page edits (#300), the shared ones and this
+    provider's own, and every kind to offer a name for, each once."""
+    shared = _kind_rows(cfg.get(naming.SHARED_KIND_ALIASES_KEY))
+    own = _kind_rows(cfg.get(naming.KIND_ALIASES_KEY))
+    known: dict = {}
+    for name in (list(USUAL_KINDS) + [_preview_record_kind(r, receipts) for r in records]
+                 + [k for k, _ in shared + own]):
+        if naming._kind_key(name):
+            known.setdefault(naming._kind_key(name), " ".join(name.split()))
+    return {"shared": shared, "own": own, "known": list(known.values())}
+
+
+def _kinds_asked(naming, raw) -> tuple:
+    """The kind names a request holds, those left blank taken out, and what
+    is wrong with them, "" for a map every run takes. The entry is said by
+    its kind, which is on the page beside it."""
+    if not isinstance(raw, dict) or not all(isinstance(v, str) for v in raw.values()):
+        raise HTTPException(400, "expected a name for each kind")
+    asked = {k: v.strip() for k, v in raw.items() if v.strip()}
+    _, entry, why = naming.read_kind_aliases(asked)
+    if not why:
+        return asked, ""
+    said = list(asked)
+    why = re.sub(r"\bentry (\d+)", lambda m: "the entry for " + said[int(m.group(1)) - 1], why)
+    return asked, "The name for %s cannot be used, since %s." % (said[entry - 1], why)
+
+
+def _kinds_key(naming, scope) -> str:
+    if scope not in ("shared", "own"):
+        raise HTTPException(400, "scope is shared or own")
+    return naming.SHARED_KIND_ALIASES_KEY if scope == "shared" else naming.KIND_ALIASES_KEY
 
 
 @app.post("/api/naming/preview", dependencies=[Depends(_same_origin_only), Depends(_terms_first)])
@@ -6514,8 +6595,15 @@ async def api_naming_preview(request: Request):
     receipts = kind == "receipts"
     cfg = _read_json(d / "config.json") or {}
     aliases, refused = _aliases_of(naming, cfg)
+    draft_refused = ""
+    if body.get("kinds") is not None:
+        # Kind names on the page and not saved yet, read where a save would
+        # put them, so an own map still wins over shared ones being typed.
+        key = _kinds_key(naming, body.get("kinds_scope"))
+        asked, draft_refused = _kinds_asked(naming, body["kinds"])
+        cfg = dict(cfg, **{key: asked})
     kinds, kinds_refused = _kinds_of(naming, cfg)
-    refused = refused or kinds_refused
+    refused = refused or draft_refused or kinds_refused
     # A map every run refuses renames nothing, so the names stay as they
     # are and the page says why, rather than show the site's names.
     problem = problem or refused or None
@@ -6630,6 +6718,45 @@ async def api_naming_save(request: Request):
         # files as they are.
         if wrote and not (scope == "shared" and
                           (_read_json(install / "config.json") or {}).get(OWN_KEY)):
+            changed.append(name)
+    return {"written": written, "installs": len(targets), "key": key,
+            "changed": changed}
+
+
+@app.post("/api/naming/kinds",
+          dependencies=[Depends(_same_origin_only), Depends(_terms_first), Depends(_not_in_sample)])
+async def api_naming_kinds(request: Request):
+    """Write the names {kind} writes (#300) where they apply, as a pattern
+    is written. "shared" goes into every account's config of every
+    provider, receipts and statements alike, since a kind is named once for
+    all of them. "own" goes into this provider's configs only and wins over
+    the shared ones. No names clears the map. Nothing is renamed."""
+    body = await request.json()
+    naming = _naming()
+    d = _naming_app(str(body.get("app") or ""))
+    if naming is None:
+        raise HTTPException(503, "File naming is not available in this copy of PaperPull. Update PaperPull to get it.")
+    scope = body.get("scope")
+    key = _kinds_key(naming, scope)
+    asked, problem = _kinds_asked(naming, body.get("kinds"))
+    if problem:
+        raise HTTPException(400, problem)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    targets = {k: Path(a["dir"]) for k, a in discover_apps().items()
+               if scope == "shared" or Path(a["dir"]) == d}
+    written = 0
+    changed = []
+    for name, install in targets.items():
+        renames = False
+        for cfg_path in _config_files(install):
+            if not _write_config(cfg_path, key, "", stamp, raw=asked or _ABSENT):
+                continue
+            written += 1
+            # An account with names of its own is not named by the shared
+            # ones, so a shared change leaves its files as they are.
+            own = (_read_json(cfg_path) or {}).get(naming.KIND_ALIASES_KEY)
+            renames |= scope == "own" or own is None or own == {}
+        if renames:
             changed.append(name)
     return {"written": written, "installs": len(targets), "key": key,
             "changed": changed}
@@ -7277,20 +7404,21 @@ def _aliases_of(naming, cfg: dict) -> tuple:
 
 
 def _kinds_of(naming, cfg: dict) -> tuple:
-    """The names a config's kind_aliases gives the kinds {kind} renders, as
-    a run takes them (core naming.read_kind_aliases, #300), and what the
-    page says of a map every saving run refuses, "" for one it takes. ({},
-    "") for a core from before it."""
-    read = getattr(naming, "read_kind_aliases", None)
-    if read is None or not isinstance(cfg, dict):
+    """The names a config's kind_aliases, or with none of its own its
+    shared_kind_aliases, gives the kinds {kind} renders, as a run takes
+    them (core naming.kind_aliases_of and read_kind_aliases, #300), and
+    what the page says of a map every saving run refuses, "" for one it
+    takes. ({}, "") for a core from before it."""
+    if getattr(naming, "kind_aliases_of", None) is None or not isinstance(cfg, dict):
         return {}, ""
     try:
-        kinds, entry, why = read(cfg.get(getattr(naming, "KIND_ALIASES_KEY", "kind_aliases")))
+        key, raw = naming.kind_aliases_of(cfg)
+        kinds, entry, why = naming.read_kind_aliases(raw)
     except Exception:
         return {}, ""
     if not why:
         return kinds, ""
-    which = ("Entry %d of kind_aliases" % entry) if entry else "kind_aliases"
+    which = ("Entry %d of %s" % (entry, key)) if entry else key
     return {}, (ALIASES_REFUSED % (which, why))
 
 

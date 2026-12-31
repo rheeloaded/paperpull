@@ -192,7 +192,7 @@ def test_a_printed_page_is_never_written_through_a_link_at_its_staged_name(serve
     staged = server.install / "Statements" / "2026-05-14 Testco Statement.pdf.delivering"
     staged.parent.mkdir()
     plant(server, staged)
-    with pytest.raises(SystemExit):
+    with pytest.raises(FileExistsError):
         receipt_pdf.print_page_to_pdf(_PrintedPage(), staged)
     assert untouched(server)
 
@@ -334,14 +334,14 @@ def test_a_download_is_never_saved_through_a_link_beside_its_place(server, monke
     assert out.read_bytes() == b"%PDF-1.4 a statement"
 
 
-def test_a_download_saved_where_a_link_was_left_replaces_the_link(server, monkeypatch):
+def test_a_download_saved_where_a_link_was_left_is_refused(server, monkeypatch):
     from paperpull_core import intake
     monkeypatch.setattr(intake, "finish", lambda download, partial=None: True)
     out = server.install / "2026-05-14 Testco Statement.pdf"
     plant(server, out)
-    intake.save_download_as(_Download(), out)
-    assert untouched(server) and out.read_bytes() == b"%PDF-1.4 a statement"
-    assert os.stat(out).st_nlink == 1
+    with pytest.raises(FileExistsError):
+        intake.save_download_as(_Download(), out)
+    assert untouched(server) and os.path.lexists(out)
     assert sorted(p.name for p in server.install.iterdir()) == [out.name]
 
 
@@ -381,6 +381,7 @@ def test_playwright_never_writes_into_the_folder_the_document_goes_to(place, mon
     own.parent.mkdir()
     own.write_bytes(b"%PDF-1.4 its own copy")
     local = _Recorded(str(own))
+    out.unlink()
     intake.save_download_as(local, out)
     assert local.saved_at == [] and out.read_bytes() == b"%PDF-1.4 its own copy"
     assert sorted(p.name for p in place.install.iterdir()) == [out.name]
@@ -454,7 +455,7 @@ class _PrintingPage:
 def test_a_page_printed_headless_is_never_written_through_a_link(server):
     out = server.install / "2026-05-14 Shop Receipt.pdf"
     plant(server, out)
-    with pytest.raises(SystemExit):
+    with pytest.raises(FileExistsError):
         receipt_pdf._print_checked(_PrintingPage(), out, lambda: None)
     assert untouched(server)
 
@@ -601,6 +602,6 @@ def test_a_copy_into_a_folder_not_made_yet_makes_it(place, monkeypatch, tmp_path
     src = tmp_path / "artifact"
     src.write_bytes(b"%PDF-1.4 copied")
     out = place.install / ("Statements-%s" % (edition or "desktop")) / "2026" / "statement.pdf"
-    shared_folder.copy_whole(src, out)
+    shared_folder.copy_new(src, out)
     assert out.read_bytes() == b"%PDF-1.4 copied"
     assert sorted(p.name for p in out.parent.iterdir()) == ["statement.pdf"]

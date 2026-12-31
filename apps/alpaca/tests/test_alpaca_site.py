@@ -693,6 +693,22 @@ def test_a_list_too_short_stops_discovery_before_any_press():
     assert len(site.collect_download_docs(Center(items=page.items), run("2024-01-01"))) == 15
 
 
+def test_discover_says_where_a_list_too_short_begins_and_never_the_stops_text(tmp_path):
+    """The person needs the date for --start-date. It is read from the run,
+    since a log or a print holds no text of a stop (#308)."""
+    app = make_app(tmp_path, "--discover")
+    app.run = run(floor=None)
+    page = Center()
+    page.items = [i for i in page.items if i["type"] != "account_application"]
+    attach(app, page)
+    app.write_failure = lambda *a, **k: None
+    with redirect_stdout(io.StringIO()) as said, pytest.raises(SystemExit) as stop:
+        app.cmd_discover()
+    assert stop.value.code == 1 and page.presses == []
+    assert "starts at 2023-10-12 and holds no account application" in said.getvalue()
+    assert str(stop.value.__context__) not in said.getvalue()
+
+
 def test_a_list_answer_that_is_not_the_lists_json_is_a_signed_out_session():
     for resp in (Response(LIST_URL, None, status=401), Response(LIST_URL, None, status=403),
                  Response(LIST_URL, None, raw="<html>sign in</html>"),
@@ -1235,8 +1251,10 @@ def test_a_download_outside_every_press_window_is_left_as_it_is(tmp_path):
 def test_a_download_between_captures_is_left_as_it_is(tmp_path):
     page = Center()
     r = run()
-    got, _out = take(page, tmp_path, n=2, day="2026-09-30", kind="account_statement", r=r)
+    got, out = take(page, tmp_path, n=2, day="2026-09-30", kind="account_statement", r=r)
     assert got
+    # The app asks for a free name each time, and this test's is always one.
+    out.unlink()
     theirs = Download(link_for(uid(1)), PDF)
     emit_download(page, theirs)
     (tmp_path / "dl" / "their own.pdf").write_bytes(PDF)

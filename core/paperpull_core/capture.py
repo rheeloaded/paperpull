@@ -317,10 +317,12 @@ def take_new_pdf(dl_dir, before: set, out_path: Path, *, zip_ok: bool = False) -
         return False
     for src in docs:
         try:
-            if out_path.exists():
-                out_path.unlink()
-            shared_folder.move(src, out_path)
+            shared_folder.move_in(src, out_path)
             return True
+        except FileExistsError:
+            log.info("a file that came meanwhile has the document's name, so it was "
+                     "not replaced")
+            return False
         except OSError:
             continue
     return False
@@ -362,31 +364,35 @@ def take_download(download, dl_dir, before, out_path, *, zip_ok: bool = False) -
     does is the only new PDF when it lands, and cannot be told from it
     here, as it never could."""
     out_path = Path(out_path)
-    saved = False
+    # Checked beside its place and moved there only as a document, so nothing
+    # is ever at the document's name to take away again, and a file that
+    # came there meanwhile is left alone (#362).
+    staged = shared_folder.staging_name(out_path)
     try:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         # One larger than a document may be is never copied, or never put
         # in place, and one that does not finish in time, or grows past the
         # limit in the folder while it arrives, is cancelled
         # (intake.save_download_as).
-        intake.save_download_as(download, out_path,
+        intake.save_download_as(download, staged,
                                 partial=lambda: growing(dl_dir, before))
-        saved = True
+        if _starts_like(staged, zip_ok):
+            shared_folder.place_new(staged, out_path)
+            return "event"
     except intake.TooLarge:
+        return ""
+    except FileExistsError:
+        log.info("a file that came meanwhile has the document's name, so it was not replaced")
         return ""
     except Exception as e:
         # The exception's text can carry the browser's suggested file name,
         # which can hold the account's tail, so only its kind is logged.
         log.info("saving the download event failed: %s", type(e).__name__)
-    if saved and _starts_like(out_path, zip_ok):
-        return "event"
-    # An empty file under a document's name is the one thing a failed
-    # capture must never leave, and here it would be the event's.
-    try:
-        if out_path.exists() and not _starts_like(out_path, zip_ok):
-            out_path.unlink()
-    except OSError:
-        pass
+    finally:
+        try:
+            staged.unlink(missing_ok=True)
+        except OSError:
+            pass
     if not dl_dir:
         return ""
     try:
@@ -412,9 +418,7 @@ def take_download(download, dl_dir, before, out_path, *, zip_ok: bool = False) -
                  "was taken as this download", len(docs))
         return ""
     try:
-        if out_path.exists():
-            out_path.unlink()
-        shared_folder.move(src, out_path)
+        shared_folder.move_in(src, out_path)
     except OSError as e:
         log.info("could not move the downloaded file: %s", type(e).__name__)
         return ""
@@ -673,7 +677,7 @@ def take_new_tab(page, new_pages, out_path: Path, is_safe_url) -> bool:
                 continue
             data = intake.decode(b64)
             if data[:5] == b"%PDF-":
-                shared_folder.write_bytes(out_path, data)
+                shared_folder.write_new(out_path, data)
                 return True
         except Exception as e:
             log.info("tab capture failed: %s", type(e).__name__)
@@ -723,7 +727,7 @@ def take_same_tab(page, start_url: str, out_path: Path, trace, is_safe_url) -> b
     except Exception:
         pass
     if body[:5] == b"%PDF-":
-        shared_folder.write_bytes(out_path, body)
+        shared_folder.write_new(out_path, body)
         return True
     return False
 
@@ -818,7 +822,7 @@ def ask_again(page, answers: list, out_path: Path, is_safe_url, *, zip_ok: bool 
         log.info("asking again failed: %s", type(e).__name__)
         return False
     if is_document(data, zip_ok):
-        shared_folder.write_bytes(out_path, data)
+        shared_folder.write_new(out_path, data)
         return True
     log.info("asking again gave no document")
     return False

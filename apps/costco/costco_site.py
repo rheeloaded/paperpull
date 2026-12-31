@@ -88,7 +88,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from paperpull_core.identity import Identity
 from paperpull_core.controls import dismiss_overlays as _dismiss_overlays
@@ -1245,11 +1245,19 @@ def receipt_failed(page) -> bool:
 # version of this found no items at all and every receipt was filed as
 # "Mixed Purchases". The item number is what tells a line from a total,
 # since SUBTOTAL and TAX have no number in front of them.
+#
+# Fresh food and some other items have a number under five digits (#483).
+# A number that short can be anything, so its name must have a letter.
 _ITEM_LINE_RE = re.compile(
-    r"^(?:(?P<dept>[A-Z])\s+)?(?P<num>\d{5,8})\s+"
+    r"^(?:(?P<dept>[A-Z])\s+)?(?P<num>\d{1,8})\s+"
     r"(?P<name>\S.*?)\s+"
     r"(?P<price>-?[\d,]+\.\d{2})(?P<sign>-)?"
     r"(?:\s+(?P<code>[A-Z0-9]))?\s*$")
+
+_SHORT_NUMBER = 5
+# "2 @ 12.34", how many of the item beside it and at what price. Never an
+# item of its own.
+_QUANTITY_LINE_RE = re.compile(r"^(?:[A-Z]\s+)?\d+\s*@")
 
 # The online invoice is a table, and a table read as text gives one
 # cell per line. An item is six of them.
@@ -1266,6 +1274,18 @@ _ITEM_LINE_RE = re.compile(
 _ONLINE_ANCHOR_RE = re.compile(r"^item\s+#?\s*(\d{5,12})$", re.I)
 _MONEY_ONLY_RE = re.compile(r"^\$\s*(-?[\d,]+\.\d{2})$")
 _QTY_ONLY_RE = re.compile(r"^(\d{1,4})$")
+
+# An item with a discount of its own has a line more, "Discount $10.00",
+# between its unit price and its quantity, and its total price is still the
+# one before the discount (#483). The order summary has the whole order's.
+_ITEM_DISCOUNT_RE = re.compile(r"^discount\s*:?\s*(?P<money>-?\s*\$.*)?$", re.I)
+_ORDER_DISCOUNT_RE = re.compile(
+    r"^discount\s+on\s+order\s*:?\s*(?P<money>-?\s*\$.*)?$", re.I)
+# "SUBTOTAL 25.97" at a till, "Subtotal (1 Item)" and the amount online.
+_SUBTOTAL_RE = re.compile(
+    r"^\**\s*sub\s*-?\s*total(?:\s*\([^)]*\))?\s*:?\s*(?P<money>[-$\d].*)?$", re.I)
+_CENTS_RE = re.compile(
+    r"^(?P<neg>-)?\s*\$?\s*(?P<neg2>-)?(?P<n>\d[\d,]*\.\d{2})(?P<neg3>-)?$")
 
 # A one line invoice, kept for a layout that is not a table.
 _ONLINE_ITEM_QTY_RE = re.compile(
@@ -1371,12 +1391,67 @@ def _clean_item_name(name: str) -> str:
     return name
 
 
-def _online_table_items(lines: List[str]) -> List[Item]:
-    """The six line blocks on an online invoice, if that is what this is.
+def _cents(s: str) -> Optional[int]:
+    """An amount in cents, whichever side of it the sign is on, or None
+    when it is not one."""
+    m = _CENTS_RE.match((s or "").strip())
+    if not m:
+        return None
+    value = int(re.sub(r"\D", "", m.group("n")))
+    return -value if m.group("neg") or m.group("neg2") or m.group("neg3") else value
+
+
+def _dollars(cents: int) -> str:
+    return f"{'-' if cents < 0 else ''}${abs(cents) / 100:,.2f}"
+
+
+def _labeled_cents(label_re, lines: List[str], n: int) -> Optional[int]:
+    """The amount line `n` gives when it is the label asked for, printed
+    after it or on the next line, or None."""
+    m = label_re.match(lines[n])
+    if not m:
+        return None
+    return _cents(m.group("money") or (lines[n + 1] if n + 1 < len(lines) else ""))
+
+
+def _printed_once(label_re, lines: List[str]) -> Optional[int]:
+    """The amount a receipt gives a label. None when it gives none, or
+    more than one, since nothing says which is meant."""
+    found = {_labeled_cents(label_re, lines, n) for n in range(len(lines))} - {None}
+    return found.pop() if len(found) == 1 else None
+
+
+def _take_discounts_off(items: List[Item], discounts: List[int],
+                        lines: List[str]) -> int:
+    """Take each online item's own discount off its line total, and return
+    what the discounts come to, 0 when they are not the order's.
+
+    Only when the line totals add up to the subtotal and the discounts to
+    the order's discount. A line total that is not its unit price times its
+    quantity may have its discount off already, and then none is touched."""
+    order = _printed_once(_ORDER_DISCOUNT_RE, lines)
+    if not sum(discounts) or order is None or abs(order) != sum(discounts):
+        return 0
+    totals = [_cents(i.line_total) for i in items]
+    if None in totals or sum(totals) != _printed_once(_SUBTOTAL_RE, lines):
+        return sum(discounts)
+    if any(off and total != (_cents(i.unit_price) or 0) * int(i.quantity)
+           for i, off, total in zip(items, discounts, totals)):
+        return sum(discounts)
+    for item, off, total in zip(items, discounts, totals):
+        if off:
+            item.line_total = _dollars(total - off)
+    return sum(discounts)
+
+
+def _online_table_items(lines: List[str]) -> Tuple[List[Item], List[int]]:
+    """The six line blocks on an online invoice, if that is what this is,
+    and each item's own discount in cents.
 
     Anchored on the item number, because the name above it can be
     anything and the four lines below it can each be missing."""
     items: List[Item] = []
+    discounts: List[int] = []
     for i, line in enumerate(lines):
         if not _ONLINE_ANCHOR_RE.match(line):
             continue
@@ -1388,11 +1463,21 @@ def _online_table_items(lines: List[str]) -> List[Item]:
                 break
         if not name:
             continue
-        money, qty = [], "1"
-        for ahead in range(i + 1, min(len(lines), i + 7)):
+        money, qty, off = [], "1", 0
+        ahead, end = i, i + 7
+        while ahead + 1 < min(len(lines), end):
+            ahead += 1
             ahead_line = lines[ahead]
             if _ONLINE_ANCHOR_RE.match(ahead_line):
                 break
+            discount = _labeled_cents(_ITEM_DISCOUNT_RE, lines, ahead)
+            if discount is not None:
+                # One line or two, over and above the item's own.
+                alone = not _ITEM_DISCOUNT_RE.match(ahead_line).group("money")
+                off += abs(discount)
+                ahead += alone
+                end += 1 + alone
+                continue
             m = _MONEY_ONLY_RE.match(ahead_line)
             if m:
                 money.append(m.group(1))
@@ -1404,7 +1489,8 @@ def _online_table_items(lines: List[str]) -> List[Item]:
         items.append(Item(name=name[:300], quantity=qty,
                           unit_price="$" + money[0] if money else "",
                           line_total="$" + total if total else ""))
-    return items
+        discounts.append(off)
+    return items, discounts
 
 
 def _sale_money(s: str) -> str:
@@ -1618,18 +1704,51 @@ def _page_text(page) -> str:
 
 def items_from_text(text: str) -> List[Item]:
     """Kept apart from the page so a real receipt can be tested."""
+    return _items_and_discount(text)[0]
+
+
+def items_note(text: str) -> str:
+    """What to say when a receipt's items do not add up to the subtotal it
+    prints, or empty. Nothing is said of a receipt that prints none."""
+    subtotal = _printed_once(
+        _SUBTOTAL_RE, [ln.strip() for ln in (text or "").splitlines()])
+    if subtotal is None:
+        return ""
+    items, discount = _items_and_discount(text)
+    total = sum(_cents(i.line_total) or 0 for i in items)
+    # An online subtotal is the one before the discounts.
+    if total in (subtotal, subtotal - discount):
+        return ""
+    return f"items add to {_dollars(total)}, receipt subtotal {_dollars(subtotal)}"
+
+
+def receipt_items_note(page) -> str:
+    """items_note for the receipt on screen, warehouse or online."""
+    return items_note(receipt_text(page) or _page_text(page))
+
+
+def _items_and_discount(text: str) -> Tuple[List[Item], int]:
+    """A receipt's items, and in cents the discount an online order gives
+    them, 0 when it gives none that adds up."""
     lines = [ln.strip() for ln in (text or "").splitlines()]
-    items = _online_table_items(lines) or _fuel_items(lines)
+    items, discounts = _online_table_items(lines)
     if items:
-        return items
+        return items, _take_discounts_off(items, discounts, lines)
+    return _fuel_items(lines) or _line_items(lines), 0
+
+
+def _line_items(lines: List[str]) -> List[Item]:
+    """The items on a receipt that prints each on a line of its own."""
+    items: List[Item] = []
     for raw in lines:
         line = raw.strip()
-        if not line or _NOT_AN_ITEM_RE.match(line):
+        if not line or _NOT_AN_ITEM_RE.match(line) or _QUANTITY_LINE_RE.match(line):
             continue
         m = _ITEM_LINE_RE.match(line)
         if m:
             name = _clean_item_name(m.group("name"))
-            if not name:
+            if not name or (len(m.group("num")) < _SHORT_NUMBER
+                            and not re.search(r"[A-Za-z]", name)):
                 continue
             price = m.group("price")
             if m.group("sign"):

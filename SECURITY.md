@@ -143,12 +143,7 @@ The `.gitignore` already blocks all of the following. Do not override it.
     together with that invoice and the tab went to (a trust placed in that
     service, since the storage is matched by shape), and
     closes the tab and deletes the file of any download the press began.
-    Best Buy presses only its year menu and a year in it. Discover Bank
-    presses only the keep-alive button of Discover's inactivity dialog, a
-    button whose whole name is I'm still here, Stay signed in, Continue
-    session or Keep me signed in, or logged in for signed in, and that the
-    blocklist passes. It opens its statements page by its address and asks
-    for every list and PDF from inside the page. Bank of America
+    Best Buy presses only its year menu and a year in it. Bank of America
     presses only the Statements heading of its statements page, a button
     whose whole name is Statements and which says it is shut, when the page
     shows no Download PDF link, and again after a later reload shuts it,
@@ -268,24 +263,22 @@ The `.gitignore` already blocks all of the following. Do not override it.
     rests on the recording of one. CHECK24's pages are trusted otherwise.
     Besides those,
     an app may press a control it finds by a selector or by words written
-    in the app, such as a session dialog's "Continue session", an
-    accordion, a year menu or a list's "Next", which a document allowlist
-    would refuse.
-  - **Apps that press only controls they find themselves** (Amex, Capital
-    One, Navy Federal, Robinhood, Target, USAA, Verizon, Walmart and
+    in the app, such as an accordion, a year menu or a list's "Next", which
+    a document allowlist would refuse.
+  - **Apps that press only controls they find themselves** (Amex,
+    Navy Federal, Robinhood, Target, USAA, Verizon, Walmart and
     Wealthfront) call no `is_safe_control()` during a run. They press
     controls they find by a selector or by words written in the app, such as
     a statement row by its test id, a link that says Statements, a "Next
-    page" button or a year menu. Capital One only presses its own
-    "continue session" dialog. Target and Walmart, whose order
+    page" button or a year menu. Target and Walmart, whose order
     pages are printed, have no `is_safe_control()` at all. They press
     fixed controls (the purchase history tabs, a year menu, Load more, a
     list's Next, the items toggle) and check every receipt control against
     the blocklist inline, since a document allowlist would refuse the paging
     they need.
   - **Apps that click nothing at all during a run** (1&1, 1822direkt, Affirm, Amazon, Amazon Visa,
-    American Express Banking, Anthem, AOK, Apple, BBVA, Cetera, CHECK24, CIBC, Citi, Cloudflare, Consorsbank,
-    DKB, E-ZPass Virginia, FedEx, Fidelity, Fidelity Direct, Gap, GitHub,
+    American Express Banking, Anthem, AOK, Apple, BBVA, Capital One, Cetera, CHECK24, CIBC, Citi, Cloudflare, Consorsbank,
+    Discover Bank, DKB, E-ZPass Virginia, FedEx, Fidelity, Fidelity Direct, Gap, GitHub,
     Home Depot, Huntington Bank, ING, Invest529, IRS, Kroger, Lowe's, Marin Water, MBNA, MILITARY STAR, myPay,
     NetBenefits, NW Natural, Office Depot, Optum Bank, ottonova, Paylocity, Poppins Payroll, Portland General Electric,
     Progressive, Raisin, Renault Bank direkt, Rocket Mortgage,

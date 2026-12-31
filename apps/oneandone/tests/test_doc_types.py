@@ -11,7 +11,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import storage  # binds this provider's AppSpec
 import oneandone_docs as app_mod
 import oneandone_site as site
-from paperpull_core import doc_types
 
 APP = Path(__file__).resolve().parents[1]
 
@@ -20,24 +19,17 @@ def test_the_folders_and_categories_are_what_the_index_expects():
     assert storage.SPEC.provider == "1&1"
     assert [f.name for f in storage.SPEC.folders
             if not f.name.startswith(("Backups", "Logs", "Diagnostics", "Manual"))] == \
-        ['Documents']
-    assert storage.SPEC.routes == {}
-    assert storage.SPEC.default_route == "oneandone_documents"
+        ['Rechnungen']
+    assert storage.SPEC.routes == {"Statement": "statements"}
+    assert storage.SPEC.default_route == "statements"
 
 
-def test_an_install_starts_with_the_shells_document_defaults():
-    every = [storage.OTHER]
+def test_an_install_starts_with_invoices():
+    every = ["Statement"]
     template = json.loads((APP / "config.example.json").read_text(encoding="utf-8"))
     assert template["document_types"] == every
     assert storage.SPEC.config_defaults["document_types"] == every
     assert template["cdp_url"] == "http://127.0.0.1:9349"
-
-
-@pytest.mark.parametrize("title", ["Document", "Account Correspondence"])
-def test_titles_classify(title):
-    rules = doc_types.load_rules()
-    got = doc_types.classify_document(title, rules)
-    assert (got[0], got[1]) == ("Other Document", "Document")
 
 
 @pytest.mark.parametrize("name", [
@@ -113,9 +105,77 @@ def test_the_sign_in_opens_the_address_the_request_names():
     assert site.is_safe_url(site.URLS["login"]) and site.is_safe_url(site.URLS["home"])
 
 
-def test_the_document_key_tells_two_accounts_apart():
-    one = app_mod.Document(category="Other Document", date="2026-03-31", title="Document",
-                           account="Account 1111")
-    two = app_mod.Document(category="Other Document", date="2026-03-31", title="Document",
-                           account="Account 2222")
-    assert one.key != two.key
+def test_the_document_key_never_changes():
+    """An archive is found again by it, so a new shape downloads everything again."""
+    doc = app_mod.Document(category="Statement", date="2031-06-05", title="Rechnung 100000000001",
+                           document_id="100000000001", filed="2031-06-05")
+    assert doc.key == "invoice:100000000001:2031-06-05"
+
+
+@pytest.mark.parametrize("value,day", [
+    ("2031-06-05", "2031-06-05"), ("2031-06-05T00:00:00+02:00", "2031-06-05"),
+    ("05.06.2031", "2031-06-05"), ("2031-02-31", ""), ("June 5", ""), ("", ""), (None, ""), (20310605, ""),
+])
+def test_a_day_is_read_only_when_it_is_one(value, day):
+    assert site._day(value) == day
+
+
+LINK = "documents;type=invoice;id=100000000001.pdf;date=2031-06-05"
+
+
+@pytest.mark.parametrize("link", [
+    {"href": "https://control-center.1und1.de/service/word/" + LINK, "path": LINK},
+    {"path": "/word/" + LINK}, {"href": "/service/word/" + LINK}, LINK,
+    # An address on some other host is not used, and the path beside it is.
+    {"href": "https://inside.example/" + LINK, "path": LINK},
+])
+def test_an_invoices_link_gives_its_number_and_date(link):
+    assert site.read_document_link(link) == ("100000000001", "2031-06-05")
+
+
+@pytest.mark.parametrize("link", [
+    None, 5, {}, "", {"href": "https://inside.example/" + LINK},
+    "documents;type=contract;id=1.pdf;date=2031-06-05", LINK + ";more=1", LINK + "/../pay",
+    "documents;type=invoice;id=../pay.pdf;date=2031-06-05", "documents;type=invoice;id=1.pdf",
+    "documents;type=invoice;id=1%2F2.pdf;date=2031-06-05",
+    "documents;type=invoice;id=1.pdf;date=2031-02-31", "http://[" + LINK,
+    {"href": LINK, "path": LINK.replace("001.pdf", "002.pdf")},
+])
+def test_any_other_link_is_no_invoice(link):
+    assert site.read_document_link(link) is None
+
+
+LIST = "https://control-center.1und1.de/service/word/invoices;between=2031-01-01_2031-12-31;type=SINGLE;type=SUMMARY"
+
+
+def test_the_archives_own_list_address_is_read():
+    asked = site.read_list_address(LIST + "?per_page=9999")
+    assert (asked["service"], asked["most"], str(asked["first"]), str(asked["last"])) == (
+        "/service/word", 9999, "2031-01-01", "2031-12-31")
+    again = site._list_path(asked, site.date(2030, 1, 1), site.date(2031, 1, 1))
+    assert again == ("/service/word/invoices;between=2030-01-01_2031-01-01;type=SINGLE;type=SUMMARY"
+                     "?per_page=9999")
+
+
+@pytest.mark.parametrize("url", [
+    LIST + "/monthly", LIST.replace("SUMMARY", "OTHER"), LIST + ";type=ONE_TIME", LIST + "?token=1",
+    LIST.replace("https://control-center.", "https://other."), LIST.replace("1und1.de", "example.com"),
+    LIST.replace("between=2031-01-01_2031-12-31;", ""), LIST.replace("2031-01-01", "2031-02-31"),
+    LIST.replace("2031-01-01_2031-12-31", "2031-12-31_2031-01-01"),
+    LIST.replace("/invoices;", "/payments;"), "https://control-center.1und1.de/service/word/invoices/monthly",
+])
+def test_no_other_request_is_taken_for_the_list(url):
+    assert site.read_list_address(url) is None
+
+
+@pytest.mark.parametrize("url,there", [
+    ("https://control-center.1und1.de/invoice.html#/archive", True),
+    ("https://control-center.1und1.de/invoice.html#/archive?source=menu", True),
+    ("https://control-center.1und1.de/invoice.html#/archive/month", True),
+    ("https://control-center.1und1.de/invoice.html", False),
+    ("https://control-center.1und1.de/invoice.html#/archived", False),
+    ("https://control-center.1und1.de/dialogCenter.html#/archive", False),
+    ("https://shop.1und1.de/invoice.html#/archive", False),
+])
+def test_only_the_invoice_archive_is_the_archive(url, there):
+    assert site.is_archive_url(url) is there

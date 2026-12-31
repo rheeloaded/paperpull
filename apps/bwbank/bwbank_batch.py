@@ -25,7 +25,27 @@ ALLOWED_CONTROLS = {"Seite auswählen", "Auswahl: Herunterladen", ACTIONS_LABEL,
 
 
 class PostboxError(RuntimeError):
-    """The expected BW-Bank inbox controls could not be verified."""
+    """The expected BW-Bank inbox controls could not be verified. `code` is
+    the check that stopped it, in fixed words (failure.list_code)."""
+
+    def __init__(self, why: str = "", *, code: str = ""):
+        super().__init__(why or code)
+        self.code = code
+
+
+class ZipNotKept(PostboxError):
+    """The bank's ZIP came and could not be kept. Signing in again and
+    running again would meet the same ZIP."""
+
+
+class TooManyPages(PostboxError):
+    """The mailbox has more pages than a batch turns. Running again would
+    stop at the same page."""
+
+
+def _zip_code(why: str) -> str:
+    """Fixed words for why list_zip would not open a ZIP."""
+    return "the zip was too large" if "larger" in why or "too large" in why else "the zip could not be opened"
 
 
 def check_zip(path):
@@ -35,15 +55,15 @@ def check_zip(path):
     # list_zip never raises, and says why in fixed words when it cannot read.
     names, why = receipt_pdf.list_zip(path)
     if why:
-        raise PostboxError("BW-Bank's ZIP was not kept. %s." % why.replace(
-            "The downloaded archive", "The ZIP").replace("downloaded archive", "ZIP"))
+        raise ZipNotKept("BW-Bank's ZIP was not kept. %s." % why.replace(
+            "The downloaded archive", "The ZIP").replace("downloaded archive", "ZIP"), code=_zip_code(why))
     for name in names:
         plain = name.replace("\\", "/")
         if plain.startswith("/") or ":" in plain or ".." in plain.split("/"):
-            raise PostboxError("BW-Bank's ZIP names a file outside its own folder.")
+            raise ZipNotKept(code="BW-Bank's ZIP names a file outside its own folder.")
     pdfs = sum(1 for name in names if name.lower().endswith(".pdf"))
     if not pdfs:
-        raise PostboxError("BW-Bank's ZIP holds no PDF.")
+        raise ZipNotKept(code="BW-Bank's ZIP holds no PDF.")
     return pdfs, len(names) - pdfs
 
 
@@ -65,23 +85,23 @@ def is_safe_control(label):
 
 def require_inbox(page):
     if looks_signed_out(page) or urlsplit(page.url).path != INBOX:
-        raise PostboxError("Open the signed-in BW-Bank Posteingang first.")
+        raise PostboxError(code="Open the signed-in BW-Bank Posteingang first.")
     if page.locator(FORM).count() != 1:
-        raise PostboxError("The BW-Bank Postfach form is missing or ambiguous.")
+        raise PostboxError(code="The BW-Bank Postfach form is missing or ambiguous.")
 
 
 def close_batch(page):
     if not is_safe_url(page.url) or urlsplit(page.url).path != BATCH:
-        raise PostboxError("Open the BW-Bank Sammeldownload result first.")
+        raise PostboxError(code="Open the BW-Bank Sammeldownload result first.")
     close = page.locator("a.nav-back.nbf-guided-tour-navigation_close:visible")
     if close.count() != 1 or not close.is_visible():
-        raise PostboxError("The Sammeldownload close link is missing or ambiguous.")
+        raise PostboxError(code="The Sammeldownload close link is missing or ambiguous.")
     if not close.evaluate("""el => [el.title, el.getAttribute('aria-label'), el.innerText]
                                .some(value => value?.trim() === 'Schließen')"""):
-        raise PostboxError("The Sammeldownload close label changed.")
+        raise PostboxError(code="The Sammeldownload close label changed.")
     address = close.evaluate("el => el.href")
     if not is_safe_url(address) or urlsplit(address).path not in INBOX_LINKS:
-        raise PostboxError("The Sammeldownload close link does not return to the inbox.")
+        raise PostboxError(code="The Sammeldownload close link does not return to the inbox.")
     pressing.click(page, close, css="a", what="Close the BW-Bank batch result",
                    words=words_for("BW-Bank"), timeout=30000)
     page.locator(FORM).wait_for(timeout=15000)
@@ -93,22 +113,22 @@ def page_number(page):
     current = page.locator(PAGER + ':disabled')
     if not current.count():
         if page.locator(PAGER).count():
-            raise PostboxError("The current Postfach page was not identified.")
+            raise PostboxError(code="The current Postfach page was not identified.")
         return 1
     numbers = [int(value) for button in current.all()
                if (value := button.get_attribute("value") or "").isascii() and value.isdecimal()]
     if len(numbers) != 1:
-        raise PostboxError("The current Postfach page was not identified.")
+        raise PostboxError(code="The current Postfach page was not identified.")
     return numbers[0]
 
 
 def verify_submit(control, page):
     require_inbox(page)
     if control.count() != 1 or not control.is_visible() or not control.is_enabled():
-        raise PostboxError("The expected Postfach control is missing or disabled.")
+        raise PostboxError(code="The expected Postfach control is missing or disabled.")
     label = control.evaluate("el => el.getAttribute('aria-label') || el.value || ''")
     if not is_safe_control(label):
-        raise PostboxError("The Postfach control label changed.")
+        raise PostboxError(code="The Postfach control label changed.")
     if not control.evaluate("""el => {
         const form = el.form;
         if (!form || !form.matches('form.postfach')) return false;
@@ -117,7 +137,7 @@ def verify_submit(control, page):
         return url.origin === location.origin && url.pathname === location.pathname
             && (!target || target === '_self');
     }"""):
-        raise PostboxError("The Postfach form action changed.")
+        raise PostboxError(code="The Postfach form action changed.")
 
 
 def turn_to(page, number):
@@ -125,13 +145,13 @@ def turn_to(page, number):
     if not button.count():
         return False
     if page.locator(f"{ROWS} input:checked").count():
-        raise PostboxError("Clear the selected Postfach rows before changing pages.")
+        raise PostboxError(code="Clear the selected Postfach rows before changing pages.")
     verify_submit(button, page)
     pressing.click(page, button, css='input[type="submit"]', what="Open a Postfach page",
                    words=words_for("BW-Bank"), timeout=30000)
     page.locator(f'{PAGER}[value="{number}"]:disabled').wait_for(timeout=15000)
     if page_number(page) != number:
-        raise PostboxError("BW-Bank did not confirm the requested Postfach page.")
+        raise PostboxError(code="BW-Bank did not confirm the requested Postfach page.")
     return True
 
 
@@ -140,24 +160,26 @@ def capture_page(page, target: Path):
     rows = page.locator(ROWS)
     count = rows.count()
     if not count:
-        raise PostboxError("The Posteingang contains no visible document rows.")
+        raise PostboxError(code="The Posteingang contains no visible document rows.")
     checked = page.locator(f"{ROWS} input[type=checkbox]:checked")
     if 0 < checked.count() < count:
-        raise PostboxError("Clear the partially selected Postfach rows before starting the batch.")
+        raise PostboxError("Clear the partially selected Postfach rows before starting the batch.",
+                           code="some rows on the page are selected")
     if not checked.count():
         select = page.locator(SELECT)
         if select.count() != 1 or not select.evaluate(
                 """el => [...el.labels].some(label => label.textContent.trim() === 'Seite auswählen')"""):
-            raise PostboxError("The Postfach page-selection control could not be verified.")
+            raise PostboxError(code="The Postfach page-selection control could not be verified.")
         label = page.locator(f"{FORM} label").filter(has_text=re.compile(r"^\s*Seite auswählen\s*$"))
         if label.count() != 1 or not label.evaluate(
                 "el => el.control?.matches('input[type=checkbox].is-indeterminate-able')"):
-            raise PostboxError("The Postfach page-selection label could not be verified.")
+            raise PostboxError(code="The Postfach page-selection label could not be verified.")
         label.evaluate("el => el.scrollIntoView({block: 'center'})")
         pressing.click(page, label, css="label", what="Select the current Postfach page",
                        words=words_for("BW-Bank"))
     if checked.count() != count:
-        raise PostboxError("The page control did not select exactly the visible Postfach rows.")
+        raise PostboxError("The page control did not select exactly the visible Postfach rows.",
+                           code="the page control did not select just the visible rows")
 
     button = page.locator(DOWNLOAD)
     verify_submit(button, page)
@@ -169,7 +191,7 @@ def capture_page(page, target: Path):
     }"""):
         actions = page.locator(ACTIONS)
         if actions.count() != 1 or not actions.is_visible() or not actions.is_enabled():
-            raise PostboxError("Could not verify the Postfach selection actions menu.")
+            raise PostboxError(code="Could not verify the Postfach selection actions menu.")
         pressing.click(page, actions, css="button", what="Show the selected Postfach actions",
                        words=words_for("BW-Bank"))
     verify_submit(button, page)
@@ -178,15 +200,19 @@ def capture_page(page, target: Path):
                        words=words_for("BW-Bank"), timeout=30000)
     download = event.value
     if not is_safe_url(download.url) or not is_safe_url(page.url):
-        raise PostboxError("The ZIP download did not come from BW-Bank.")
+        raise PostboxError(code="The ZIP download did not come from BW-Bank.")
     temporary = target.with_suffix(".partial")
     try:
         try:
             receipt_pdf.save_download(download, temporary)
         except (intake.TooLarge, intake.TooSlow) as why:
-            raise PostboxError("The BW-Bank ZIP was not saved. %s" % why) from None
+            if isinstance(why, intake.TooSlow):
+                # The next try may be quicker.
+                raise PostboxError("The BW-Bank ZIP was not saved. %s" % why,
+                                   code="the zip came too slowly") from None
+            raise ZipNotKept("The BW-Bank ZIP was not saved. %s" % why, code="the zip was too large") from None
         if not receipt_pdf.is_zip(temporary):
-            raise PostboxError("BW-Bank did not deliver a ZIP archive.")
+            raise PostboxError(code="BW-Bank did not deliver a ZIP archive.")
         pdfs, others = check_zip(temporary)
         shared_folder.write_bytes(target, temporary.read_bytes())
     finally:
@@ -199,7 +225,7 @@ def capture_page(page, target: Path):
 
 def inbox(page, *, first=False):
     if looks_signed_out(page):
-        raise PostboxError("Sign in to BW-Bank in the browser first.")
+        raise PostboxError(code="Sign in to BW-Bank in the browser first.")
     path = urlsplit(page.url).path
     if path == BATCH:
         close_batch(page)
@@ -209,7 +235,7 @@ def inbox(page, *, first=False):
     require_inbox(page)
     while first and (number := page_number(page)) > 1:
         if not turn_to(page, number - 1):
-            raise PostboxError("The Postfach did not offer its previous page.")
+            raise PostboxError(code="The Postfach did not offer its previous page.")
 
 def run(page, mode, output):
     inbox(page, first=mode != "pilot")
@@ -235,7 +261,8 @@ def run(page, mode, output):
             while (current := page_number(page)) != number:
                 neighbor = current + 1 if current < number else current - 1
                 if not turn_to(page, neighbor):
-                    raise PostboxError("The previously downloaded Postfach page is no longer available.")
+                    raise PostboxError("The previously downloaded Postfach page is no longer available.",
+                                       code="the page downloaded before is gone")
         if not turn_to(page, number + 1):
-            raise PostboxError("The next Postfach page is no longer available.")
-    raise PostboxError("The mailbox exceeded the page safety limit.")
+            raise PostboxError(code="The next Postfach page is no longer available.")
+    raise TooManyPages(code="The mailbox exceeded the page safety limit.")

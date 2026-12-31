@@ -32,7 +32,9 @@ HOW THE PORTAL IS BUILT (surveyed 2026-11-27 on a signed-in employer account)
   Jan 21, 2026") and Download. /v2/documents/<id> answers a 302 to the
   stored PDF on the same host, /accounts/storage/<account>/<name>.pdf, the
   name saying the form and its period (er<n>.schedule_h.20251231.pdf,
-  ee<n>.w2.20251231.pdf). The overtime premium report is
+  ee<n>.w2.20251231.pdf). The setup forms (SS-4, 2848, IL-2848, the
+  Illinois unemployment power of attorney) are stored with no .pdf at the
+  end (er<n>.ss4.20250909). The overtime premium report is
   /v2/documents/overtime-report/<employee id>/<year>, which answers the PDF
   itself.
 * Tax payments. Poppins files Schedule H yearly and keeps NO document for
@@ -161,7 +163,8 @@ _SAFE_PATHS = (
     re.compile(r"/v2/payroll/\d+/paystub"),
     re.compile(r"/v2/documents/\d+"),
     re.compile(r"/v2/documents/overtime-report/\d+/\d{4}"),
-    re.compile(r"/accounts/storage/\d+/[A-Za-z0-9_.-]+\.pdf"),
+    # A stored file, ending in .pdf or, for a setup form, in its date alone.
+    re.compile(r"/accounts/storage/\d+/[A-Za-z0-9_.-]+\.(?:pdf|\d{8})"),
 )
 
 # Query keys a list page may carry. Anything else is refused, so a link

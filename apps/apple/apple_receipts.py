@@ -32,6 +32,7 @@ from paperpull_core import delivery
 from paperpull_core import failure
 from paperpull_core import listing
 from paperpull_core import not_shown
+from paperpull_core import redirects
 from paperpull_core import renaming
 from paperpull_core import saved_copy
 from paperpull_core import tabs
@@ -391,7 +392,9 @@ class App:
         print("Sign in manually, with any verification code Apple sends.")
         print("This tool never touches your credentials.\n")
         page = self.page()
-        page.goto(site.URLS["home"], wait_until="domcontentloaded", timeout=60000)
+        if not redirects.open_sign_in(page, site.URLS["home"], site.is_sign_in_load):
+            raise SystemExit("The sign-in page did not open. Check the connection, then run "
+                             "--login again.")
         # Under the panel there is no console to press Enter at, and the
         # browser is deliberately left open for the person to sign in (#48).
         if not browser_launcher.pause_for_sign_in():

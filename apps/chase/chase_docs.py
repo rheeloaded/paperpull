@@ -709,7 +709,7 @@ class App:
             try:
                 if out_path.exists() and (out_path.stat().st_size == 0
                                           or out_path.read_bytes()[:5] != b"%PDF-"):
-                    out_path.unlink()
+                    shared_folder.remove_unkept(out_path)
             except OSError:
                 pass
             self._record(doc, State.FAILED,

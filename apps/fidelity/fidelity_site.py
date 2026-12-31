@@ -310,6 +310,8 @@ def epoch_date(value) -> str:
         return ""
     if v > 10 ** 11:           # milliseconds
         v //= 1000
+    if v <= 0:
+        return ""
     return (_dt.fromtimestamp(v, _tz.utc) + _td(hours=12)).strftime("%Y-%m-%d")
 
 

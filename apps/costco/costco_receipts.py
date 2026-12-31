@@ -28,6 +28,7 @@ from paperpull_core import failure
 from paperpull_core import tabs
 from paperpull_core import listing
 from paperpull_core import not_shown
+from paperpull_core import redirects
 from paperpull_core import renaming
 from paperpull_core import saved_copy
 from paperpull_core.journal import Journal
@@ -361,7 +362,9 @@ class App:
         print("Sign in manually (username, password, any verification codes).")
         print("This tool never touches your credentials.\n")
         page = self.page()
-        page.goto(site.URLS["home"], wait_until="domcontentloaded", timeout=60000)
+        if not redirects.open_sign_in(page, site.URLS["home"], site.is_safe_url):
+            raise SystemExit("The sign-in page did not open. Check the connection, then run "
+                             "--login again.")
         # Under the panel there is no console to press Enter at, and this
         # used to read end-of-file and stop the run before it could check
         # anything, with a message about .bat files (#48). Nothing is
@@ -673,6 +676,11 @@ class App:
         print(f"  {len(purchase.items)} item(s); summary: {purchase.summary} "
               f"[{purchase.confidence}] "
               f"({'Costco names this kind itself' if told else cls.notes})")
+        # Kept until the receipt is saved, since a dialog the check refuses
+        # is not this purchase's and neither are its items (#483).
+        items_note = site.receipt_items_note(page)
+        if items_note:
+            print(f"  Check the item list: {items_note}")
 
         # ---- canceled orders: record, no receipt expected ----
         if re.search(r"cancell?ed", purchase.status or "", re.I):
@@ -699,10 +707,12 @@ class App:
         receipt_status = "Downloaded"
         self._write_csv_rows(purchase, receipt_status=receipt_status,
                              processing_status="Review Needed" if review_needed else "Completed",
-                             notes_extra=notes_extra)
+                             notes_extra="; ".join(x for x in (items_note, notes_extra) if x))
         final_state = State.NEEDS_MANUAL_REVIEW if review_needed else State.COMPLETED
         self._record_state(purchase, final_state,
-                           notes=("Low classification confidence" if review_needed else ""))
+                           notes="; ".join(x for x in (
+                               items_note,
+                               "Low classification confidence" if review_needed else "") if x))
         # Once a copy of its own is saved, a Download again of a receipt
         # saved before tells the list its store too, which it could not
         # while the old record was held (review of #60).
@@ -859,7 +869,7 @@ class App:
                             checked=len(again.checked), matched=len(again.matched))
             if again.outcome == identity.REFUSED and strict:
                 try:
-                    out_path.unlink()
+                    shared_folder.remove_unkept(out_path)
                 except OSError as e:
                     # Kept where it was saved, as it is with refusing off,
                     # rather than said to be destroyed while it is there.

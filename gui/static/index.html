@@ -184,6 +184,8 @@ __CSS__
           <label><input type="radio" name="txfmt" value="xlsx" checked>Excel</label>
           <label><input type="radio" name="txfmt" value="csv">CSV</label></div></fieldset>
       </div>
+      <fieldset id="txaccounts" hidden><legend>Accounts</legend><div id="txaccountlist"></div></fieldset>
+      <p class="hint" id="txaccountnote" role="status"></p>
       <p class="hint" id="txnote"></p>
       <div class="row-actions"><button class="btn btn-p" type="button" id="txbuild" data-do="tx-build">Create transactions file</button></div>
       <div id="txstate" hidden>
@@ -234,6 +236,24 @@ __CSS__
         <button class="btn btn-s" type="button" data-do="nm-default">Back to the default</button>
         <button class="btn btn-ghost" type="button" data-do="nm-clear">Start empty</button>
         <span class="hint" id="nmnote" role="status"></span>
+      </div>
+    </section>
+    <section class="card pad" style="margin-top:20px" id="nmkinds" aria-labelledby="nmk-title">
+      <h2 class="section-title" id="nmk-title">Your own names for each kind</h2>
+      <p class="hint">What the Kind part writes in a name or a folder, in your language say. Leave one empty to
+        keep its usual name. The folder each kind is filed in, such as Statements, keeps its name.</p>
+      <div class="opts"><fieldset><legend>Use these names for</legend><div class="seg">
+        <label><input type="radio" name="nmkscope" value="shared" checked><span>Every provider</span></label>
+        <label><input type="radio" name="nmkscope" value="own"><span id="nmkownlabel">Only this provider</span></label></div></fieldset></div>
+      <p class="hint" id="nmkwins" hidden style="margin-top:10px"></p>
+      <div class="kindrows" id="nmkrows"></div>
+      <div class="opts">
+        <label class="field">Another kind, as it is written now<input id="nmknew" type="text" autocomplete="off"></label>
+        <button class="btn btn-s" type="button" data-do="nmk-add">Add kind</button>
+      </div>
+      <div class="row-actions" style="margin-top:18px">
+        <button class="btn btn-p" type="button" data-do="nmk-save">Save these names</button>
+        <span class="hint" id="nmknote" role="status"></span>
       </div>
     </section>
     <section class="callout info" id="nmoffer" hidden style="margin-top:20px">

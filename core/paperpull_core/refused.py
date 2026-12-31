@@ -36,6 +36,14 @@ from __future__ import annotations
 from typing import Callable, Iterable, Type
 
 
+def _coded(stop, code: str):
+    """`stop` with its fixed words, for an app whose list stops carry them
+    (failure.list_code)."""
+    if hasattr(stop, "code"):
+        stop.code = code
+    return stop
+
+
 def list_again(read: Callable[[], list], signed_out: Type[BaseException],
                unread: Type[BaseException], stops: Iterable[Type[BaseException]] = ()) -> list:
     """The list `read()` gives, read again after one document was refused,
@@ -55,10 +63,11 @@ def list_again(read: Callable[[], list], signed_out: Type[BaseException],
     except keep:
         raise
     except Exception as e:
-        raise unread("the list did not answer when it was read again (%s)"
-                     % type(e).__name__) from None
+        raise _coded(unread("the list did not answer when it was read again (%s)" % type(e).__name__),
+                     "the list did not answer when read again") from None
     if not isinstance(got, list):
-        raise unread("the list read again did not answer as a list")
+        raise _coded(unread("the list read again did not answer as a list"),
+                     "the list read again was not a list")
     if not got:
-        raise unread("the list read again held nothing")
+        raise _coded(unread("the list read again held nothing"), "the list read again held nothing")
     return got

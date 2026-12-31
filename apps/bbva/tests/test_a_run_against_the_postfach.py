@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import storage  # noqa: F401  binds this provider's AppSpec
 import bbva_docs as docs
 import bbva_site as site
+from paperpull_core import failure
 from paperpull_core import storage as core_storage
 from paperpull_core.run_reporting import ListNotRead
 
@@ -448,8 +449,23 @@ class Home:
         site._cache = None
         site._summary = {}
         site._remembered = site._Remembered()
-        code = docs.main(["--config", str(self.cfg), *flags])
+        self.stopped = None
+        try:
+            code = docs.main(["--config", str(self.cfg), *flags])
+        except SystemExit as stop:
+            self.stopped = stop
+            raise
         return code, " ".join(self.capsys.readouterr().out.split())
+
+    @property
+    def why(self) -> str:
+        """Why the list stopped the last run, read from the stop itself. The
+        run says it in the stop's own fixed words (failure.list_code)."""
+        at = self.stopped
+        while at is not None and not isinstance(at, site.ListStopped):
+            at = at.__context__
+        assert at is not None, "no list stop ended the run"
+        return str(at)
 
     def run_all(self, *flags):
         return self.run("--all", "--yes", *flags)
@@ -495,6 +511,11 @@ def discover_stops(home) -> str:
     assert stop.value.code == 1
     assert not home.listed_whole()
     assert home.store("discovery.json") == {}
+    stopped = home.stopped.__context__
+    code = failure.list_code(stopped)
+    assert code != "stopped" and "could not be read whole (%s)." % code in said, said
+    files = sorted((home.out / "Diagnostics").glob("failure-*.json"))
+    assert json.loads(files[-1].read_text(encoding="utf-8"))["extra"]["list_stop"] == code
     return said
 
 
@@ -849,7 +870,7 @@ def test_a_message_repeated_by_windows_that_do_not_meet_on_its_day_stops(home, m
 
     monkeypatch.setattr(home.bank, "_list", leaky)
     said = discover_stops(home)
-    assert "repeated a message" in said
+    assert "repeated a message" in home.why
 
 
 # -- what an HTTP 204 means (#292) -------------------------------------------------
@@ -862,7 +883,7 @@ def test_a_204_on_a_later_page_of_a_window_stops_the_list(home, monkeypatch):
     home.bank.rows = [letter("D%02d" % n, day="2026-09-01") for n in range(21)]
     home.bank.no_content = lambda query: query["paginationKey"][0] != "000000000-0"
     said = discover_stops(home)
-    assert "did not return the requested data" in said
+    assert "did not return the requested data" in home.why
 
 
 def test_a_204_to_the_undated_list_proving_a_session_stops(home):
@@ -872,7 +893,7 @@ def test_a_204_to_the_undated_list_proving_a_session_stops(home):
     home.bank.refuse = {"detail:M1": 500}
     home.bank.no_content = lambda query: "fromSentDate" not in query
     said = discover_stops(home)
-    assert "did not return the requested data" in said
+    assert "did not return the requested data" in home.why
 
 
 def test_no_list_request_narrows_the_postfach_by_participant(home, monkeypatch):
@@ -937,7 +958,7 @@ def test_an_archive_that_reaches_the_oldest_period_read_stops_the_list(home, mon
     home.bank.rows = [letter("D%d%d" % (year, half), day="%d-%s" % (year, ("03-03", "09-09")[half]))
                       for year in range(2026, 2000, -1) for half in (1, 0)]
     said = discover_stops(home)
-    assert "goes back further" in said
+    assert "goes back further" in home.why
 
 
 def test_a_message_sent_on_a_periods_last_day_is_listed_when_the_bank_ends_before_it(
@@ -967,7 +988,7 @@ def test_a_bank_that_ignores_the_dates_stops_the_list(home, monkeypatch):
     home.bank.dated = None
     home.bank.rows = [letter("D1", day="2026-11-02"), letter("D2", day="2026-03-03")]
     said = discover_stops(home)
-    assert "repeated a message" in said
+    assert "repeated a message" in home.why
 
 
 @pytest.mark.parametrize("refused", ["2024-01-01", "2021-01-01"])
@@ -1029,7 +1050,7 @@ def test_a_next_page_that_changes_the_query_stops_the_list(home, tamper):
     home.bank.rows = [letter("D%02d" % n, "Kontoauszug %d" % n) for n in range(26)]
     home.bank.next_tamper = tamper
     said = discover_stops(home)
-    assert "unexpected address" in said
+    assert "unexpected address" in home.why
     # Never asked for.
     assert home.bank.asked.count("list") == 1
 
@@ -1070,7 +1091,7 @@ def test_more_than_one_customer_stops_the_list(home):
     home.bank.rows = [letter("D1")]
     home.open()
     said = discover_stops(home)
-    assert "more than one customer" in said
+    assert "more than one customer" in home.why
 
 
 @pytest.mark.parametrize("modules", [
@@ -1082,7 +1103,7 @@ def test_a_client_chunk_that_is_not_the_one_mapped_stops_the_list(home, modules)
     home.bank.rows = [letter("D1")]
     home.open()
     said = discover_stops(home)
-    assert "client is unavailable" in said
+    assert "client is unavailable" in home.why
     assert "list" not in home.bank.asked
 
 
@@ -1703,7 +1724,7 @@ def test_a_current_client_chunk_not_the_one_mapped_stops_before_any_request(home
     home.bank.rows = [letter("D1")]
     home.open()
     said = discover_stops(home)
-    assert "client is unavailable" in said
+    assert "client is unavailable" in home.why
     assert "list" not in home.bank.asked
     assert home.page.evaluate("window.__twinSetUp") is None
     assert home.page.evaluate("window.__clientSetUp") is None
@@ -1966,7 +1987,7 @@ def test_a_chunk_loaded_with_a_query_or_from_another_origin_is_never_imported(ho
     home.bank.rows = [letter("D1")]
     home.open()
     said = discover_stops(home)
-    assert "client is unavailable" in said
+    assert "client is unavailable" in home.why
     assert "list" not in home.bank.asked
     assert home.page.evaluate("window.__clientSetUp") is None
 
@@ -2047,7 +2068,7 @@ def test_a_second_customer_whose_list_lands_late_still_stops_the_list(home, monk
     and called the list whole (DID NOT RAISE SystemExit)."""
     late_second(home, monkeypatch)
     said = discover_stops(home)
-    assert "more than one customer" in said
+    assert "more than one customer" in home.why
     nothing_recorded(home)
     holds_no_id(home)
 
@@ -2067,7 +2088,7 @@ def test_a_late_second_customer_stops_every_run_that_lists(home, monkeypatch, fl
         assert '"list_not_read": 1' in said, said
     else:
         assert code == 1, said
-    assert "more than one customer" in said
+    assert "more than one customer" in home.why
     assert home.on_disk() == []
     assert home.held() == {}
     assert home.bank.fetched == []
@@ -2113,7 +2134,7 @@ def test_a_late_second_customer_after_the_apps_own_reload_stops(home, monkeypatc
     todays_portal(home)
     code, said = stopped(home, "--all", "--yes")
     assert code == 1, said
-    assert "more than one customer" in said
+    assert "more than one customer" in home.why
     assert home.bank.loads == 2
     nothing_recorded(home)
 
@@ -2129,10 +2150,10 @@ def test_a_customer_set_that_never_settles_stops_the_list(home, monkeypatch):
     began = time.monotonic()
     said = discover_stops(home)
     took = time.monotonic() - began
-    assert "did not hold still" in said, said
-    assert "more than one customer" not in said
+    assert "did not hold still" in home.why
+    assert "more than one customer" not in home.why
     # The bridge's own words, not its catch-all.
-    assert "request failed" not in said
+    assert "request failed" not in home.why
     assert took < site._SETTLE_BOUND_MS / 1000 + 5
     nothing_recorded(home)
     holds_no_id(home)
@@ -2294,7 +2315,7 @@ def test_a_full_buffer_is_reloaded_once_and_its_second_customer_stops_the_list(h
     assert entries(home) == 250
     assert home.page.evaluate(LISTED_CUSTOMERS, 0) == 1
     said = discover_stops(home)
-    assert "more than one customer" in said
+    assert "more than one customer" in home.why
     # The app's one reload, after which the raised buffer holds both.
     assert home.bank.loads == 2
     nothing_recorded(home)
@@ -2337,8 +2358,8 @@ def test_a_raised_buffer_still_full_after_the_reload_stops(home, monkeypatch):
     home.bank.rows = [letter("D1")]
     home.open()
     said = discover_stops(home)
-    assert "too many loaded files" in said
-    assert "request failed" not in said
+    assert "too many loaded files" in home.why
+    assert "request failed" not in home.why
     assert home.bank.loads == 2
     assert entries(home) == 300
     # The reloaded page's own list request, and none by the app.

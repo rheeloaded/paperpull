@@ -111,10 +111,12 @@ from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 from urllib.parse import quote, unquote, urlsplit
 
+from paperpull_core import failure
 from paperpull_core import intake
 from paperpull_core import pressing
 from paperpull_core import redirects
 from paperpull_core import refused
+from paperpull_core import shared_folder
 from paperpull_core.controls import SETTINGS_CONTROL_RE, AUTH_CONTROL_RE
 from paperpull_core.redact import private_words, redact, set_private_words  # noqa: F401  (re-exported)
 from paperpull_core.urls import is_safe_url as _host_allows
@@ -352,11 +354,16 @@ class SessionExpired(Exception):
 class ListStopped(Exception):
     """The list has a part this could not read, so what was read is not all
     of it. `docs` holds what was read before it stopped. Its words are this
-    module's own, never the page's."""
+    module's own, never the page's.
 
-    def __init__(self, why: str, docs=None):
-        super().__init__(why)
+    `code` names the check that stopped it, in fixed words of this file's own
+    and never the page's, for the run to say and a failure file to carry
+    (failure.list_code)."""
+
+    def __init__(self, why: str = "", docs=None, *, code: str = ""):
+        super().__init__(why or code)
         self.docs = list(docs or [])
+        self.code = code
 
 
 class DeadlineReached(Exception):
@@ -742,19 +749,20 @@ def session_alive(page, run: Run) -> bool:
     except Exception as e:
         run.in_time()
         log.info("the session probe failed (%s)", type(e).__name__)
-        raise ListStopped("the session probe failed")
+        raise ListStopped(code="the session probe failed")
     run.in_time()
     if _signed_out_status(resp):
         raise SessionExpired("the session probe answered as signed out")
     try:
         body = intake.body(resp)
     except Exception:
-        raise ListStopped("the session probe could not be read")
+        raise ListStopped(code="the session probe could not be read")
     # The status first, so a gateway's own error page, a 502 or a 503, is a
     # probe that did not answer rather than the bank's sign-in. A page is
     # read as the sign-in only when it came with a 200.
     if resp.status != 200:
-        raise ListStopped("the session probe was answered %d" % resp.status)
+        raise ListStopped("the session probe was answered %d" % resp.status,
+                          code="the session probe was not answered ok")
     if _ctype(resp).startswith("text/html") or body.lstrip()[:1] == b"<":
         raise SessionExpired("the session probe answered with a page")
     try:
@@ -816,33 +824,33 @@ def statements_of(got, account_id: str) -> List[Statement]:
     if entries is None:
         entries = []
     if not isinstance(entries, list):
-        raise ListStopped("an account's statements could not be read")
+        raise ListStopped(code="an account's statements could not be read")
     files = [(e.get("endpoints") or {}).get("file") for e in entries
              if isinstance(e, dict) and isinstance(e.get("endpoints"), dict)]
     _guard_words([f.rsplit("/", 1)[-1] for f in files if isinstance(f, str)])
     out: List[Statement] = []
     for e in entries:
         if not isinstance(e, dict):
-            raise ListStopped("a statement could not be read")
+            raise ListStopped(code="a statement could not be read")
         iso = statement_date(e.get("documentDate"))
         if not iso:
-            raise ListStopped("a statement's date is not a calendar date")
+            raise ListStopped(code="a statement's date is not a calendar date")
         if e.get("type", "STATEMENT") != "STATEMENT":
-            raise ListStopped("a statement is not marked as one")
+            raise ListStopped(code="a statement is not marked as one")
         # The JSON carries the id as a number where the address spells it as
         # text; the same digits are the same account.
         uid = e.get("userAccountId")
         if isinstance(uid, bool) or not isinstance(uid, (str, int)) or str(uid) != str(account_id):
-            raise ListStopped("a statement names another account")
+            raise ListStopped(code="a statement names another account")
         endpoints = e.get("endpoints")
         file = endpoints.get("file") if isinstance(endpoints, dict) else None
         if not file_matches(file, account_id, iso) or not download_url(file):
-            raise ListStopped("a statement's address is not one this can read")
+            raise ListStopped(code="a statement's address is not one this can read")
         if any(s.date == iso for s in out):
-            raise ListStopped("two statements of one account carry one date")
+            raise ListStopped(code="two statements of one account carry one date")
         doc_id = file.rsplit("/", 1)[-1]
         if any(s.doc_id == doc_id for s in out):
-            raise ListStopped("two statements of one account carry one id")
+            raise ListStopped(code="two statements of one account carry one id")
         out.append(Statement(iso, doc_id, file))
     return out
 
@@ -855,16 +863,17 @@ def read_links(response) -> Tuple[str, List[Statement]]:
         raise SessionExpired("the documents answer was signed out")
     account_id = links_account_id(response.url)
     if not account_id:
-        raise ListStopped("a documents answer came from another address")
+        raise ListStopped(code="a documents answer came from another address")
     _guard_words([account_id])
     try:
         body = intake.body(response)
     except Exception as e:
-        raise ListStopped("a documents answer could not be read (%s)" % type(e).__name__)
+        raise ListStopped("a documents answer could not be read (%s)" % type(e).__name__,
+                          code="a documents answer could not be read")
     if _ctype(response).startswith("text/html") or body.lstrip()[:1] == b"<":
         raise SessionExpired("the documents answer was a page")
     if int(response.status) != 200:
-        raise ListStopped("a documents answer was not 200")
+        raise ListStopped("a documents answer was not 200", code="a documents answer was not ok")
     try:
         got = whole_json(json.loads(body.decode("utf-8")))
     except (ValueError, UnicodeDecodeError):
@@ -914,9 +923,10 @@ def _read(page) -> dict:
     try:
         state = page.evaluate(_STATE_JS)
     except Exception as e:
-        raise ListStopped("the statements page could not be read (%s)" % type(e).__name__)
+        raise ListStopped("the statements page could not be read (%s)" % type(e).__name__,
+                          code="the statements page could not be read")
     if not isinstance(state, dict):
-        raise ListStopped("the statements page could not be read")
+        raise ListStopped(code="the statements page could not be read")
     return state
 
 
@@ -956,7 +966,7 @@ def _settle(page, run: Run) -> None:
 def _panel(state: dict, i: int) -> dict:
     panels = state.get("panels") or []
     if i >= len(panels):
-        raise ListStopped("an account's panel is gone from the page")
+        raise ListStopped(code="an account's panel is gone from the page")
     return panels[i]
 
 
@@ -1002,20 +1012,21 @@ def _press(page, locator, *, css: str, what: str, guard, step: str, run: Run,
     one statement is left for the next run while the run goes on. Anything
     else the core raises (covered, unreadable) still stops the run."""
     if guard not in PRESS_GUARDS:
-        raise ListStopped("a press was asked for with no guard of this app's own")
+        raise ListStopped(code="a press was asked for with no guard of this app's own")
     run.in_time()
     check_signed_in(page)
     try:
         if locator.count() != 1 or not locator.is_visible():
-            raise ListStopped("%s is not one control on the page" % what)
+            raise ListStopped("%s is not one control on the page" % what, code="%s is not one control" % what)
     except ListStopped:
         raise
     except Exception as e:
-        raise ListStopped("%s could not be read (%s)" % (what, type(e).__name__))
+        raise ListStopped("%s could not be read (%s)" % (what, type(e).__name__),
+                          code="%s could not be read" % what)
     labels = _labels_of(locator)
     ok = bool(labels) and all(guard(t) if expect is None else guard(t, expect) for t in labels)
     if not ok:
-        raise ListStopped("the guard refused %s" % what)
+        raise ListStopped("the guard refused %s" % what, code="the guard refused %s" % what)
     try:
         pressing.click(page, locator, css=css, what=what, words=_words(), step=step,
                        timeout=run.cap(pressing.PRESS_MS))
@@ -1024,7 +1035,7 @@ def _press(page, locator, *, css: str, what: str, guard, step: str, run: Run,
         # whose budget that wait used up stops here, not at a later step.
         run.in_time()
         if not leave_if_off:
-            raise ListStopped("%s is turned off on the page" % what)
+            raise ListStopped("%s is turned off on the page" % what, code="%s is turned off" % what)
         log.info("%s is turned off on the page; nothing was pressed", what)
         return False
     run.in_time()
@@ -1074,15 +1085,16 @@ def _open(page, run: Run) -> Opened:
         run.in_time()
         log.info("opening the statements page failed (%s)", type(e).__name__)
         check_signed_in(page)
-        raise ListStopped("the statements page did not open")
+        raise ListStopped(code="the statements page did not open")
     check_signed_in(page)
     if not is_documents_url(page.url or ""):
-        raise ListStopped("the statements page settled off its own address")
+        raise ListStopped(code="the statements page settled off its own address")
     session_alive(page, run)
     state = _wait_for(page, run, _ready, READY_WAIT_MS)
     if state is None:
         _guard_titles(_read(page))
-        raise ListStopped("the statements page did not show its heading, tab and accounts")
+        raise ListStopped("the statements page did not show its heading, tab and accounts",
+                          code="the heading tab and accounts were not shown")
     _guard_titles(state)
     return Opened(state, mark)
 
@@ -1118,7 +1130,7 @@ def _bind_loaded(page, run: Run, opened: Opened) -> dict:
     def ready(state: dict) -> bool:
         now = [p for p in state.get("panels") or [] if p.get("expanded") == "true"]
         if [p["index"] for p in now] != [p["index"] for p in expanded]:
-            raise ListStopped("a panel opened or closed by itself")
+            raise ListStopped(code="a panel opened or closed by itself")
         pairing = _pairing(now, run.watch.links_since(opened.mark, page))
         if pairing is None:
             return False
@@ -1126,11 +1138,12 @@ def _bind_loaded(page, run: Run, opened: Opened) -> dict:
         return True
 
     if _wait_for(page, run, ready, LIST_WAIT_MS) is None:
-        raise ListStopped("the panels open on load could not be told apart by their answers")
+        raise ListStopped("the panels open on load could not be told apart by their answers",
+                          code="the panels open on load could not be told apart")
     _settle(page, run)
     found.clear()
     if not ready(_read(page)):
-        raise ListStopped("another documents answer came after the page settled")
+        raise ListStopped(code="another documents answer came after the page settled")
     # No product yet: the title read on load may not have drawn its balance,
     # so the product is taken from the settled title (_from_load).
     return {i: Bound(i, "", acct, st, _panel(opened.state, i).get("region") or "")
@@ -1142,7 +1155,7 @@ def _from_load(b: Bound, panel: dict) -> Bound:
     product of its settled title. The settled panel must sit in the region
     it was bound in, or the list stops."""
     if (panel.get("region") or "") != b.region:
-        raise ListStopped("an account's panel moved while its title drew")
+        raise ListStopped(code="an account's panel moved while its title drew")
     return Bound(b.index, product_of(panel.get("title")), b.account_id, b.statements, b.region)
 
 
@@ -1160,29 +1173,30 @@ def _expand(page, run: Run, i: int, region: str) -> Bound:
     _guard_titles(now)
     before = _panel(now, i)
     if not region or (before.get("region") or "") != region:
-        raise ListStopped("an account's panel moved before it was pressed")
+        raise ListStopped(code="an account's panel moved before it was pressed")
     if before.get("expanded") != "false":
-        raise ListStopped("an account's panel is not closed")
+        raise ListStopped(code="an account's panel is not closed")
     mark = run.watch.mark()
     _press(page, page.locator(PANEL).nth(i), css=PANEL, what="an account's statements panel",
            guard=is_account_panel, step="open an account's statements", run=run)
     if _wait_for(page, run, lambda s: _panel(s, i).get("expanded") == "true"
                  and len(run.watch.links_since(mark, page)) >= 1, LIST_WAIT_MS) is None:
-        raise ListStopped("an account's panel did not open with its documents answer")
+        raise ListStopped(code="an account's panel did not open with its documents answer")
     _settle(page, run)
     answers = run.watch.links_since(mark, page)
     if len(answers) != 1:
-        raise ListStopped("an account's panel brought %d documents answers" % len(answers))
+        raise ListStopped("an account's panel brought %d documents answers" % len(answers),
+                          code="a panel did not bring one documents answer")
     account_id, statements = read_links(answers[0])
     want = _dates(statements)
     state = _wait_for(page, run, lambda s: _card_dates(_panel(s, i)) == want, LIST_WAIT_MS)
     if state is None:
-        raise ListStopped("an account's cards do not match its documents answer")
+        raise ListStopped(code="an account's cards do not match its documents answer")
     after = _panel(state, i)
     if after.get("title") != before.get("title") or after.get("region") != before.get("region"):
-        raise ListStopped("an account's panel changed while it opened")
+        raise ListStopped(code="an account's panel changed while it opened")
     if len(run.watch.links_since(mark, page)) != 1:
-        raise ListStopped("another documents answer came after the panel opened")
+        raise ListStopped(code="another documents answer came after the panel opened")
     return Bound(i, product_of(after.get("title")), account_id, statements, after.get("region") or "")
 
 
@@ -1208,7 +1222,7 @@ def _settled_panels(page, run: Run, opened: Opened) -> list:
     _guard_titles(settled)
     panels = settled.get("panels") or []
     if not all(p.get("shown") for p in panels):
-        raise ListStopped("an account's panel is hidden on the page")
+        raise ListStopped(code="an account's panel is hidden on the page")
     return panels
 
 
@@ -1228,7 +1242,7 @@ def _held_still(page, run: Run, panels: list, why: str) -> None:
         now = _read(page)
         _guard_titles(now)
         if _shape(now.get("panels") or []) != _shape(panels):
-            raise ListStopped(why)
+            raise ListStopped(why, code=why)
 
 
 def collect_download_docs(page, run: Optional[Run] = None) -> List[RawDoc]:
@@ -1256,15 +1270,15 @@ def collect_download_docs(page, run: Optional[Run] = None) -> List[RawDoc]:
                 continue
             b = _from_load(loaded[i], p) if i in loaded else _expand(page, run, i, p.get("region") or "")
             if b.account_id in seen:
-                raise ListStopped("two panels carry one account")
+                raise ListStopped(code="two panels carry one account")
             seen.add(b.account_id)
             docs.extend(_rawdocs(b))
             log.info("%s: %d statement(s)", b.product, len(b.statements))
         _held_still(page, run, panels, "the account panels changed while the list was read")
     except ListStopped as stop:
-        raise ListStopped(str(stop), docs)
+        raise ListStopped(str(stop), docs, code=stop.code)
     if skipped:
-        raise ListStopped("an account's panel title could not be read", docs)
+        raise ListStopped(code="an account's panel title could not be read", docs=docs)
     return docs
 
 
@@ -1345,7 +1359,7 @@ def _reach_card(page, run: Run, account_id: str, product: str, document_id: str,
     _guard_titles(now)
     panel = _panel(now, b.index)
     if panel.get("expanded") != "true" or (panel.get("region") or "") != b.region:
-        raise ListStopped("the account's panel closed or moved before its card was read")
+        raise ListStopped(code="the account's panel closed or moved before its card was read")
     cards = [n for n, c in enumerate(panel.get("cards") or [])
              if _card_date(c.get("label")) == iso_date]
     if len(cards) != 1 or not _REGION_RE.fullmatch(b.region or ""):
@@ -1613,7 +1627,7 @@ def _catch_statement(page, run: Run, dl_dir, target: Target, iso_date: str, out_
         if run.past_deadline():
             # Saving ran past the fence: what it wrote is not kept.
             try:
-                out_path.unlink()
+                shared_folder.remove_unkept(out_path)
             except OSError:
                 pass
             raise DeadlineReached("saving the statement ran past the run's time")
@@ -1621,7 +1635,7 @@ def _catch_statement(page, run: Run, dl_dir, target: Target, iso_date: str, out_
             trace.append({"note": "download taken" if how else "download not taken", "how": how})
         if not how or not out_path.exists() or out_path.read_bytes()[:5] != b"%PDF-":
             try:
-                out_path.unlink()
+                shared_folder.remove_unkept(out_path)
             except OSError:
                 pass
             raise _stop("The download was not a PDF, so it was not kept.", "the download was not a pdf")
@@ -1738,7 +1752,7 @@ def _page_stopped(stop: ListStopped) -> pressing.Stop:
     (#124). Its words are this app's own, never the page's. A panel may
     have been pressed on the way, so it counts as a stop after a press."""
     return pressing.Stop("find the statement", "the statements page stopped", [
-        "The statements page stopped before this statement was saved, since %s." % stop,
+        "The statements page stopped before this statement was saved (%s)." % failure.list_code(stop),
         "Nothing more was pressed, and the run stops here rather than meet the same page "
         "for the next statement."], after_a_press=True, list_unread=True)
 

@@ -346,6 +346,7 @@ def test_a_pdf_in_a_new_tab_is_read_only_from_a_blob_or_an_att_host(tmp_path):
     assert not site._take_new_tab(_Page(), [_Tab("https://evil.test/x.pdf", "JVBERi0xLjc=")], out)
     assert site._take_new_tab(_Page(), [_Tab("https://www.att.com/x.pdf", "JVBERi0xLjcgYXR0")], out)
     assert out.read_bytes().startswith(b"%PDF-1.7")
+    out.unlink()
     assert site._take_new_tab(_Page(), [_Tab("blob:https://www.att.com/abc", None)], out)
     assert out.read_bytes() == b"%PDF-1.7 blob"
 

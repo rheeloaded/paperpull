@@ -355,6 +355,7 @@ def test_a_download_whose_file_is_not_known_is_measured_apart_and_never_put_in_p
     with pytest.raises(OSError):
         intake.save_download_as(Failing(None), out)
     assert out.read_bytes() == b"the document already here", "a failed save took its place"
+    out.unlink()
     intake.save_download_as(Download(None, b"%PDF-1.4 a small one"), out)
     assert out.read_bytes() == b"%PDF-1.4 a small one"
     assert len(made) == 3 and not any(folder.exists() for folder in made)
