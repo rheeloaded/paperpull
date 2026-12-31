@@ -126,6 +126,12 @@ def page(browser, center, monkeypatch):
     context.route("**/*", center.handle)
     tab = context.new_page()
     tab.goto(site.URLS["documents"])
+    # The page asks its lists once it has loaded, and a late one would pass
+    # for the run's own.
+    for _ in range(1000):
+        if len(center.lists()) == len(center.lists_asked):
+            break
+        tab.wait_for_timeout(5)
     center.asked.clear()
     yield tab
     site.forget_list()
