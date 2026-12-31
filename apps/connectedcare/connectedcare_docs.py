@@ -2,8 +2,9 @@
 
 Saves two documents for each claim the member portal's Claims page lists: the
 claim's details, drawn from the page into a PDF, and its original EOB, when
-the portal keeps one. The one press is a claim's own number, which opens its
-details. Everything about the site itself is in connectedcare_site.py.
+the portal keeps one. The only presses are the top menu's Claims link and a
+claim's own number, which opens its details. Everything about the site itself
+is in connectedcare_site.py.
 
 Usage:
     python connectedcare_docs.py --login       check the connection to your browser
@@ -292,14 +293,15 @@ class App:
             raise SystemExit(NOTHING_OPENED)
         print(f"Opened a sign-in browser on port {port} ({name}).")
         print(f"Profile: {profile}")
-        print("Sign in, keep the window OPEN, then")
-        print("the app opens Claims itself, then")
-        print(f"{after_sign_in()}.")
+        print("Sign in and keep the window OPEN, since the app opens Claims itself,")
+        print(f"then {after_sign_in()}.")
 
     def cmd_login(self):
-        """What the browser shows. Signed in is said only when the Claims
-        table itself is on the page (connectedcare_site.has_claims_list);
-        otherwise it names a sign-in page or a check, or says it cannot tell."""
+        """What the browser shows. Signed in is said when the Claims table
+        or the menu's Claims link is on the page (connectedcare_site
+        .has_claims_list, has_claims_menu); otherwise it names a sign-in page
+        or a check, or says it cannot tell. A page whose sign-in timed out can
+        still show the menu for a while, and the run then finds it ended."""
         print("Checking the connection to your Connected Care browser...\n")
         page = self.page()
         if not site.is_safe_url(page.url or "") and tabs.is_own(page):
@@ -619,10 +621,14 @@ class App:
             self.stats["other"] += 1
         print(f"  Saved: {out_path.name}")
 
-    # A claim whose date of service is this many days past, and that the
-    # portal still shows no original EOB for, will not get one: pharmacy
-    # claims never do. A newer one is asked again on the next run.
+    # A claim whose date of service is this many days past, that this app
+    # first listed EOB_SEEN_DAYS ago or more, and that the portal still shows
+    # no original EOB for, will not get one: pharmacy claims never do. A
+    # newer one is asked again on the next run. The second count is for a
+    # claim a provider billed late, which first shows long after its date of
+    # service and gets its EOB some days after that.
     EOB_SETTLED_DAYS = 120
+    EOB_SEEN_DAYS = 30
 
     def _no_eob(self, doc: Document) -> None:
         """The portal shows no original EOB for this claim. Not a failure. An
@@ -632,8 +638,11 @@ class App:
         self._no_eob_keys.add(doc.key)
         settled = False
         try:
-            age = (datetime.now().date() - datetime.strptime(doc.date, "%Y-%m-%d").date()).days
-            settled = age >= self.EOB_SETTLED_DAYS
+            today = datetime.now().date()
+            age = (today - datetime.strptime(doc.date, "%Y-%m-%d").date()).days
+            first = (self.discovery.get(doc.key) or {}).get("discovered_at") or ""
+            seen = (today - datetime.strptime(first[:10], "%Y-%m-%d").date()).days
+            settled = age >= self.EOB_SETTLED_DAYS and seen >= self.EOB_SEEN_DAYS
         except (TypeError, ValueError):
             settled = False
         if settled:
@@ -718,11 +727,11 @@ class App:
             # A Download again that saved nothing kept the saved copy's
             # record as it was, so it is said here (paperpull_core.saved_copy).
             if saved_copy.tried(self, d.key):
-                problems.append(f"{d.key}: {saved_copy.tried(self, d.key)}")
+                problems.append(f"{listing._named(d)}: {saved_copy.tried(self, d.key)}")
             if d.key in self._no_eob_keys:
                 print("    No original EOB for this claim (not a failure).")
             elif state not in (State.COMPLETED.value, State.NO_RECEIPT_AVAILABLE.value):
-                problems.append(f"{d.key}: {state} - {rec.get('notes', '')}")
+                problems.append(f"{listing._named(d)}: {state} - {rec.get('notes', '')}")
         print("\n" + "-" * 70)
         if problems:
             print("Needs attention:")
@@ -989,7 +998,7 @@ def build_parser() -> argparse.ArgumentParser:
                     "(read-only)")
     for name, help_text in [
             ("login", "check the connection to your browser"),
-            ("discover", "list the claims on the open Claims page, writes discovery.json"),
+            ("discover", "open Claims from the menu and list its claims, writes discovery.json"),
             ("pilot", "save the newest few claim documents in scope, then stop"),
             ("all", "download everything in scope (asks for confirmation)"),
             ("resume", "continue an interrupted run"),

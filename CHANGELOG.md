@@ -11,6 +11,13 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Added
 
+- **Connected Care, health plan claims, untested.** Connected Care is a
+  health plan member portal on Healthx (Arizona and California). The app
+  opens Claims from the portal's menu and saves each claim's details drawn
+  into a PDF, pharmacy claims included, and each claim's original EOB PDF
+  when the portal keeps one. It presses only the Claims link and claim
+  numbers. Leave the member picker on All. Run on one member account.
+
 - **Your own names for the kinds of document, set once for every provider
   (#300, thanks @MelleD).** The File names page has a box for each kind,
   `Kontoauszüge` for `Statement` say, and saves the names for every provider
@@ -170,13 +177,6 @@ updates from the panel.
   stops on a second property or a list it cannot read whole, and saves only
   a PDF from the portal's own statement folder. Run on a FirstService
   Residential account; other managers' pages are untested.
-
-- **Connected Care, health plan claims, untested.** Connected Care is a
-  health plan member portal on Healthx (Arizona and California). The app
-  opens Claims from the portal's menu and saves each claim's details drawn
-  into a PDF, pharmacy claims included, and each claim's original EOB PDF
-  when the portal keeps one. It presses only the Claims link and claim
-  numbers. Leave the member picker on All. Run on one member account.
 
 - **ING can read ten years of Postbox documents (#403, thanks @tobintax).**
   Apply the maximum-period filter yourself when prompted, or leave it alone

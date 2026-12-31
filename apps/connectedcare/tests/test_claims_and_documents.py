@@ -15,7 +15,7 @@ No browser is started. Every value here is invented.
 """
 import json
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -144,6 +144,10 @@ class Page:
         self.link_words = {}
         self.signs_out_on_press = False
         self.signs_out_on_eob = False # the sign-in ends as an EOB is asked
+        self.reloads = 0
+        self.reload_signs_out = False # loading the tab again shows a sign-in page
+        self.reload_fails = False     # loading the tab again never answers
+        self.left_box = {}            # claim -> reads that still show the last claim's Not Available
         self.on_claims = True
         self.menu = [("CLAIMS", "/v3app/a/?00CLAIMS")]
         self.batches = []             # rows still to load, a batch for each scroll
@@ -164,6 +168,14 @@ class Page:
 
     def goto(self, url, **k):
         self.went.append(url)
+
+    def reload(self, **k):
+        self.reloads += 1
+        if self.reload_fails:
+            raise TimeoutError("no answer")
+        if self.reload_signs_out or self.signs_out_on_eob and self.password:
+            self.password = 1
+        self.open, self.hash = "", "#claims"
 
     def locator(self, selector):
         page = self
@@ -226,6 +238,10 @@ class Page:
             return {"head": False, "others": 0, "eob": False, "none": False, "href": "", "password": False}
         quiet = claim in self.silent
         none = claim in self.no_eob and not quiet
+        if self.left_box.get(claim):
+            self.left_box[claim] -= 1
+            return {"head": True, "others": 0, "eob": False, "none": True, "href": "",
+                    "password": bool(self.password)}
         return {"head": True, "others": 0, "eob": not none and not quiet, "none": none,
                 "href": "" if none or quiet else EOB_URL + "&c=" + claim,
                 "password": bool(self.password)}
@@ -448,6 +464,7 @@ def test_a_refused_eob_while_the_list_still_reads_fails_alone(tmp_path, monkeypa
     app.cmd_run("all")
     assert app.stats["failed"] == 1, "only the refused EOB failed"
     assert len(page.asked_eob) == 2, "the run went on to the next claim's EOB"
+    assert page.reloads == 1, "the list was asked of the portal again, not read off the page"
 
 
 def test_a_refused_eob_and_a_refused_list_is_a_sign_out(tmp_path):
@@ -455,6 +472,25 @@ def test_a_refused_eob_and_a_refused_list_is_a_sign_out(tmp_path):
     page.eob_status[C1] = Resp(401)
     page.signs_out_on_eob = True
     with pytest.raises(site.SessionExpired):
+        site.download_document(page, "Original EOB " + C1, "", tmp_path / "e.pdf", document_id=C1)
+
+
+def test_a_refused_eob_on_a_tab_still_showing_its_table_after_the_sign_in_ended_stops(tmp_path):
+    # The table the page holds still reads; only asking the portal again
+    # shows that the sign-in ended.
+    page = Page()
+    page.eob_status[C1] = Resp(401)
+    page.reload_signs_out = True
+    with pytest.raises(site.SessionExpired):
+        site.download_document(page, "Original EOB " + C1, "", tmp_path / "e.pdf", document_id=C1)
+    assert page.reloads == 1
+
+
+def test_a_refused_eob_and_a_tab_that_does_not_load_again_stops_with_the_list_unread(tmp_path):
+    page = Page()
+    page.eob_status[C1] = Resp(401)
+    page.reload_fails = True
+    with pytest.raises(site.ListStopped):
         site.download_document(page, "Original EOB " + C1, "", tmp_path / "e.pdf", document_id=C1)
 
 
@@ -486,6 +522,14 @@ def test_an_eob_link_off_the_document_host_is_not_asked(tmp_path, monkeypatch):
     with pytest.raises(site.OffSite):
         site.download_document(page, "Original EOB " + C1, "", tmp_path / "e.pdf", document_id=C1)
     assert not page.asked_eob
+
+
+@pytest.mark.parametrize("reads", [1, 2])
+def test_not_available_left_from_the_claim_before_is_never_taken_for_this_one(reads):
+    page = Page()
+    page.left_box[C1] = reads
+    got = site.open_claim(page, C1)
+    assert got["eob"] and not got["none"], "the EOB the page went on to show was taken"
 
 
 def test_an_eob_question_never_answered_stops_the_run(tmp_path):
@@ -609,9 +653,18 @@ def test_two_claims_of_one_day_and_member_are_each_their_own(tmp_path, monkeypat
     assert len(saved(tmp_path, "EOBs")) == 2 and len(saved(tmp_path, "Claim Details")) == 2
 
 
+def _first_listed_days_ago(tmp_path, monkeypatch, page, days):
+    app = _app(tmp_path, monkeypatch, page, "--all", "--yes")
+    when = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
+    for key in list(app.discovery.data):
+        app.discovery.update(key, {"discovered_at": when})
+    app.discovery.save()
+
+
 def test_an_old_claim_with_no_eob_is_noted_once_and_not_a_failure(tmp_path, monkeypatch):
     page = Page(rows=[row(C1, OLD)])
     page.no_eob.add(C1)
+    monkeypatch.setattr(app_mod.App, "EOB_SEEN_DAYS", 0)
     app = _app(tmp_path, monkeypatch, page, "--all", "--yes")
     run_all(app)
     assert app.stats["failed"] == 0 and app.stats["no_eob"] == 1
@@ -620,6 +673,40 @@ def test_an_old_claim_with_no_eob_is_noted_once_and_not_a_failure(tmp_path, monk
     pressed = len(page.pressed)
     run_all(_app(tmp_path, monkeypatch, page, "--all", "--yes"))
     assert len(page.pressed) == pressed, "a settled claim is not asked again"
+
+
+def test_an_old_claim_first_listed_lately_is_asked_again_until_a_month_has_passed(tmp_path, monkeypatch):
+    # A claim a provider billed late shows long after its date of service,
+    # and its EOB comes some days after that.
+    page = Page(rows=[row(C1, OLD)])
+    page.no_eob.add(C1)
+    run_all(_app(tmp_path, monkeypatch, page, "--all", "--yes"))
+    pressed = len(page.pressed)
+    run_all(_app(tmp_path, monkeypatch, page, "--all", "--yes"))
+    assert len(page.pressed) > pressed, "first listed today, so it is asked again"
+    _first_listed_days_ago(tmp_path, monkeypatch, page, 29)
+    pressed = len(page.pressed)
+    run_all(_app(tmp_path, monkeypatch, page, "--all", "--yes"))
+    assert len(page.pressed) > pressed, "29 days since first listed is not yet a month"
+    _first_listed_days_ago(tmp_path, monkeypatch, page, 30)
+    run_all(_app(tmp_path, monkeypatch, page, "--all", "--yes"))
+    pressed = len(page.pressed)
+    run_all(_app(tmp_path, monkeypatch, page, "--all", "--yes"))
+    assert len(page.pressed) == pressed, "settled once 30 days have passed"
+
+
+def test_a_claim_exactly_120_days_past_is_settled_and_119_is_not(tmp_path, monkeypatch):
+    monkeypatch.setattr(app_mod.App, "EOB_SEEN_DAYS", 0)
+    today = date.today()
+    for days, settled in ((120, True), (119, False)):
+        page = Page(rows=[row(C1, today - timedelta(days=days))])
+        page.no_eob.add(C1)
+        out = tmp_path / str(days)
+        out.mkdir()
+        run_all(_app(out, monkeypatch, page, "--all", "--yes"))
+        pressed = len(page.pressed)
+        run_all(_app(out, monkeypatch, page, "--all", "--yes"))
+        assert (len(page.pressed) == pressed) is settled, days
 
 
 def test_a_recent_claim_with_no_eob_yet_is_asked_again(tmp_path, monkeypatch):

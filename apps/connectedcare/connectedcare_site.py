@@ -640,16 +640,22 @@ def open_claim(page, claim: str) -> dict:
     try:
         pressing.click(page, link, css=css, what="a claim's number in the Claims table",
                        words=_words(), step="open a claim")
-        state, waited = {}, 0
+        # The page's answer can arrive before its script redraws the EOB
+        # boxes, and a box left from the claim opened before would then be
+        # read as this one's. So the boxes are taken only when two reads in
+        # a row agree after the answer came.
+        state, waited, before = {}, 0, None
         while waited <= DETAILS_WAIT_MS:
             page.wait_for_timeout(500)
             waited += 500
             state = page.evaluate(_CLAIM_STATE_JS, claim)
             if state.get("password") or looks_signed_out(page):
                 raise SessionExpired()
-            if (state.get("head") and (state.get("eob") or state.get("none"))
-                    and answers):
+            ready = bool(state.get("head") and (state.get("eob") or state.get("none")) and answers)
+            seen = (bool(state.get("eob")), bool(state.get("none")), state.get("href") or "")
+            if ready and seen == before:
                 break
+            before = seen if ready else None
         if any(status != 200 for status in answers):
             raise NoEOBAnswer()
         if not state.get("head") or state.get("others"):
@@ -658,10 +664,17 @@ def open_claim(page, claim: str) -> dict:
             raise NoEOBAnswer()
         if state.get("none"):
             # A sign-in that ended turns the page into the sign-in page a
-            # moment after it draws Not Available.
+            # moment after it draws Not Available. Not Available is believed
+            # only when it still shows, for this claim, after that moment.
             page.wait_for_timeout(SETTLE_MS)
-            if looks_signed_out(page) or (page.evaluate(_CLAIM_STATE_JS, claim) or {}).get("password"):
+            again = page.evaluate(_CLAIM_STATE_JS, claim) or {}
+            if looks_signed_out(page) or again.get("password"):
                 raise SessionExpired()
+            if not again.get("head") or again.get("others"):
+                raise ClaimNotShown()
+            if not (again.get("eob") or again.get("none")):
+                raise NoEOBAnswer()
+            state = again
     finally:
         try:
             page.remove_listener("response", heard)
@@ -776,8 +789,19 @@ def download_document(page, title, date, out_path, document_id="", **kwargs) -> 
 
 
 def _claims_again(page) -> list:
-    """The Claims table read again, after one EOB was refused."""
-    _show_list(page)
+    """The Claims table read again, after one EOB was refused. The tab is
+    loaded again, so the portal answers again: going back to the table the
+    page already holds would ask it nothing, and a sign-in that ended would
+    not show. A tab that lands on a sign-in page, or off the site, has been
+    signed out."""
+    page.reload(wait_until="domcontentloaded", timeout=30000)
+    try:
+        page.wait_for_selector("#claimSearch table.resultsTable tr.claimRow, " + _MENU_CSS,
+                               timeout=CLAIMS_WAIT_MS, state="attached")
+    except Exception:
+        pass
+    if not is_safe_url(page.url or "") or looks_signed_out(page):
+        raise SessionExpired()
     go_to_claims(page)
     return read_claims(page)
 

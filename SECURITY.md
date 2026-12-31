@@ -66,7 +66,9 @@ The `.gitignore` already blocks all of the following. Do not override it.
     own number in its Claims table, each whose whole label must be Claims or
     a claim number, through the shared press guard. It draws the claim's details in an isolated context, and asks its
     document host, `secure.healthx.com`, only for a claim's original EOB at
-    that host's one EOB address, following no redirect.
+    that host's one EOB address, following no redirect. Besides those two
+    presses it only sets the Claims page's address back to `#claims` and,
+    after a refused EOB, loads its tab again to read the list anew.
     SimpliSafe presses only the Monitoring Payments paginator's Next page
     and Previous page buttons, a verified invoice row and its invoice
     dialog's Close button, all through the shared press guards, changes
