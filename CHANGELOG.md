@@ -126,6 +126,11 @@ All notable changes to PaperPull are recorded here. Versioning follows
   not opened and counted as passed over. A failure file now also says whether
   a skipped address ends in a slash and whether its query names are letters
   only. Not tried yet on the account that reported it.
+- **AliExpress lists an order that has no seller invoice (#495, thanks
+  @KnechtOC).** AliExpress can answer such an order's invoice list with an empty
+  object, and the run stopped there before it saved anything. That one answer
+  now means no invoices, and the order's receipt and the other orders' papers
+  are listed as before. Any other answer without a list still stops the run.
 
 ## [0.83.0] - 2026-12-27
 
