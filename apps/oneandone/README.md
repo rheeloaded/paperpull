@@ -3,8 +3,8 @@
 **Untested.** Built from one tester's recording and never run on an account.
 
 Downloads your **invoices (Rechnungen)** as PDFs from the invoice archive of the
-1&1 Control-Center, every year it gives. Read-only, part of
-[PaperPull](../../README.md). Requested in
+1&1 Control-Center, a year at a time back to two years in a row with none.
+Read-only, part of [PaperPull](../../README.md). Requested in
 [issue #306](https://github.com/rheeloaded/paperpull/issues/306) by
 [@OberstK](https://github.com/OberstK), who also recorded the way there.
 
@@ -51,8 +51,8 @@ no text from your account. Read it through, then attach it to the issue.
 - Whether a PDF needs more than your signed-in session. If it does, the list reads
   and every download is refused.
 - How many years the archive gives. The recorded page asked for two ranges of
-  dates. The run asks for earlier ones the same way, and if 1&1 answers those with
-  an error the run stops and says so.
+  dates. The run asks for earlier ones the same way, and if 1&1 answers one with an
+  error the list ends there, as said below.
 - An account with more than one contract or customer number. The run lists what the
   archive gives and does not say which contract an invoice is for.
 - Whether a tab the run opens itself shares your sign-in.
@@ -65,9 +65,12 @@ counted and left out.
 
 ## What stops a run
 
-- A list that is refused, cannot be read or is not the shape it was, for any one
-  year. Nothing of it is recorded, and Continue reads the whole list again first.
-- An answer that is not for the dates asked for.
+- A list that is refused, cannot be read, is not the shape it was or is not for the
+  dates asked for, in the years the archive page itself asks for. Nothing of it is
+  recorded, and Continue reads the whole list again first.
+- The same in an older year ends the list there. The run says which year and what
+  1&1 answered, downloads the newer invoices it had listed, and then ends as one
+  that did not finish. Every later run reads the list again and takes what is new.
 - A sign-in page, a security check or a limit on requests.
 
 ## Sign-in and safety

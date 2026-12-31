@@ -201,7 +201,7 @@ and Rocket Mortgage are first shells waiting for a tester to Record a trip to a 
 | [`norisbank`](apps/norisbank) | norisbank | Germany | Account statements and other Postfach PDFs you have already opened | **Untested beyond the contributor's own account.** Contributed by [@MelleD](https://github.com/MelleD) ([#296](https://github.com/rheeloaded/paperpull/pull/296)). Each row's own Herunterladen menu entry in Nachrichten, taken once its title, date and account match one row of the list. A row shown as unread waits until you open it at norisbank. Requested in [#294](https://github.com/rheeloaded/paperpull/issues/294) |
 | [`nwnatural`](apps/nwnatural) | NW Natural (Oregon and Washington natural gas) | United States | Monthly bills, the whole history the payment portal keeps | **Built and run on a contributor's own account, 84 bills listed and the newest saved by a Pilot.** Read from the Paymentus portal's Bill History and each bill's View address, from inside the tab you signed in with, nothing clicked. One account at a time |
 | [`officedepot`](apps/officedepot) | Office Depot | United States | Receipts | **Untested, a first shell waiting for a tester. Have an account? [Help test it](apps/officedepot/README.md#help-test-it-no-programming-needed)** It opens the site for you to sign in and nothing more, so Record can follow one trip to one receipt. Requested in [#370](https://github.com/rheeloaded/paperpull/issues/370) |
-| [`oneandone`](apps/oneandone) | 1&1 | Germany | Invoices (Rechnungen), every year of the archive | **Untested, built from a tester's recording and never run on an account. Have an account? [Help test it](apps/oneandone/README.md#help-test-it-no-programming-needed)** The invoice archive's own list, asked for from inside the page a year at a time, nothing clicked. The mailbox is not read. Requested in [#306](https://github.com/rheeloaded/paperpull/issues/306) |
+| [`oneandone`](apps/oneandone) | 1&1 | Germany | Invoices (Rechnungen) from the archive | **Untested, built from a tester's recording and never run on an account. Have an account? [Help test it](apps/oneandone/README.md#help-test-it-no-programming-needed)** The invoice archive's own list, asked for from inside the page a year at a time, nothing clicked. The mailbox is not read. Requested in [#306](https://github.com/rheeloaded/paperpull/issues/306) |
 | [`paylocity`](apps/paylocity) | Paylocity | United States | **Pay statements** | Escher JSON API, enqueue-poll-fetch PDF; nothing clicked |
 | [`pge`](apps/pge) | PG&E (Pacific Gas and Electric) | United States | Billing statements | Salesforce portal with a paginated history. Contributed by [@appchamp](https://github.com/appchamp). Repaired in 0.37.1 and confirmed on a real account by [@watling777](https://github.com/watling777) ([#33](https://github.com/rheeloaded/paperpull/issues/33)) |
 | [`poppins`](apps/poppins) | Poppins Payroll | United States | **Pay stubs, W-2, W-3, Schedule H** | Household employers, server pages read by address, nothing clicked |
@@ -1151,7 +1151,7 @@ and [SECURITY.md](SECURITY.md).
 - ✅ All **one hundred thirty** apps pass their tests, the one hundred three that are
   supported, the twenty-one still waiting for a tester and the CIBC, MBNA,
   Progressive, Office Depot, Sam's Club and
-  Rocket Mortgage shells, 71,910 of them
+  Rocket Mortgage shells, 71,946 of them
   across the repo. Most are in regular use by the author. The rest were built or
   confirmed by people who hold those accounts, named in the table above
   and in [Thanks](#thanks).

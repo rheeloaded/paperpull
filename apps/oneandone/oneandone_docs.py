@@ -11,8 +11,9 @@ Usage:
     python oneandone_docs.py --diagnose      survey the open page (no downloads)
 
 Sign in yourself and leave that tab open. The run opens the invoice archive in
-it by its address, asks for the list that page asks for, a year at a time, and
-asks for each PDF at the address the list gives. Untested on an account so far.
+it by its address, asks for the list that page asks for, a year at a time back
+to two empty years in a row, and asks for each PDF at the address the list
+gives. Untested on an account so far.
 
 READ-ONLY. It presses nothing on 1&1's pages. It never pays, orders, submits
 a form or changes any contract or account setting.
@@ -29,7 +30,7 @@ from paperpull_core import saved_copy
 from paperpull_core import tabs
 from paperpull_core.journal import Journal
 from paperpull_core.api_census import Requests
-from paperpull_core.run_reporting import (NEW_LIST_NOTE, NOTHING_OPENED, NOTHING_RECORDED,
+from paperpull_core.run_reporting import (ListNotRead, NEW_LIST_NOTE, NOTHING_OPENED, NOTHING_RECORDED,
                                           after_sign_in, lists_what_it_saved,
                                           not_signed_in, report_run_result)
 
@@ -359,7 +360,9 @@ class App:
         self.discovery.update(doc.key, rec, save=False)
         return 1
 
-    def cmd_discover(self, quiet: bool = False) -> int:
+    def cmd_discover(self, quiet: bool = False, *, finish: bool = True) -> int:
+        # `finish` is False from a command that takes what was listed before
+        # a list that ended early ends the run (_finish_short).
         # A listing that stops on the way, however it stops, is noted as one
         # that stopped, for Resume (paperpull_core.listing).
         listing.started(self)
@@ -377,17 +380,48 @@ class App:
         self._listed = set()
         n_new = sum(self._record_document(d) for d in raw)
         self.discovery.save()
-        # The whole list is in, and only now may a Resume that carries on
-        # from it call the run finished (paperpull_core.listing).
-        listing.read_whole(self)
+        self._short = short = site.cut_short()
+        if short:
+            years = f"{short['first']} to {short['last']}"
+            log.info("The invoice list ended early, at the year from %s (answer %d)", years, short["status"])
+            self.stats["list_ended"] = f"the year from {years}. {short['why']}"
+            print(f"\n!! 1&1's invoice list was not read whole. It stopped at the year from {years}.")
+            print(f"   {short['why']} The newer invoices were read and are kept.")
+            # Never noted as whole, so no later run takes it for that.
+            listing.read_partial(self, finish=False)
+        else:
+            # The whole list is in, and only now may a Resume that carries on
+            # from it call the run finished (paperpull_core.listing).
+            listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
         if not quiet:
-            print(f"\nThe whole invoice archive was read, {len(raw)} invoice(s).")
+            print(f"\n{'The newer years' if short else 'The whole invoice archive'} "
+                  f"{'were' if short else 'was'} read, {len(raw)} invoice(s).")
             if raw:
                 print(f"  From {raw[-1]['date']} to {raw[0]['date']}")
         if site.without_pdf():
             print(f"  {site.without_pdf()} more had no PDF to download.")
+        if finish:
+            self._finish_short()
         return n_new
+
+    # Where the list this run read ended early (site.cut_short), or None.
+    _short = None
+
+    def _write_short(self) -> None:
+        """The failure file for a list that ended early, written once the
+        invoices were taken, so that one of theirs comes first."""
+        if self._short:
+            self.write_failure("read the invoice list", "a year of the invoice list could not be read",
+                               extra={"list_stop": {"from_year": self._short["first"],
+                                                    "to_year": self._short["last"],
+                                                    "status": self._short["status"]}})
+
+    def _finish_short(self) -> None:
+        """The end of a run that lists. One whose list ended early ends as a
+        run that did not finish."""
+        self._write_short()
+        listing.finish_partial(self)
 
     def _select(self, limit: Optional[int] = None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]
@@ -494,6 +528,8 @@ class App:
                   "check the document pdf", "the pdf was another document's"),
         "gone": ("1&1 no longer lists this invoice",
                  "find the document in the list", "the list no longer has the document"),
+        "unlisted": ("This invoice is not in the part of 1&1's list that could be read",
+                     "find the document in the list", "the list was not read whole"),
         "": ("Could not capture the invoice PDF",
              "capture the document", "the document would not render"),
     }
@@ -600,7 +636,7 @@ class App:
     def cmd_pilot(self):
         self.stats["mode"] = "pilot"
         print("PILOT MODE - limited supervised test run.\n")
-        self.cmd_discover()
+        self.cmd_discover(finish=False)
         # --max-docs takes fewer, so a first try can be one document.
         limit = self.config.get("pilot_count", 5)
         if self.args.max_docs:
@@ -608,10 +644,12 @@ class App:
         docs = self._select(limit=limit)
         if not docs:
             print("\nNo documents in scope to pilot. Run --diagnose.")
+            self._finish_short()
             return
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
         self._pilot_report(docs)
+        self._finish_short()
 
     def _pilot_report(self, docs: List[Document]):
         print("\n" + "=" * 70)
@@ -650,10 +688,11 @@ class App:
                 print("Aborted. (Run the pilot first if you haven't: --pilot)")
                 return
         self.stats["mode"] = mode_name
-        self.cmd_discover()
+        self.cmd_discover(finish=False)
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
+        self._finish_short()
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
@@ -664,9 +703,14 @@ class App:
         # that lists.
         if (not self.args.dry_run and self.discovery.data
                 and listing.read_again_first(self, noun="invoices")):
-            self.cmd_discover(quiet=True)
+            self.cmd_discover(quiet=True, finish=False)
         docs, waiting = listing.resume_batch(self)
-        listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting)
+        try:
+            listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run),
+                           waiting=waiting)
+        except ListNotRead:
+            self._write_short()
+            raise
 
     def cmd_rename(self):
         """Rename what is already downloaded, without downloading it again.
@@ -871,6 +915,7 @@ class App:
             f"PDF validation failures:   {s['validation_failures']}",
             f"Earliest date processed:   {dates[0] if dates else '-'}",
             f"Latest date processed:     {dates[-1] if dates else '-'}",
+            *([f"Invoice list stopped at:   {s['list_ended']}"] if s.get("list_ended") else []),
             "",
         ]))
         # A plain list of exactly the files downloaded THIS run (all new,

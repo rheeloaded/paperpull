@@ -126,6 +126,12 @@ def page(browser, center, monkeypatch):
     context.route("**/*", center.handle)
     tab = context.new_page()
     tab.goto(site.URLS["documents"])
+    # The page asks its lists once it has loaded, and a late one would pass
+    # for the run's own.
+    for _ in range(1000):
+        if len(center.lists()) == len(center.lists_asked):
+            break
+        tab.wait_for_timeout(5)
     center.asked.clear()
     yield tab
     site.forget_list()
@@ -189,33 +195,95 @@ OUT = {
 }
 
 
-def year_back(n):
-    """The start of the list address for the n-th year asked, 0 the newest.
-    The page's own requests never start on this day."""
-    day = max(date.today(), date(YEAR, 6, 1))
-    for _ in range(n + 1):
-        day = site._year_before(day)
+NEWEST = site._year_before(max(date.today(), date(YEAR, 6, 1)))
+
+
+def starting(day):
+    """The start of the list address for the range that begins on a day."""
     return f"/invoices;between={day}_"
 
 
+# The run's ranges the page's own two cover, and the first two before them.
+OWN = {"the newest": starting(NEWEST), "the page's oldest": starting(f"{YEAR - 2}-06-01")}
+OLDER = {YEAR - 3: starting(f"{YEAR - 3}-06-01"), YEAR - 4: starting(f"{YEAR - 4}-06-01")}
+
+
+def kept(first):
+    """The invoice numbers from the day an unread range ends on."""
+    return [number(YEAR - back, month) for back in (1, 2, 3, 4) for month in (9, 3)
+            if f"{YEAR - back}-{month:02}" >= f"{first + 1}-06"]
+
+
 @pytest.mark.parametrize("answer", BAD.values(), ids=BAD)
-@pytest.mark.parametrize("year", [0, 3])
-def test_a_list_that_did_not_come_whole_is_no_list(page, center, year, answer):
-    """An older year's too, so a run never passes for having read it."""
-    center.answers[year_back(year)] = answer
+@pytest.mark.parametrize("own", OWN.values(), ids=OWN)
+def test_a_list_that_did_not_come_whole_is_no_list(page, center, own, answer):
+    """In the range the page itself asks for."""
+    center.answers[own] = answer
     with pytest.raises(site.ListStopped) as stop:
         site.collect_documents(page)
     assert site.last_stop() and "PRIVATE" not in site.last_stop() + str(stop.value)
-    assert site.list_ready(page) is (year != 0)
+    assert site.cut_short() is None
+    assert site.list_ready(page) is (own != OWN["the newest"])
 
 
 @pytest.mark.parametrize("answer", OUT.values(), ids=OUT)
-@pytest.mark.parametrize("year", [0, 3])
-def test_a_sign_in_in_place_of_a_list_is_a_sign_out(page, center, year, answer):
-    center.answers[year_back(year)] = answer
+@pytest.mark.parametrize("own", OWN.values(), ids=OWN)
+def test_a_sign_in_in_place_of_a_list_is_a_sign_out(page, center, own, answer):
+    center.answers[own] = answer
     with pytest.raises(site.SessionExpired):
         site.collect_documents(page)
     assert "elsewhere.example" not in {host for _method, host, _path in center.asked}
+
+
+def test_no_range_holds_both_the_pages_own_days_and_older_ones(page, center):
+    site.collect_documents(page)
+    center.asked.clear()
+    site.collect_documents(page)
+    edge = f"{YEAR - 2}-06-01"
+    ranges = [re.search(r"between=([\d-]+)_([\d-]+)", path).groups() for path in center.lists()]
+    assert any(first == edge for first, _last in ranges) and any(last == edge for _first, last in ranges)
+    assert not [r for r in ranges if r[0] < edge < r[1]]
+
+
+@pytest.mark.parametrize("answer", [*BAD.values(), *OUT.values()], ids=[*BAD, *OUT])
+@pytest.mark.parametrize("year", OLDER)
+def test_an_older_year_that_does_not_read_ends_the_list_there(page, center, year, answer):
+    center.answers[OLDER[year]] = answer
+    assert [d["document_id"] for d in site.collect_documents(page)] == kept(year)
+    short = site.cut_short()
+    assert (short["first"], short["last"]) == (year, year + 1) and short["why"]
+    assert short["status"] == (answer["status"] if answer["status"] in (401, 403, 429, 500) else 0)
+    assert "PRIVATE" not in short["why"]
+    # Nothing older than it is asked for.
+    assert not [p for p in center.lists() if p.split("between=")[1] < f"{year}-06-01"]
+
+
+@pytest.mark.parametrize("change", [
+    lambda i: i.update(invoiceId=None), lambda i: i["links"].update({"invoice-document": {"href": "x"}}),
+    lambda i: i["links"]["invoice-document"].update(invoice("9", "2001-01-05")["links"]["invoice-document"])
+    or i.update(printDate="2001-01-05")], ids=["no id", "another address", "another date"])
+def test_an_older_year_with_a_row_that_fails_a_check_gives_none_of_its_rows(page, center, change):
+    rows = [invoice("7", f"{YEAR - 3}-07-05"), invoice("8", f"{YEAR - 3}-08-05")]
+    change(rows[1])
+    center.answers[OLDER[YEAR - 3]] = {"status": 200, "content_type": "application/json",
+                                       "body": json.dumps({"invoice": rows})}
+    assert [d["document_id"] for d in site.collect_documents(page)] == kept(YEAR - 3)
+    assert site.cut_short()["first"] == YEAR - 3
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refused_older_year_is_a_sign_out_when_the_pages_own_range_is_refused_too(page, center, monkeypatch, status):
+    out = {"status": status, "content_type": "application/json", "body": "{}"}
+    ask = site._ask_list
+
+    def signs_out(tab, asked, first, last):
+        if last <= asked["first"]:
+            center.answers["/invoices;"] = out
+        return ask(tab, asked, first, last)
+    monkeypatch.setattr(site, "_ask_list", signs_out)
+    with pytest.raises(site.SessionExpired):
+        site.collect_documents(page)
+    assert site.cut_short() is None
 
 
 def _link(center, value):
@@ -340,6 +408,23 @@ def test_one_file_given_for_two_invoices_is_refused(page, center, tmp_path):
     assert site.last_refusal() == "wrong" and not (tmp_path / "b.pdf").exists()
 
 
+def test_a_refusal_after_which_an_older_year_stops_reading_keeps_what_was_listed(page, center, tmp_path):
+    docs = site.collect_documents(page)
+    center.answers.update({f"/documents;type=invoice;id={docs[0]['document_id']}.pdf": OUT["refused"],
+                           OLDER[YEAR - 4]: BAD["an error"]})
+    assert site.download_document(page, docs[0], tmp_path / "a.pdf") is False
+    assert site.last_refusal() == "refused" and site.cut_short()
+    assert site.download_document(page, docs[-1], tmp_path / "b.pdf") is True
+
+
+def test_an_invoice_missing_from_a_list_that_ended_early_is_not_called_gone(page, center, tmp_path):
+    old = site.collect_documents(page)[-1]
+    center.answers[OLDER[YEAR - 4]] = BAD["an error"]
+    site.forget_list()
+    assert site.download_document(page, old, tmp_path / "a.pdf") is False
+    assert site.last_refusal() == "unlisted" and not center.pdfs()
+
+
 def test_an_invoice_no_longer_listed_is_gone(page, center, tmp_path):
     old = site.collect_documents(page)[0]
     center.invoices = [i for i in center.invoices if old["document_id"] not in i["invoiceId"]]
@@ -419,8 +504,9 @@ def test_an_invoice_with_no_pdf_is_said(run, center, capsys):
     assert "7 invoice(s)" in said and "1 more had no PDF" in said
 
 
-@pytest.mark.parametrize("answers", [lambda: {year_back(3): BAD["an error"]}, lambda: {"/invoices;": OUT["refused"]}],
-                         ids=["an older year", "signed out"])
+@pytest.mark.parametrize("answers", [lambda: {OWN["the page's oldest"]: BAD["an error"]},
+                                     lambda: {"/invoices;": OUT["refused"]}],
+                         ids=["the page's own range", "signed out"])
 @pytest.mark.parametrize("command", ["--discover", "--pilot", "--all"])
 def test_a_list_that_stops_records_nothing_and_is_never_noted_whole(run, center, command, answers):
     center.answers.update(answers())
@@ -428,6 +514,42 @@ def test_a_list_that_stops_records_nothing_and_is_never_noted_whole(run, center,
     assert run.read("last-listing.json")["complete"] is False
     assert not run.saved() and not center.pdfs()
     assert not (run.out / "discovery.json").exists() or run.read("discovery.json") == {}
+
+
+OLD_ANSWERS = {"an error": BAD["an error"], "refused": OUT["refused"], "forbidden": OUT["forbidden"]}
+
+
+@pytest.mark.parametrize("answer", OLD_ANSWERS.values(), ids=OLD_ANSWERS)
+@pytest.mark.parametrize("command,saves", [("--discover", 0), ("--pilot", 3), ("--all", 3)])
+def test_an_older_year_that_does_not_read_keeps_the_newer_and_is_said(run, center, capsys, command, saves, answer):
+    year, status = YEAR - 3, answer["status"]
+    newer = [f for f in EVERYTHING if any(n in f for n in kept(year))]
+    assert len(newer) == 3
+    center.answers[OLDER[year]] = answer
+    assert isinstance(run(command, "--yes"), run_reporting.ListNotRead)
+    out = " ".join(capsys.readouterr().out.split())
+    assert f"stopped at the year from {year} to {year + 1}" in out and f"answered {status}." in out
+    assert "signed out" not in out and "signed you out" not in out and "session has expired" not in out
+    assert "PRIVATE" not in out and "The whole invoice archive" not in out
+    assert run.saved() == (newer if saves else [])
+    assert len(run.read("discovery.json")) == 3
+    assert run.read("last-listing.json")["complete"] is False
+    wrote = [json.loads(p.read_text(encoding="utf-8")) for p in (run.out / "Diagnostics").glob("failure-*.json")]
+    assert [w["extra"]["list_stop"] for w in wrote] == [{"from_year": year, "to_year": year + 1, "status": status}]
+    if saves:
+        assert f"stopped at:   the year from {year}" in next(run.out.glob("*ummary*.txt")).read_text(encoding="utf-8")
+
+
+def test_continue_after_a_list_that_ended_early_takes_what_it_lists(run, center, capsys):
+    """While the older year still does not read, and once it does."""
+    center.answers[OLDER[YEAR - 3]] = BAD["an error"]
+    assert isinstance(run("--pilot", "--max-docs", "1"), run_reporting.ListNotRead)
+    assert isinstance(run("--resume"), run_reporting.ListNotRead)
+    assert run.saved() == EVERYTHING[-3:] and f"from {YEAR - 3} to" in capsys.readouterr().out
+    assert run.read("last-listing.json")["complete"] is False
+    center.answers.clear()
+    assert run("--resume") == 0
+    assert run.saved() == EVERYTHING and run.read("last-listing.json")["complete"] is True
 
 
 def test_continue_after_a_list_that_stopped_reads_it_and_takes_what_is_new(run, center):
