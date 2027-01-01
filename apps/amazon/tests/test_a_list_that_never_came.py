@@ -606,6 +606,105 @@ def test_a_start_date_with_orders_in_scope_at_the_limit_still_stops(attached, tm
     assert len(known(tmp_path)) == 30
 
 
+# A start date in the year ends that year's paging once a page is past it (#497).
+
+def dates_by_page(*days):
+    return lambda p: days[p]
+
+
+def pages_asked():
+    """The pages of this year's list the run opened, by startIndex."""
+    asked = [parse_qs(urlsplit(s).query) for s in SITE.seen if s.startswith(HISTORY)]
+    return [int((q.get("startIndex") or ["0"])[0]) for q in asked
+            if q.get("timeFilter") == ["year-%d" % THIS_YEAR]]
+
+
+def redate_one(page, day, to):
+    """One order of that page of this year's list gets another date, or
+    with `to` empty none the app can read."""
+    placed = "%s, %d" % (day, THIS_YEAR)
+    drawn = SITE.paged[THIS_YEAR]
+    assert drawn[page].count(placed) == 10
+    drawn[page] = drawn[page].replace(placed, "%s, %d" % (to, THIS_YEAR) if to else "", 1)
+
+
+def discover_from(tmp_path, cdp_url, *flags, **settings):
+    cfg = config_for(tmp_path, cdp_url)
+    if settings:
+        cfg.write_text(json.dumps({**json.loads(cfg.read_text(encoding="utf-8")), **settings}),
+                       encoding="utf-8")
+    assert app_mod.main(["--discover", *flags, "--config", str(cfg)]) == 0
+
+
+@pytest.mark.parametrize("configured", [False, True], ids=["--start-date", "default_start_date"])
+def test_paging_stops_after_a_page_wholly_before_the_start_date(attached, tmp_path, capsys,
+                                                                configured):
+    """The first page is in scope, the second is all before the start date,
+    and the third and fourth are never asked for. The list was not cut
+    short, and what the run says and notes is what it always was."""
+    a_long_year(THIS_YEAR, 4, dated=dates_by_page("June 3", "January 9", "January 5",
+                                                  "January 2"))
+    floor = "%d-03-01" % THIS_YEAR
+    if configured:
+        discover_from(tmp_path, attached, default_start_date=floor)
+    else:
+        discover_from(tmp_path, attached, "--start-date", floor)
+
+    out = printed(capsys)
+    assert pages_asked() == [0, 10], SITE.seen
+    assert len(known(tmp_path)) == 10
+    assert "Discovery complete. Purchases known: 10" in out, out
+    assert "ran past" not in out and '"stopped": 0' in out, out
+    assert not list((tmp_path / "out" / "Diagnostics").glob("failure-*.json"))
+    # A run given its scope says nothing of the whole list. A start date in
+    # the settings is the whole of what this install asks for.
+    if configured:
+        assert listing_note(tmp_path)["complete"] is True
+    else:
+        assert not (tmp_path / "out" / "last-listing.json").exists()
+
+
+@pytest.mark.parametrize("before", [True, False], ids=["read whole", "stopped"])
+def test_stopping_at_the_start_date_leaves_the_note_of_the_whole_list(attached, tmp_path,
+                                                                      capsys, before):
+    """A run that ends its paging at the start date read its own part of the
+    history, so the note keeps what it said of the whole list."""
+    a_long_year(THIS_YEAR, 3, dated=dates_by_page("June 3", "January 5", "January 2"))
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    (out_dir / "last-listing.json").write_text(json.dumps(
+        {"complete": before, "at": "2026-01-01T00:00:00"}), encoding="utf-8")
+    discover_from(tmp_path, attached, "--start-date", "%d-03-01" % THIS_YEAR)
+
+    assert pages_asked() == [0, 10], SITE.seen
+    assert listing_note(tmp_path)["complete"] is before, printed(capsys)
+
+
+@pytest.mark.parametrize("to, found", [("June 1", 21), ("", 20)], ids=["in scope", "undated"])
+def test_paging_goes_on_past_a_page_with_one_order_not_known_to_be_before(attached, tmp_path,
+                                                                          capsys, to, found):
+    """One order of the second page is in scope, or has no date the app can
+    read, so the third page is asked for, and the orders on it are found."""
+    a_long_year(THIS_YEAR, 3, dated=dates_by_page("June 3", "January 5", "June 2"))
+    redate_one(1, "January 5", to)
+    discover_from(tmp_path, attached, "--start-date", "%d-03-01" % THIS_YEAR)
+
+    in_scope = [r for r in known(tmp_path).values() if r["purchase_date"]]
+    assert pages_asked() == [0, 10, 20], SITE.seen
+    assert len(in_scope) == found, printed(capsys)
+    assert len(known(tmp_path)) == 21, "an order with no date is kept, as it always was"
+
+
+def test_an_end_date_alone_never_ends_the_paging(attached, tmp_path, capsys):
+    """The newest orders come first, so pages past the end date say nothing
+    of the ones after them, and the year is read to its end."""
+    a_long_year(THIS_YEAR, 3, dated=dates_by_page("June 3", "June 2", "January 2"))
+    discover_from(tmp_path, attached, "--end-date", "%d-03-01" % THIS_YEAR)
+
+    assert pages_asked() == [0, 10, 20], SITE.seen
+    assert len(known(tmp_path)) == 30, printed(capsys)
+
+
 def test_a_year_that_ends_on_the_last_page_the_limit_allows_is_whole(attached, tmp_path,
                                                                      capsys, monkeypatch):
     """A year whose last page is the last one the limit reads has no next
@@ -716,6 +815,28 @@ def test_a_list_that_showed_fewer_orders_than_its_count_stops_after_what_it_read
     assert "showed fewer orders than Amazon's own count" in out, out
     assert list((tmp_path / "out" / "Diagnostics").glob("failure-*.json"))
     assert touched() == []
+
+
+def test_a_page_before_the_start_date_that_showed_too_few_is_paged_past(attached, tmp_path,
+                                                                        capsys):
+    """Twelve orders counted and one named on the first page, before the
+    start date. The ones it did not show have no date to go by, so the
+    next page is asked for, and the list is still one cut short (#497)."""
+    first = new_layout(12, [(FIRST_ORDER, 2, "23,41"), (None, 3, "1,00")])
+    first = first.replace("</section>", NEXT % (
+        HISTORY + "?timeFilter=year-%d&startIndex=10" % THIS_YEAR) + "</section>")
+    SITE.paged = {THIS_YEAR: [first, new_layout(12, [(SECOND_ORDER, 5, "58,20"),
+                                                     ("111-0000000-0000009", 6, "7,00")])]}
+    cfg = de_config(tmp_path, attached)
+    with pytest.raises(SystemExit) as stopped:
+        app_mod.main(["--discover", "--start-date", "%d-03-01" % THIS_YEAR,
+                      "--config", str(cfg)])
+    out = printed(capsys)
+    assert stopped.value.code == 0, out
+    assert pages_asked() == [0, 10], SITE.seen
+    assert "showed fewer orders than Amazon's own count" in out, out
+    assert listing_note(tmp_path)["complete"] is False
+    assert not known(tmp_path)
 
 
 # -- a year whose own count has no number in it (#282, #207) ---------------------------

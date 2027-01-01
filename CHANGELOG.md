@@ -49,6 +49,9 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- Changing a saved file's name to a spelling that differs only in a Greek sigma, such as
+  the final one, no longer fails on a share that is not case sensitive and cannot
+  move a file exclusively. The two names were taken for different files.
 - American Express can read a sign-in where two cards end in the same five
   digits, a personal card and a corporate card say, which stopped every run
   before any card was read. A new `leave_out_cards` setting takes a card's name
@@ -141,6 +144,13 @@ All notable changes to PaperPull are recorded here. Versioning follows
   object, and the run stopped there before it saved anything. That one answer
   now means no invoices, and the order's receipt and the other orders' papers
   are listed as before. Any other answer without a list still stops the run.
+- **Amazon stops looking once it is past your start date (#497, #498, thanks
+  @skarchmit).** With a start date, on the command line or as
+  `default_start_date`, the run still paged through the rest of that year's
+  orders and left each one out. It now stops after the first page whose orders
+  are all dated before it. A page with an order whose date could not be read
+  is paged past as before, and the run finds the same orders in your date range. Without a start
+  date, a pilot still reads the whole list first.
 
 ## [0.83.0] - 2026-12-27
 

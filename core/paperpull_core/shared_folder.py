@@ -459,7 +459,7 @@ def move_new(src, dst, *, staged=True, strict=False, review=False) -> None:
     except FileNotFoundError:
         pass
     else:
-        if (staged or os.path.abspath(src).lower() != os.path.abspath(dst).lower()
+        if (staged or os.path.abspath(src).casefold() != os.path.abspath(dst).casefold()
                 or not there.st_ino or not os.path.samestat(os.lstat(src), there)):
             raise FileExistsError(errno.EEXIST, "a file has that name", str(dst))
     os.replace(src, dst)
