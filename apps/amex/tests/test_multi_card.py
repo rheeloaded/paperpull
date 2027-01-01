@@ -54,7 +54,7 @@ def test_document_key_and_summary_differ_by_card():
 
 def test_select_groups_by_card_account():
     """Verify that _select groups by card account while preserving newest-to-oldest order."""
-    app = SimpleNamespace()
+    app = SimpleNamespace(_leave_out=lambda: [])
     app.args = SimpleNamespace(max_docs=None, start_date=None, end_date=None, doc_types=[])
     app.config = {"default_start_date": "", "document_types": ["Statement"]}
     app.discovery = SimpleNamespace(data={
@@ -80,7 +80,7 @@ def test_select_groups_by_card_account():
 def test_select_pilot_takes_from_both_cards():
     """Verify that a pilot / limited run selects documents across multiple cards
     to test the switch, then groups by card."""
-    app = SimpleNamespace()
+    app = SimpleNamespace(_leave_out=lambda: [])
     app.args = SimpleNamespace(max_docs=None, start_date=None, end_date=None, doc_types=[])
     app.config = {"default_start_date": "", "document_types": ["Statement"]}
     app.discovery = SimpleNamespace(data={
@@ -118,7 +118,7 @@ def test_one_card_archive_from_main_keeps_its_records():
     )
     assert main_doc.key.endswith(":Unnamed")
 
-    app = SimpleNamespace()
+    app = SimpleNamespace(_leave_out=lambda: [])
     app.args = SimpleNamespace(redownload=False)
     app.progress = {
         main_doc.key: {"state": State.COMPLETED.value, "downloaded_ok": True}
@@ -717,7 +717,7 @@ def test_goto_documents_from_overview(open_page):
 
 def test_select_limit_1_with_two_cards_returns_one():
     """Verify that --max-docs 1 with 2 cards in discovery returns at most 1 document (#134)."""
-    app = SimpleNamespace()
+    app = SimpleNamespace(_leave_out=lambda: [])
     app.args = SimpleNamespace(max_docs=None, start_date=None, end_date=None, doc_types=[])
     app.config = {"default_start_date": "", "document_types": ["Statement"]}
     app.discovery = SimpleNamespace(data={
@@ -735,7 +735,7 @@ def test_ensure_card_digits_extraction(monkeypatch):
     fake_page = SimpleNamespace()
     monkeypatch.setattr(site, "_current_card_digits", lambda p: "12345")
     monkeypatch.setattr(site, "close_file_type_dialog", lambda p, quiet=False: None)
-    monkeypatch.setattr(site, "list_cards", lambda p: [{"digits": "12345"}])
+    monkeypatch.setattr(site, "list_cards", lambda p, leave_out=(): [{"digits": "12345"}])
     assert site.ensure_card(fake_page, "Blue Cash 2% Everyday (12345)") is True
 
 
@@ -744,7 +744,7 @@ def test_ensure_card_reads_an_untagged_ending_when_the_switcher_lists_no_cards(m
                               inner_text=lambda: "Bravo Card\n23456")
     monkeypatch.setattr(site, "_switcher_selected_container", lambda page: display)
     monkeypatch.setattr(site, "close_file_type_dialog", lambda page, quiet=False: None)
-    monkeypatch.setattr(site, "list_cards", lambda page: None)
+    monkeypatch.setattr(site, "list_cards", lambda page, leave_out=(): None)
     assert site.ensure_card(SimpleNamespace(), "Bravo Card (23456)") is True
 
 
@@ -792,7 +792,7 @@ def test_has_no_statements_ignores_footer_and_detects_german(browser):
 def test_cmd_discover_stops_when_statements_page_fails_twice(monkeypatch):
     """cmd_discover must raise SystemExit(0) when goto_documents fails twice,
     and write a failure file first (#228)."""
-    app = SimpleNamespace()
+    app = SimpleNamespace(_leave_out=lambda: [])
     app.page = lambda: SimpleNamespace(url="https://global.americanexpress.com/dashboard")
     app.check_session = lambda p: None
     written = []
@@ -808,7 +808,7 @@ def test_cmd_discover_stops_when_statements_page_fails_twice(monkeypatch):
 
 def test_cmd_discover_stops_when_card_has_zero_buttons_and_no_message(monkeypatch):
     """cmd_discover must raise SystemExit(0) when a card has 0 buttons and no empty message."""
-    app = SimpleNamespace()
+    app = SimpleNamespace(_leave_out=lambda: [])
     app.page = lambda: SimpleNamespace(url="https://global.americanexpress.com/activity/statements")
     app.check_session = lambda p: None
     app.discovery = SimpleNamespace(data={})
@@ -816,7 +816,7 @@ def test_cmd_discover_stops_when_card_has_zero_buttons_and_no_message(monkeypatc
     monkeypatch.setattr(site, "goto_documents", lambda p: True)
     monkeypatch.setattr(site, "close_file_type_dialog", lambda p, quiet=False: None)
     monkeypatch.setattr(site, "card_on_show_last", lambda p, cards: cards)
-    monkeypatch.setattr(site, "list_cards", lambda p: [{"index": 0, "tid": "1", "label": "Card 1 (11111)", "digits": "11111", "name": "Card 1"},
+    monkeypatch.setattr(site, "list_cards", lambda p, leave_out=(): [{"index": 0, "tid": "1", "label": "Card 1 (11111)", "digits": "11111", "name": "Card 1"},
                                                         {"index": 1, "tid": "2", "label": "Card 2 (22222)", "digits": "22222", "name": "Card 2"}])
     monkeypatch.setattr(site, "select_card", lambda p, c: True)
     monkeypatch.setattr(site, "collect_download_docs", lambda p, account="": [])
@@ -830,7 +830,7 @@ def test_cmd_discover_stops_when_card_has_zero_buttons_and_no_message(monkeypatc
 def test_cmd_discover_single_card_preserves_unnamed_key(monkeypatch):
     """cmd_discover with one card listed passes account='' to collect_download_docs,
     preserving the :Unnamed key from main."""
-    app = SimpleNamespace()
+    app = SimpleNamespace(_leave_out=lambda: [])
     app.page = lambda: SimpleNamespace(url="https://global.americanexpress.com/activity/statements")
     app.check_session = lambda p: None
     app.args = SimpleNamespace(start_date=None)
@@ -849,7 +849,7 @@ def test_cmd_discover_single_card_preserves_unnamed_key(monkeypatch):
     monkeypatch.setattr(app_mod.listing, "read_whole", lambda a: None)
     monkeypatch.setattr(site, "goto_documents", lambda p: True)
     monkeypatch.setattr(site, "close_file_type_dialog", lambda p, quiet=False: None)
-    monkeypatch.setattr(site, "list_cards", lambda p: [{"index": 0, "tid": "1", "label": "Only Card (12345)", "digits": "12345", "name": "Only Card"}])
+    monkeypatch.setattr(site, "list_cards", lambda p, leave_out=(): [{"index": 0, "tid": "1", "label": "Only Card (12345)", "digits": "12345", "name": "Only Card"}])
     monkeypatch.setattr(site, "collect_download_docs", lambda p, account="": [
         site.RawDoc(title="Monthly Statement - October 11, 2026", date_text="2026-10-11", href="tid1", account=account)
     ])
@@ -867,7 +867,7 @@ def test_cmd_discover_single_card_preserves_unnamed_key(monkeypatch):
 def test_download_one_leaves_missing_card_for_manual_review(monkeypatch):
     """When a document's card is not found in the switcher, download_one leaves
     the document in State.NEEDS_MANUAL_REVIEW and returns cleanly without raising."""
-    app = SimpleNamespace()
+    app = SimpleNamespace(_leave_out=lambda: [])
     app._card_count = 2
     app.discovery = SimpleNamespace(data={})
     app.paths = SimpleNamespace(
@@ -882,7 +882,7 @@ def test_download_one_leaves_missing_card_for_manual_review(monkeypatch):
     app._write_row = lambda *a, **k: None
 
     monkeypatch.setattr(site, "goto_documents", lambda p: True)
-    monkeypatch.setattr(site, "ensure_card", lambda p, acct: False)  # Card not in switcher
+    monkeypatch.setattr(site, "ensure_card", lambda p, acct, leave_out=(): False)  # Card not in switcher
 
     doc = Document(title="Monthly Statement", category="Statement", date="2026-10-11",
                    account="Closed Card (99999)")
@@ -898,7 +898,7 @@ def test_download_one_leaves_missing_card_for_manual_review(monkeypatch):
 @pytest.mark.parametrize("card_count,skipped", [(2, 0), (1, 1)],
                          ids=["multiple-cards", "only-card-skipped"])
 def test_download_one_leaves_an_unassigned_document_for_review(monkeypatch, card_count, skipped):
-    app = SimpleNamespace()
+    app = SimpleNamespace(_leave_out=lambda: [])
     app._card_count = card_count
     app.discovery = SimpleNamespace(data={})
     app.paths = SimpleNamespace(
@@ -963,7 +963,7 @@ def test_card_switch_empty_to_full_card(browser):
 def test_cmd_discover_one_empty_card_one_full_card(browser, monkeypatch):
     """cmd_discover on an account with Card 1 empty and Card 2 having statements
     completes cleanly and records Card 2's statements."""
-    app = SimpleNamespace()
+    app = SimpleNamespace(_leave_out=lambda: [])
     ctx = browser.new_context()
     pg = ctx.new_page()
     pg.set_content(HTML_EMPTY_CARD_TRANSITION)
@@ -1015,7 +1015,7 @@ def test_german_paperless_notice_not_treated_as_no_statements(browser):
 
 def test_download_one_on_single_card_does_not_call_list_cards(monkeypatch):
     """On a single-card account, download_one does not call list_cards when doc.account is empty."""
-    app = SimpleNamespace()
+    app = SimpleNamespace(_leave_out=lambda: [])
     app._card_count = 1
     app.paths = SimpleNamespace(
         folder_for=lambda c: Path("/tmp"),
@@ -1040,7 +1040,7 @@ def test_download_one_on_single_card_does_not_call_list_cards(monkeypatch):
     called = []
     taken = []
     monkeypatch.setattr(site, "goto_documents", lambda p: True)
-    monkeypatch.setattr(site, "list_cards", lambda p: called.append("list_cards") or [])
+    monkeypatch.setattr(site, "list_cards", lambda p, leave_out=(): called.append("list_cards") or [])
     monkeypatch.setattr(site, "download_document", lambda p, c, d, o: taken.append(d) or True)
     monkeypatch.setattr(site, "close_file_type_dialog", lambda p, quiet=True: None)
     monkeypatch.setattr(app_mod.receipt_pdf, "validate_pdf",
@@ -1183,7 +1183,7 @@ def test_a_list_that_goes_as_the_switcher_opens_stops_before_the_switch(page_of)
 def test_discover_stops_on_a_switch_that_failed_for_any_other_reason(monkeypatch):
     """Only a card the page has turned off is gone on from. Any other False
     from select_card is a switch that failed, which stops Discover."""
-    app = SimpleNamespace()
+    app = SimpleNamespace(_leave_out=lambda: [])
     app.page = lambda: SimpleNamespace(url="https://global.americanexpress.com/activity/statements")
     app.check_session = lambda p: None
     app.discovery = SimpleNamespace(data={})
@@ -1193,7 +1193,7 @@ def test_discover_stops_on_a_switch_that_failed_for_any_other_reason(monkeypatch
     monkeypatch.setattr(site, "goto_documents", lambda p: True)
     monkeypatch.setattr(site, "close_file_type_dialog", lambda p, quiet=False: None)
     monkeypatch.setattr(site, "card_on_show_last", lambda p, cards: cards)
-    monkeypatch.setattr(site, "list_cards", lambda p: [
+    monkeypatch.setattr(site, "list_cards", lambda p, leave_out=(): [
         {"index": 0, "tid": "1", "label": "Card 1 (11111)", "digits": "11111", "name": "Card 1"},
         {"index": 1, "tid": "2", "label": "Card 2 (22222)", "digits": "22222", "name": "Card 2"}])
     monkeypatch.setattr(site, "select_card", lambda p, c: False)
@@ -1335,7 +1335,7 @@ def test_a_card_with_no_list_and_no_message_beside_a_full_card_stops_discover(pa
     monkeypatch.setattr(site, "LIST_WAIT_MS", 500)
     pg = page_of(switch_page(statement_row("2030-11-11"), "moveSwitcher(); draw('');",
                              on_back="draw(`%s`);" % statement_row("2030-11-11")))
-    app = SimpleNamespace(page=lambda: pg, check_session=lambda p: None,
+    app = SimpleNamespace(page=lambda: pg, _leave_out=lambda: [], check_session=lambda p: None,
                           _record_rawdoc=lambda r, url: 1, stats={"discovered": 0},
                           discovery=SimpleNamespace(data={}, save=lambda **k: None))
     noted = []

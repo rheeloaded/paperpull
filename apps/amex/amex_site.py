@@ -786,12 +786,27 @@ def _option_card(opt, index: int) -> dict:
 # Keep this for PDF validation after the switcher closes.
 _NUMBERLESS_SWITCHERS: dict = {}
 
+# The endings two or more cards in the switcher share, by page. On a card
+# with one of these the digits say nothing of which card is on show, so the
+# card is told by its whole label and chosen by its option's test id alone.
+_SHARED_ENDINGS: dict = {}
+
+
+def card_name_key(name: str) -> str:
+    """A card's name as leave_out_cards matches it, the whole name the
+    switcher shows, trademark signs, spaces and letter case aside."""
+    return clean_account_name(name).casefold()
+
+
+def _shared_endings(page) -> set:
+    return _SHARED_ENDINGS.get(id(page), set())
+
 
 def has_numberless_option(page) -> bool:
     return id(page) in _NUMBERLESS_SWITCHERS
 
 
-def list_cards(page) -> List[dict]:
+def list_cards(page, leave_out=()) -> List[dict]:
     """List every card/account available in the switcher.
 
     Amex disables eval on its pages, so locators and attributes are used
@@ -800,7 +815,13 @@ def list_cards(page) -> List[dict]:
     The card label is formatted as '<name> (<last_digits>)' so cards of the
     same product type do not collide.
 
-    Returns list of dicts: [{'index': int, 'tid': str, 'label': str, 'digits': str, 'name': str}]
+    Returns list of dicts: [{'index': int, 'tid': str, 'label': str, 'digits': str, 'name': str,
+    'left_out': bool}]
+
+    A card whose name `leave_out` holds, as card_name_key gives it, is
+    marked left_out and never pressed. Two cards left in that share an
+    ending stop the run, since their statements cannot be told apart, and
+    so do two cards of one label, left out or not.
 
     An empty list means no switcher is in the page. None means which cards
     there are could not be read, from a switcher in the page that does not
@@ -853,12 +874,23 @@ def list_cards(page) -> List[dict]:
             "read the card switcher", "two cards share a label",
             ["Two cards in the switcher share the same label, so their statements cannot be told apart.",
              pressing.AGAIN])
-    digits = [c["digits"] for c in cards if c["digits"]]
-    if len(set(digits)) < len(digits):
+    left = {card_name_key(name) for name in leave_out}
+    for c in cards:
+        c["left_out"] = bool(left) and card_name_key(c["name"]) in left
+    read = [c["digits"] for c in cards if c["digits"] and not c["left_out"]]
+    if len(set(read)) < len(read):
         raise pressing.Stop(
             "read the card switcher", "two cards share an account ending",
             ["Two cards in the switcher share the same account ending, so their statements "
-             "cannot be told apart.", pressing.AGAIN])
+             "cannot be told apart.",
+             "To read the others, name one of the two in leave_out_cards in this app's "
+             "config.json, as the card switcher shows its name.", pressing.AGAIN])
+    digits = [c["digits"] for c in cards if c["digits"]]
+    shared = {d for d in digits if digits.count(d) > 1}
+    if shared:
+        _SHARED_ENDINGS[id(page)] = shared
+    else:
+        _SHARED_ENDINGS.pop(id(page), None)
     if len(digits) < len(cards):
         _NUMBERLESS_SWITCHERS[id(page)] = page
     return cards
@@ -960,6 +992,35 @@ def _current_card_digits(page) -> str:
         txt = txt.removeprefix(name_el.first.inner_text().strip()).strip()
     match = re.search(r"(?:^|\n\s*|[•*xX]{2,}\s*(?:-\s*)?)(\d{4,5})$", txt)
     return match.group(1) if match else ""
+
+
+def _current_card_name(page) -> str:
+    """The tagged name of the card on show, or ''. Untagged text is not
+    read as a name here, since this tells apart cards whose digits match."""
+    container = _switcher_selected_container(page)
+    if not container:
+        return ""
+    try:
+        name_el = container.locator(_SWITCHER_NAME_SEL)
+        if name_el.count() and name_el.first.is_visible():
+            return clean_account_name(name_el.first.inner_text())
+    except Exception:
+        pass
+    return ""
+
+
+def shows_card(page, card: dict) -> bool:
+    """Whether the switcher shows `card`. By its digits, as always, and on an
+    ending two cards share by its whole label, so one card is never taken
+    for the other. A card on show whose name cannot be read is not taken for
+    either."""
+    digits = card.get("digits", "")
+    if not digits or _current_card_digits(page) != digits:
+        return False
+    if digits not in _shared_endings(page):
+        return True
+    name = _current_card_name(page)
+    return bool(name) and card_name_key(name) == card_name_key(card.get("name", ""))
 
 
 def current_card_label(page) -> str:
@@ -1178,8 +1239,7 @@ def _switch_stopped(reason: str, facts: Optional[dict] = None) -> pressing.NoAns
 def card_on_show_last(page, cards: List[dict]) -> List[dict]:
     """`cards` with the card the switcher shows moved to the end, so that card
     is read after a switch and its waits, and not on the switcher's word."""
-    shown = _current_card_digits(page)
-    return sorted(cards, key=lambda c: c.get("digits") == shown)
+    return sorted(cards, key=lambda c: shows_card(page, c))
 
 
 def _list_comes(page) -> bool:
@@ -1217,7 +1277,7 @@ def select_card(page, card: dict) -> bool:
         return False
     digits = card.get("digits", "")
     current_digits = _current_card_digits(page)
-    if digits and current_digits == digits:
+    if shows_card(page, card):
         return True
 
     # Wait for the old list so it can be held across the switch. A selected
@@ -1244,10 +1304,19 @@ def select_card(page, card: dict) -> bool:
     opt = None
     opt_css = _SWITCHER_OPTION_SEL
     if tid:
-        opt_loc = page.locator(_by_test_id("=", tid))
-        if opt_loc.count() and opt_loc.first.is_visible():
-            opt = opt_loc.first
+        # A hidden copy for a narrow window can come first in the page.
+        shown = _first_visible(page.locator(_by_test_id("=", tid)))
+        if shown is not None and _shows(shown):
+            opt = shown
             opt_css = _by_test_id("=", tid)
+    if not opt and digits in _shared_endings(page):
+        # Another card ends in the same digits, so they cannot choose it.
+        log.info("the option of a card whose ending another card shares is gone")
+        _close_switcher(page, cb)
+        raise pressing.Stop("switch card", "the card option is gone", [
+            "Two cards in the switcher share an account ending, and the option of the card "
+            "to read could not be found by its own id, so the card was not switched.",
+            "Nothing more was pressed.", pressing.AGAIN])
     if not opt:
         for candidate in _shown_options(page):
             num_el = candidate.locator(_SWITCHER_NUM_SEL)
@@ -1290,11 +1359,12 @@ def select_card(page, card: dict) -> bool:
         stop.list_unread = stop.list_unread or stop.after_a_press
         raise
 
-    # Wait until the selected card display shows exactly that card's digits
+    # Wait until the selected card display shows exactly that card, by its
+    # digits and, on an ending two cards share, by its name as well.
     switched = False
     for _ in range(int(LINK_WAIT_MS / 250)):
         page.wait_for_timeout(250)
-        if _current_card_digits(page) == digits:
+        if shows_card(page, card):
             switched = True
             break
 
@@ -1344,6 +1414,20 @@ def select_card(page, card: dict) -> bool:
     return True
 
 
+def account_name(account: str) -> str:
+    """The card name of a record's `account`, its ' (digits)' taken off."""
+    return re.sub(r"\s*\(\d+\)\s*$", "", account or "")
+
+
+def shows_left_out_card(page, leave_out) -> bool:
+    """Whether the card on show may be one `leave_out` names: its name is
+    one of them, or with any named, its name cannot be read."""
+    if not leave_out:
+        return False
+    name = _current_card_name(page)
+    return not name or card_name_key(name) in {card_name_key(n) for n in leave_out}
+
+
 def card_digits(account: str) -> str:
     """The digits a record's `account` gives its card by."""
     m = re.search(r"\((\d+)\)", account or "")
@@ -1383,8 +1467,10 @@ def names_card(text: str, account: str, require_number_label: bool = False) -> b
     return re.search(re.escape(digits) + r"(?!\d)", text) is not None
 
 
-def ensure_card(page, account: str) -> bool:
-    """Ensure that the page is on the card matching `account`."""
+def ensure_card(page, account: str, leave_out=()) -> bool:
+    """Ensure that the page is on the card matching `account`. On an ending
+    two cards share, only the card of that whole label is the one, and a
+    card left out is never chosen."""
     if not account:
         return True
     digits = card_digits(account)
@@ -1393,14 +1479,25 @@ def ensure_card(page, account: str) -> bool:
     # Resume can start on a card whose ending is shared with another. The
     # switcher must establish that the ending is unique before using it.
     close_file_type_dialog(page, quiet=True)
-    cards = list_cards(page)
+    cards = list_cards(page, leave_out)
     if not cards:
         # No switcher, or one that lists no card, as with a single card.
-        # The card on show is the one there is, as on main (list_cards).
-        return _current_card_digits(page) == digits
+        # The card on show is the one there is, as on main (list_cards). But
+        # with a card left out, or on an ending two cards share, its digits
+        # may be the left out card's, so it is taken only by its whole label.
+        if _current_card_digits(page) != digits:
+            return False
+        if not leave_out and digits not in _shared_endings(page):
+            return True
+        name = _current_card_name(page)
+        if not name or card_name_key(name) in {card_name_key(n) for n in leave_out}:
+            return False
+        return card_name_key(name) == card_name_key(account_name(account))
+    shared = _shared_endings(page)
     for c in cards:
-        if c.get("digits") == digits:
-            return _current_card_digits(page) == digits or select_card(page, c)
+        if c.get("digits") == digits and not c.get("left_out") \
+                and (digits not in shared or c["label"] == account):
+            return shows_card(page, c) or select_card(page, c)
     log.info("card %s was not found in the switcher", account)
     print(f"Card {account} was not found in the switcher.")
     return False
