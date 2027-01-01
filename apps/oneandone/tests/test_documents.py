@@ -206,9 +206,13 @@ def year_back(n):
 
 @pytest.mark.parametrize("answer", BAD.values(), ids=BAD)
 @pytest.mark.parametrize("year", [0, 3])
-def test_a_list_that_did_not_come_whole_is_no_list(page, center, year, answer):
-    """An older year's too, so a run never passes for having read it."""
+def test_bad_answers_are_never_read_as_empty_years(page, center, year, answer):
+    """A broken answer in the range the page asked for stops the list."""
     center.answers[year_back(year)] = answer
+    if year == 3 and answer == BAD["an error"]:
+        assert site.collect_documents(page)
+        assert center.lists()[-1].startswith(SERVICE + year_back(year))
+        return
     with pytest.raises(site.ListStopped) as stop:
         site.collect_documents(page)
     assert site.last_stop() and "PRIVATE" not in site.last_stop() + str(stop.value)
@@ -389,8 +393,9 @@ EVERYTHING = [f"Rechnungen/{YEAR - back}-{month:02}-05 1&1 Rechnung {number(YEAR
               for back in (4, 3, 2, 1) for month in (3, 9)]
 
 
-def test_a_run_saves_everything_once_and_a_repeat_skips_it(run, center):
+def test_a_run_saves_everything_once_and_a_repeat_skips_it(run, center, capsys):
     assert run("--all", "--yes") == 0
+    assert "Read 8 invoice(s) from the years checked." in capsys.readouterr().out
     assert run.saved() == EVERYTHING
     asked = len(center.pdfs())
     assert run("--all", "--yes") == 0
@@ -425,8 +430,8 @@ def test_an_invoice_with_no_pdf_is_said(run, center, capsys):
     assert "7 invoice(s)" in said and "1 more had no PDF" in said
 
 
-@pytest.mark.parametrize("answers", [lambda: {year_back(3): BAD["an error"]}, lambda: {"/invoices;": OUT["refused"]}],
-                         ids=["an older year", "signed out"])
+@pytest.mark.parametrize("answers", [lambda: {year_back(1): BAD["an error"]}, lambda: {"/invoices;": OUT["refused"]}],
+                         ids=["a year the page asked for", "signed out"])
 @pytest.mark.parametrize("command", ["--discover", "--pilot", "--all"])
 def test_a_list_that_stops_records_nothing_and_is_never_noted_whole(run, center, command, answers):
     center.answers.update(answers())
@@ -434,6 +439,70 @@ def test_a_list_that_stops_records_nothing_and_is_never_noted_whole(run, center,
     assert run.read("last-listing.json")["complete"] is False
     assert not run.saved() and not center.pdfs()
     assert not (run.out / "discovery.json").exists() or run.read("discovery.json") == {}
+
+
+def newer_invoices():
+    first = year_back(2).split("=")[1].rstrip("_")
+    return [name for name in EVERYTHING if name.split("/")[1][:10] >= first]
+
+
+def assert_partial_run(run, capsys):
+    said = capsys.readouterr().out
+    notice = f"The invoice list stopped at the year ending in {YEAR - 3}."
+    assert notice in said and "PRIVATE" not in said
+    assert notice in (run.out / "run-summary.txt").read_text(encoding="utf-8")
+    assert run.read("last-listing.json")["complete"] is False
+    result = said.rsplit(run_reporting.PREFIX, 1)[1].splitlines()[0]
+    assert json.loads(result)["list_not_read"] == 1
+
+
+def test_an_older_year_that_fails_keeps_the_newer_invoices(run, center, capsys):
+    center.answers[year_back(3)] = BAD["an error"]
+    assert isinstance(run("--all", "--yes"), run_reporting.ListNotRead)
+    assert run.saved() == newer_invoices()
+    assert len(center.pdfs()) == len(run.saved())
+    assert_partial_run(run, capsys)
+    center.answers.clear()
+    assert run("--resume") == 0
+    assert run.saved() == EVERYTHING and len(center.pdfs()) == len(EVERYTHING)
+    assert run.read("last-listing.json")["complete"] is True
+
+
+@pytest.mark.parametrize("after_refusal", [False, True], ids=["on resume", "after a refused PDF"])
+def test_a_download_that_reads_the_list_again_keeps_the_newer_invoices(
+        run, center, capsys, monkeypatch, after_refusal):
+    if after_refusal:
+        fetch = site._fetch
+
+        def refuse_one(page, doc):
+            center.answers[year_back(3)] = {
+                "status": 500, "content_type": "text/html", "body": "<p>PRIVATE</p>"}
+            center.answers[f"/documents;type=invoice;id={number(YEAR - 1, 9)}.pdf"] = OUT["refused"]
+            return fetch(page, doc)
+
+        monkeypatch.setattr(site, "_fetch", refuse_one)
+        args = ("--all", "--yes")
+    else:
+        assert run("--discover") == 0
+        assert run.read("last-listing.json")["complete"] is True
+        center.answers[year_back(3)] = BAD["an error"]
+        args = ("--resume",)
+    assert isinstance(run(*args), run_reporting.ListNotRead)
+    expected = newer_invoices()
+    assert run.saved() == (expected[:-1] if after_refusal else expected)
+    assert len(center.pdfs()) == len(expected)
+    assert_partial_run(run, capsys)
+
+
+@pytest.mark.parametrize("command", ["--all", "--resume"])
+def test_an_older_year_with_a_request_limit_stops_before_any_pdf(run, center, capsys, command):
+    if command == "--resume":
+        assert run("--discover") == 0
+    center.answers[year_back(3)] = {"status": 429, "content_type": "text/html", "body": "<p>PRIVATE</p>"}
+    assert isinstance(run(command, "--yes"), SystemExit)
+    assert "1&1 is limiting requests. Try again later." in capsys.readouterr().out
+    assert run.read("last-listing.json")["complete"] is False
+    assert not center.pdfs() and not run.saved()
 
 
 def test_continue_after_a_list_that_stopped_reads_it_and_takes_what_is_new(run, center):

@@ -12,13 +12,15 @@ read off the page itself or stops the run.
   It asked for two ranges of twelve invoices each, and shows a button for
   more. The path has a word and the range has a name the recording hides, so
   the run opens the archive, notes the address the page asks, and asks that
-  address again itself, a year at a time back to where nothing is left.
+  address again itself, a year at a time until two years in a row have no
+  invoices.
   A document. Each invoice carries a link to its PDF on the same host, with
   the invoice's number and date in it.
   Not known. Whether the PDF needs more than the session, how far back the
   site answers and what it says beyond that, how the dates and the links are
   written, and what more than one contract or customer number looks like.
-  Each is read strictly, and anything else stops the run.
+  Each is read strictly. An HTTP error beyond the years the page asked
+  for can leave a partial list. A rate limit still stops the run.
 
 The mailbox (dialogCenter.html) also has PDFs. It is not read, and no message
 is opened.
@@ -518,19 +520,22 @@ def _signed_out_answer(answer: dict) -> bool:
                 or answer.get("status") in (401, 403))
 
 
-def _ask_list(page, asked: dict, first: date, last: date) -> List[dict]:
-    """The invoices 1&1 gives for a range of dates. An answer that is not
-    that list never reads as an empty one."""
+def _ask_list(page, asked: dict, first: date, last: date) -> Optional[List[dict]]:
+    """The invoices 1&1 gives for a range of dates, or None when a request
+    beyond the page's range gets an HTTP error."""
     try:
         answer = page.evaluate(_JSON_JS, [_list_path(asked, first, last), asked["accept"]]) or {}
     except BrowserError as e:
         log.info("the invoice list request got no answer (%s)", error_kind(e))
         raise ListStopped("The invoice list request got no answer.") from None
     status = answer.get("status")
-    if _signed_out_answer(answer):
-        raise SessionExpired()
     if status == 429:
         raise ListStopped(_BUSY)
+    if (last <= asked["first"] and 400 <= (status or 0) < 600
+            and status not in (401, 403)):
+        return None
+    if _signed_out_answer(answer):
+        raise SessionExpired()
     if status != 200:
         raise ListStopped("The invoice list request answered %d." % int(status or 0))
     body = whole_json(answer.get("body"))
@@ -616,6 +621,11 @@ def without_pdf() -> int:
     return _RUN.get("without", 0)
 
 
+def stopped_year() -> Optional[int]:
+    """The ending year of the range where the list stopped, if it was partial."""
+    return _RUN.get("stopped_year")
+
+
 def _what(d: dict) -> tuple:
     return (str(d.get("document_id") or ""), str(d.get("filed") or ""))
 
@@ -635,15 +645,19 @@ def _read_row(row: dict) -> Tuple[str, Optional[dict]]:
 
 
 def collect_documents(page) -> List[dict]:
-    """Every invoice of every year, newest first. Raises rather than hand
-    back a part of it."""
+    """The invoices from the years read, newest first. For a partial list,
+    stopped_year() gives the ending year of the first range that failed."""
     forget_list()
     asked = _list_address(page)
     rows, without, empty = {}, set(), 0
     last = max(asked["last"], date.today())
+    stopped = None
     while last > _OLDEST and (empty < EMPTY_YEARS or last > asked["first"]):
         first = _year_before(last)
         got = _ask_list(page, asked, first, last)
+        if got is None:
+            stopped = last.year
+            break
         empty = 0 if got else empty + 1
         for row in got:
             rid, doc = _read_row(row)
@@ -656,9 +670,9 @@ def collect_documents(page) -> List[dict]:
             # listed twice.
             rows.setdefault(_what(doc), doc)
         last = first
-    if without and not rows:
+    if without and not rows and stopped is None:
         raise ListStopped("None of the invoices in the list had a PDF.")
-    _RUN.update(page=page, rows=rows, files={}, without=len(without))
+    _RUN.update(page=page, rows=rows, files={}, without=len(without), stopped_year=stopped)
     return sorted(rows.values(), key=lambda d: (d["date"], d["document_id"]), reverse=True)
 
 
@@ -667,8 +681,7 @@ def list_ready(page) -> bool:
     try:
         asked = _list_address(page)
         last = max(asked["last"], date.today())
-        _ask_list(page, asked, _year_before(last), last)
-        return True
+        return _ask_list(page, asked, _year_before(last), last) is not None
     except (SessionExpired, ListStopped):
         return False
 

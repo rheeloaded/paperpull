@@ -37,8 +37,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
   (#306, thanks @OberstK).** It was a first shell and is built now, from a
   tester's recording, and has not run on an account yet. After you sign in, the run
   opens the invoice archive by its address, asks for the list that page asks
-  for, a year at a time back to two empty years in a row, and presses nothing. A list it cannot read whole stops the
-  run and records nothing. The mailbox and its attachments are not read.
+  for, a year at a time back to two empty years in a row, and presses nothing.
+  The mailbox and its attachments are not read.
 - **ING's Resume notices when you switch the Postbox to ten years (#378, thanks
   @dasHorst99).** A list read to its end now notes whether it covered one year
   or ten, as ING's own period control showed it. When you have applied another
@@ -48,6 +48,10 @@ All notable changes to PaperPull are recorded here. Versioning follows
   press Apply yourself, again for each list when Resume asks.
 
 ### Fixed
+
+- **1&1 keeps newer invoices when an older year fails to load (#501).** The
+  run saves the invoices it already found and says which year the list
+  stopped at. The next run reads the list again.
 
 - Changing a saved file's name to a spelling that differs only in a Greek sigma, such as
   the final one, no longer fails on a share that is not case sensitive and cannot

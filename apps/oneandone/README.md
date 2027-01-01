@@ -28,9 +28,9 @@ and takes none of them. A second document some invoices link to is left out too.
    [issue #306](https://github.com/rheeloaded/paperpull/issues/306), and whether you
    have more than one contract, leaving out invoice numbers and amounts.
 
-**If a run stops early, send the file it wrote.** A failed run leaves a
-`failure-*.json` file in `Diagnostics`. It says which step broke, with
-no text from your account. Read it through, then attach it to the issue.
+**If a run writes a failure file, send it.** The `failure-*.json` file in
+`Diagnostics` says which step broke, with no text from your account. Read it
+through, then attach it to the issue.
 
 ## How it works
 
@@ -51,8 +51,9 @@ no text from your account. Read it through, then attach it to the issue.
 - Whether a PDF needs more than your signed-in session. If it does, the list reads
   and every download is refused.
 - How many years the archive gives. The recorded page asked for two ranges of
-  dates. The run asks for earlier ones the same way, and if 1&1 answers those with
-  an error the run stops and says so.
+  dates. If an older year answers with an HTTP error, the run can save the newer
+  invoices it found. The summary says which year the list stopped at, and Continue
+  reads the list again.
 - An account with more than one contract or customer number. The run lists what the
   archive gives and does not say which contract an invoice is for.
 - Whether a tab the run opens itself shares your sign-in.
@@ -65,8 +66,9 @@ counted and left out.
 
 ## What stops a run
 
-- A list that is refused, cannot be read or is not the shape it was, for any one
-  year. Nothing of it is recorded, and Continue reads the whole list again first.
+- A list that is refused or comes back in an unexpected shape. A request that
+  fails within the page's own date range also stops the run before it saves any
+  invoice. Continue reads the list again first.
 - An answer that is not for the dates asked for.
 - A sign-in page, a security check or a limit on requests.
 

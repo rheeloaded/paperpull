@@ -377,17 +377,29 @@ class App:
         self._listed = set()
         n_new = sum(self._record_document(d) for d in raw)
         self.discovery.save()
-        # The whole list is in, and only now may a Resume that carries on
-        # from it call the run finished (paperpull_core.listing).
-        listing.read_whole(self)
+        if year := site.stopped_year():
+            self._note_partial_list(year)
+        else:
+            listing.read_whole(self)
         self.stats["discovered"] = len(self.discovery.data)
         if not quiet:
-            print(f"\nThe whole invoice archive was read, {len(raw)} invoice(s).")
+            print(f"\nRead {len(raw)} invoice(s) from the years checked.")
             if raw:
                 print(f"  From {raw[-1]['date']} to {raw[0]['date']}")
         if site.without_pdf():
             print(f"  {site.without_pdf()} more had no PDF to download.")
+        if self.stats["mode"] == "discover":
+            listing.finish_partial(self)
         return n_new
+
+    def _note_partial_list(self, year: int, *, again: bool = False) -> None:
+        said = f"The invoice list stopped at the year ending in {year}."
+        if self.stats.get("list_stop") != said:
+            if again:
+                listing.started(self)
+            self.stats["list_stop"] = said
+            print(said)
+        listing.read_partial(self, finish=False)
 
     def _select(self, limit: Optional[int] = None) -> List[Document]:
         docs = [Document.from_dict(v) for v in self.discovery.data.values()]
@@ -515,7 +527,13 @@ class App:
             print("     browser, then run Resume.")
             self.stats["session_expired"] = 1
             raise
+        finally:
+            if year := site.stopped_year():
+                self._note_partial_list(year, again=True)
         if not saved:
+            if site.stopped_year() and site.last_refusal() == "gone":
+                # The earlier listing may still be right about this invoice.
+                return
             note, step, reason = self._REFUSED.get(site.last_refusal(), self._REFUSED[""])
             if site.last_refusal() == "wrong":
                 # Which puts the run's other documents in doubt too (run_reporting).
@@ -606,12 +624,13 @@ class App:
         if self.args.max_docs:
             limit = min(limit, self.args.max_docs)
         docs = self._select(limit=limit)
-        if not docs:
+        if docs:
+            print(f"\nDownloading {len(docs)} document(s)...")
+            self.process(docs, dry_run=self.args.dry_run)
+            self._pilot_report(docs)
+        else:
             print("\nNo documents in scope to pilot. Run --diagnose.")
-            return
-        print(f"\nDownloading {len(docs)} document(s)...")
-        self.process(docs, dry_run=self.args.dry_run)
-        self._pilot_report(docs)
+        listing.finish_partial(self)
 
     def _pilot_report(self, docs: List[Document]):
         print("\n" + "=" * 70)
@@ -654,6 +673,7 @@ class App:
         docs = self._select()
         print(f"\nDownloading {len(docs)} document(s)...")
         self.process(docs, dry_run=self.args.dry_run)
+        listing.finish_partial(self)
 
     def cmd_resume(self):
         self.stats["mode"] = "resume"
@@ -667,6 +687,7 @@ class App:
             self.cmd_discover(quiet=True)
         docs, waiting = listing.resume_batch(self)
         listing.resume(self, docs, lambda left: self.process(left, dry_run=self.args.dry_run), waiting=waiting)
+        listing.finish_partial(self)
 
     def cmd_rename(self):
         """Rename what is already downloaded, without downloading it again.
@@ -871,6 +892,7 @@ class App:
             f"PDF validation failures:   {s['validation_failures']}",
             f"Earliest date processed:   {dates[0] if dates else '-'}",
             f"Latest date processed:     {dates[-1] if dates else '-'}",
+            *([s["list_stop"]] if s.get("list_stop") else []),
             "",
         ]))
         # A plain list of exactly the files downloaded THIS run (all new,
