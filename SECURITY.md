@@ -45,7 +45,7 @@ The `.gitignore` already blocks all of the following. Do not override it.
 
   - **Apps that hold a control to an allowlist** (AAFMAA, ADP, Ally, Alpaca,
     American Family, Apple Card, AT&T, Bank of America, Best Buy, Bilt, Chase, Chase Business,
-    Coinbase, Costco, Discover, Discover Bank, Dominion, eBay, E*TRADE, Fairfax Water, First
+    Coinbase, Costco, Discover, Discover Bank, Dominion, eBay, E*TRADE, Express Scripts, Fairfax Water, First
     Horizon, Golden 1, Hanseatic Bank, Interactive Brokers, Kaiser Permanente, M&T, Meijer, Mercury, Nelnet, Newrez,
     PayPal, PG&E, RedCard, Santander, Santander Bank, SBA, Shelby County, Simmons Bank, SimpliSafe, SMUD,
     Sparkasse Pforzheim Calw, Spectrum, Starlink,
@@ -67,6 +67,12 @@ The `.gitignore` already blocks all of the following. Do not override it.
     dialog's Close button, all through the shared press guards, changes
     none of the site's requests and renders the invoice in an isolated
     context.
+    Express Scripts presses only a page number under its claims list and a
+    claim's "View claim details" link, whose label before the medication it
+    names must be exactly that, through the shared press guard. It reads
+    only the answers its own page is given by Express Scripts' data host,
+    `p-esrx.digitaledge.express-scripts.com`, asks that host nothing itself,
+    and draws a claim's details in an isolated context.
     Starlink presses only the Invoices grid's exact page controls. Invoice PDFs
     come from the same-origin invoice link, with redirects disabled, and
     must match the listed invoice number and show the Billing date or the

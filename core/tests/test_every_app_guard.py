@@ -77,7 +77,11 @@ _ACCEPTED = ["Download statement", "Download PDF", "View statement", "View PDF",
              "View Receipt", "Download Bill", "Download 1098-E", "View order details",
              "Purchase history",
              "Download document with subject Repayment Notice",
-             "View Printable Statement"]
+             "View Printable Statement",
+             # Express Scripts presses a claim's "View claim details", checked by
+             # the words before the medication its label goes on to name, and a
+             # page number under its claims list, and nothing else.
+             "View claim details"]
 
 
 @pytest.mark.parametrize("app", APPS, ids=lambda d: d.name)

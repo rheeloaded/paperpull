@@ -1,0 +1,10 @@
+{
+  "_comment": "Express Scripts' titles are made by this app, one for each prescription claim: 'Claim Details <claim id>'. It routes to Claim Details as a Statement.",
+  "tax_rules": [],
+  "year_end_rules": [],
+  "insurance_rules": [],
+  "statement_rules": [
+    {"pattern": "^claim\\s+details\\b", "summary": "Claim Details"}
+  ],
+  "skip_patterns": []
+}
