@@ -432,14 +432,15 @@ def test_discovery_skips_an_old_order_before_asking_for_its_papers(tmp_path, mon
     assert "1 order older than the start date was passed over." in capsys.readouterr().out
 
 
-def test_an_undated_order_is_still_asked_for_when_a_start_date_is_set():
+def test_an_undated_order_still_stops_the_list_when_a_start_date_is_set():
+    """An order whose date cannot be read stops the list as it does with no
+    start date, rather than being looked up and then left out as older than
+    the start date, which would end the run clean with its documents lost."""
     page = Page()
     page.list_pages[0][0] = order_row(PAID, orderDateText=None)
-    docs = site.collect_download_docs(page, start_date="2032-03-02")
-    assert PAID in by_number(docs)
-    assert [api for api, data in page.calls if data["orderId"] == PAID] == [
-        site.RECEIPT_API, site.INVOICE_LIST_API,
-    ]
+    with pytest.raises(site.ListStopped, match="unrecognized order date"):
+        site.collect_download_docs(page, start_date="2032-03-02")
+    assert not [data for _, data in page.calls if data["orderId"] == PAID]
 
 
 @pytest.mark.parametrize("refused", [False, True], ids=["new-tab", "refused-document"])

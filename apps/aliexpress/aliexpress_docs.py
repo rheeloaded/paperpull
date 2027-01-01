@@ -857,11 +857,11 @@ class App:
         if tab.reads():
             info["signed_out"] = site.looks_signed_out(page)
             info["documents_page_found"] = bool(site.account_tag(page))
+        if info.get("documents_page_found"):
             try:
                 info["documents_total"] = len(site.collect_download_docs(page, config=self.config))
             except (site.SessionExpired, site.ListStopped) as error:
-                if info["documents_page_found"]:
-                    info["error"] = type(error).__name__
+                info["error"] = type(error).__name__
         out = self.paths.diagnostics / "diagnose-documents.json"
         tab.keep(info)
         write_shaped(out, info, words)

@@ -370,12 +370,10 @@ def _list_page(text: str) -> tuple[list, dict]:
     return orders, body
 
 
-def _order_date(text, *, allow_missing: bool = False) -> str:
+def _order_date(text) -> str:
     try:
         return datetime.strptime(text.strip() if isinstance(text, str) else "", "%b %d, %Y").date().isoformat()
     except ValueError:
-        if allow_missing:
-            return ""
         raise ListStopped("AliExpress returned an unrecognized order date") from None
 
 
@@ -476,8 +474,8 @@ def _papers(page, *, start_date: str | None = None) -> tuple[str, dict, list]:
     floor = dates.checked(start_date)
     tax_page_open = False
     for row in rows:
-        date = _order_date(row.get("orderDateText"), allow_missing=bool(floor))
-        if floor and date and date < floor:
+        date = _order_date(row.get("orderDateText"))
+        if floor and date < floor:
             before_start += 1
             continue
         order_id = str(row["orderId"])
