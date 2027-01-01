@@ -100,7 +100,9 @@ def _answer(route):
         if req.headers.get("authorization") != TOKEN:
             return route.fulfill(status=401, content_type="text/html", body="<p>denied</p>")
         year = req.url.rsplit("year=", 1)[-1]
-        per = {"0": [_one(THIS_YEAR, "09-12"), _one(THIS_YEAR, "04-16")],
+        # This year's two fall on its first two days, so neither reads as
+        # a date in the future on any day of the year, New Year's Day too.
+        per = {"0": [_one(THIS_YEAR, "01-02"), _one(THIS_YEAR, "01-01")],
                str(THIS_YEAR - 1): [_one(THIS_YEAR - 1, "10-02")],
                str(THIS_YEAR - 2): [_one(THIS_YEAR - 2, "03-30")]}.get(year, [])
         return route.fulfill(status=200, content_type="application/json",
@@ -128,7 +130,7 @@ def test_earlier_years_answer_when_asked_the_way_the_page_asks(page):
     got = site.collect_download_docs(page, facts)
     dates = sorted(d.date_text for d in got)
     assert dates == ["%d-03-30" % (THIS_YEAR - 2), "%d-10-02" % (THIS_YEAR - 1),
-                     "%d-04-16" % THIS_YEAR, "%d-09-12" % THIS_YEAR], dates
+                     "%d-01-01" % THIS_YEAR, "%d-01-02" % THIS_YEAR], dates
     assert facts["page_call_headers"] >= 2 and facts["page_call_authorization"] is True
     statuses = {y["year"]: y.get("status") for y in facts["years"]}
     assert statuses[THIS_YEAR] == 200 and statuses[THIS_YEAR - 1] == 200

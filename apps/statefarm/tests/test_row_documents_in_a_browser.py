@@ -2261,13 +2261,18 @@ def test_a_document_from_this_year_outside_the_pages_own_period_is_looked_for_in
         driver.stop()
 
 
-def test_a_row_past_the_thirtieth_control_is_found_without_asking_the_list_for_its_year(tmp_path):
+def test_a_row_past_the_thirtieth_control_is_found_without_asking_the_list_for_its_year(
+        tmp_path, monkeypatch):
     """The wait reads the dates of the first thirty controls only. A row
     past them was not seen there, and a document from this year then had
     the list asked for its year, which rests on a guess, where one load used
     to find it. The row is looked for among every control once the page is
     expanded, and the list is asked for nothing the page did not ask for."""
     y = THIS_YEAR
+    # Every day of this January is read as past, as it is from February on,
+    # so the test holds in January too, when most of them are still ahead.
+    monkeypatch.setattr(site, "is_future", lambda iso: bool(
+        re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(iso or ""))) and str(iso) > "%d-12-31" % y)
     many = [_listed("01/%02d/%d" % (d, y), "Renewal Notice", "Auto", "2017 Invented Roadster",
                     "invented-%d" % d) for d in range(1, 32)]
     asked = []
