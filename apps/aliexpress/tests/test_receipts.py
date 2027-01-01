@@ -406,16 +406,62 @@ def test_the_guard_presses_only_view_orders():
         assert not site.is_safe_control(name), name
 
 
-def _app(tmp_path, monkeypatch):
+def _app(tmp_path, monkeypatch, *flags, **settings):
     config = tmp_path / "config.json"
     config.write_text(json.dumps({
         "owner": "Synthetic Owner", "output_dir": str(tmp_path), "min_pdf_bytes": 100,
+        **settings,
     }), encoding="utf-8")
     monkeypatch.setattr(app_mod.App, "_setup_logging", lambda self: None)
-    app = app_mod.App(app_mod.build_parser().parse_args(["--config", str(config)]))
+    app = app_mod.App(app_mod.build_parser().parse_args(["--config", str(config), *flags]))
     monkeypatch.setattr(app, "check_session", lambda _page: None)
     monkeypatch.setattr(app, "_delay", lambda: None)
     return app
+
+
+def test_discovery_skips_an_old_order_before_asking_for_its_papers(tmp_path, monkeypatch, capsys):
+    app = _app(tmp_path, monkeypatch, default_start_date="2032-03-02")
+    page = Page()
+    page.list_pages.insert(0, [order_row(OLD)])
+    page.list_pages[2].pop(0)
+    page.receipt_answer[OLD] = {"succeeded": False}
+    monkeypatch.setattr(app, "_on_its_site", lambda: page)
+    assert app.cmd_discover(quiet=True) == 7
+    assert all(data["orderId"] != OLD for _, data in page.calls)
+    assert parse_qs(urlsplit(page.url).query)["orderId"] == [PAID]
+    assert "1 order older than the start date was passed over." in capsys.readouterr().out
+
+
+def test_an_undated_order_is_still_asked_for_when_a_start_date_is_set():
+    page = Page()
+    page.list_pages[0][0] = order_row(PAID, orderDateText=None)
+    docs = site.collect_download_docs(page, start_date="2032-03-02")
+    assert PAID in by_number(docs)
+    assert [api for api, data in page.calls if data["orderId"] == PAID] == [
+        site.RECEIPT_API, site.INVOICE_LIST_API,
+    ]
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["new-tab", "refused-document"])
+def test_download_reads_the_list_again_with_the_start_date(tmp_path, monkeypatch, refused):
+    app = _app(tmp_path, monkeypatch, "--start-date", "2032-03-02",
+               default_start_date="2032-03-06")
+    page = Page()
+    monkeypatch.setattr(app, "_on_its_site", lambda: page)
+    assert app.cmd_discover(quiet=True) == 7
+    doc = next(d for d in app._select() if d.order_number == PAID and "Receipt" in d.title)
+    if refused:
+        def refuse(*args):
+            raise site.SessionExpired()
+        monkeypatch.setattr(site, "_receipt_pdf", refuse)
+    else:
+        page = Page()
+    page.receipt_answer[OLD] = {"succeeded": False}
+    page.calls.clear()
+    app.download_one(page, doc, "receipt.pdf")
+    assert any(api == site.RECEIPT_API and data["orderId"] == PAID for api, data in page.calls)
+    assert all(data["orderId"] != OLD for _, data in page.calls)
+    assert (app.paths.folder_for(doc.category) / "receipt.pdf").exists() is not refused
 
 
 def test_app_files_receipts_and_tax_papers_apart_and_resumes_cleanly(tmp_path, monkeypatch, capsys):

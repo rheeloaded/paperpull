@@ -52,7 +52,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from paperpull_core import identity, intake, pdf_reader, receipt_pdf, refused, shared_folder
+from paperpull_core import dates, identity, intake, pdf_reader, receipt_pdf, refused, shared_folder
 from paperpull_core.characters import whole_json
 from paperpull_core.controls import AUTH_CONTROL_RE, SETTINGS_CONTROL_RE
 from paperpull_core.urls import is_safe_url as _host_allows
@@ -370,10 +370,12 @@ def _list_page(text: str) -> tuple[list, dict]:
     return orders, body
 
 
-def _order_date(text) -> str:
+def _order_date(text, *, allow_missing: bool = False) -> str:
     try:
-        return datetime.strptime((text or "").strip(), "%b %d, %Y").date().isoformat()
+        return datetime.strptime(text.strip() if isinstance(text, str) else "", "%b %d, %Y").date().isoformat()
     except ValueError:
+        if allow_missing:
+            return ""
         raise ListStopped("AliExpress returned an unrecognized order date") from None
 
 
@@ -456,25 +458,32 @@ def _summary_of(row) -> str:
     return first + (f" and {len(titles) - 1} more" if len(titles) > 1 else "")
 
 
-def _papers(page) -> tuple[str, dict, list]:
+def _papers(page, *, start_date: str | None = None) -> tuple[str, dict, list]:
     if not is_invoice_page_url(page.url):
         raise ListStopped("Open AliExpress in the PaperPull browser.")
     tag = account_tag(page)
     if not tag:
         raise SessionExpired()
-    for stale in ("page", "account", "papers", "no_receipt", "pending_invoices", "other_kinds"):
+    for stale in ("page", "account", "papers", "start_date", "before_start",
+                  "no_receipt", "pending_invoices", "other_kinds"):
         _RUN.pop(stale, None)
     rows = _list_orders(page)
     if account_tag(page) != tag:
         raise ListStopped("The signed-in AliExpress account changed.")
     papers: dict = {}
     docs: list = []
-    no_receipt = pending = other_kinds = 0
-    if rows:
-        _open_tax_page(page, str(rows[0]["orderId"]))
+    no_receipt = pending = other_kinds = before_start = 0
+    floor = dates.checked(start_date)
+    tax_page_open = False
     for row in rows:
+        date = _order_date(row.get("orderDateText"), allow_missing=bool(floor))
+        if floor and date and date < floor:
+            before_start += 1
+            continue
         order_id = str(row["orderId"])
-        date = _order_date(row.get("orderDateText"))
+        if not tax_page_open:
+            _open_tax_page(page, order_id)
+            tax_page_open = True
         status = str(row.get("statusText") or "").strip()
         about = _summary_of(row)
         receipt = _mtop(page, RECEIPT_API, order_id)
@@ -505,7 +514,8 @@ def _papers(page) -> tuple[str, dict, list]:
             docs.append(RawDoc(f"AliExpress Seller Tax {kind} {order_id}" + (f": {about}" if about else ""),
                                date, tag, key, order_id))
         page.wait_for_timeout(400)
-    _RUN.update(page=page, account=tag, papers=papers, no_receipt=no_receipt,
+    _RUN.update(page=page, account=tag, papers=papers, start_date=floor,
+                before_start=before_start, no_receipt=no_receipt,
                 pending_invoices=pending, other_kinds=other_kinds)
     return tag, papers, docs
 
@@ -539,13 +549,18 @@ def _invoice_entries(listed: dict) -> list:
     return entries
 
 
-def collect_download_docs(page) -> list[RawDoc]:
-    return _papers(page)[2]
+def collect_download_docs(page, *, start_date: str | None = None,
+                          config: dict | None = None) -> list[RawDoc]:
+    return _papers(page, start_date=start_date or (config or {}).get("default_start_date"))[2]
 
 
 def listing_notes() -> list[str]:
     """What the last whole list found and does not save, said on every listing."""
     notes = []
+    n = int(_RUN.get("before_start", 0))
+    if n:
+        notes.append(f"{n} order{'s' if n != 1 else ''} older than the start date "
+                     f"{'were' if n != 1 else 'was'} passed over.")
     n = int(_RUN.get("no_receipt", 0))
     if n:
         notes.append(f"{n} order{'s' if n != 1 else ''} too old for AliExpress's receipt "
@@ -639,12 +654,14 @@ def _refuse(why: str) -> bool:
     return False
 
 
-def download_bill(page, date: str, out_path: Path, *, account: str, document_id: str) -> bool:
+def download_bill(page, date: str, out_path: Path, *, account: str, document_id: str,
+                  start_date: str | None = None) -> bool:
     _REFUSAL["why"] = ""
     if not account or account_tag(page) != account:
         raise ListStopped("Sign in to the AliExpress account that owns this order.")
-    if _RUN.get("page") is not page or _RUN.get("account") != account:
-        _papers(page)
+    if (_RUN.get("page") is not page or _RUN.get("account") != account
+            or _RUN.get("start_date") != dates.checked(start_date)):
+        _papers(page, start_date=start_date)
     paper = _RUN["papers"].get(document_id)
     if paper is None or paper.date != date:
         return _refuse("gone")
@@ -653,5 +670,6 @@ def download_bill(page, date: str, out_path: Path, *, account: str, document_id:
             return _receipt_pdf(page, paper, out_path)
         return _invoice_pdf(page, paper, out_path)
     except SessionExpired:
-        refused.list_again(lambda: collect_download_docs(page), SessionExpired, ListStopped)
+        refused.list_again(lambda: collect_download_docs(page, start_date=start_date),
+                           SessionExpired, ListStopped)
         return _refuse("refused")

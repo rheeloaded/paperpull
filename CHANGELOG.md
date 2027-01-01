@@ -49,6 +49,8 @@ All notable changes to PaperPull are recorded here. Versioning follows
 
 ### Fixed
 
+- AliExpress passes over orders older than your start date before asking for
+  receipts or invoices, including when you continue a download (#510).
 - Changing a saved file's name to a spelling that differs only in a Greek sigma, such as
   the final one, no longer fails on a share that is not case sensitive and cannot
   move a file exclusively. The two names were taken for different files.

@@ -125,6 +125,8 @@ class App:
             else (PROJECT_DIR / "config.json")
         self.config = load_config(cfg_path)
         ensure_owner(self.config, cfg_path)
+        if args.start_date:
+            self.config["default_start_date"] = args.start_date
         set_filename_owner(self.config.get("owner", "") if self.config.get("owner_in_filename") else "")
         self.paths = Paths(Path(self.config["output_dir"]))
         self.paths.ensure()
@@ -314,7 +316,7 @@ class App:
         if a.year and not (doc.date or "").startswith(str(a.year)):
             return False
         # Hard floor: never process documents before the configured start date.
-        floor = a.start_date or self.config.get("default_start_date")
+        floor = self.config.get("default_start_date")
         if floor and (not doc.date or doc.date < floor):
             return False
         if a.end_date and (not doc.date or doc.date > a.end_date):
@@ -329,7 +331,7 @@ class App:
             self.stats["skipped_out_of_scope"] += 1
             return 0
         date = r.date_text
-        floor = self.args.start_date or self.config.get("default_start_date")
+        floor = self.config.get("default_start_date")
         if floor and date < floor:
             self.stats["skipped_out_of_scope"] += 1
             return 0
@@ -354,7 +356,7 @@ class App:
         self._billing_account = site.account_tag(page)
         n_new = 0
         try:
-            docs = site.collect_download_docs(page)
+            docs = site.collect_download_docs(page, config=self.config)
         except site.SessionExpired:
             print("AliExpress signed out before the invoice list could be read.")
             raise SystemExit(0)
@@ -528,7 +530,8 @@ class App:
 
         try:
             saved = site.download_bill(page, doc.date, out_path, account=doc.account,
-                                       document_id=doc.document_id)
+                                       document_id=doc.document_id,
+                                       start_date=self.config.get("default_start_date"))
         except site.SessionExpired:
             # Stop the whole run. Continuing would file every remaining
             # statement as "manual review" and finish looking successful
@@ -854,11 +857,11 @@ class App:
         if tab.reads():
             info["signed_out"] = site.looks_signed_out(page)
             info["documents_page_found"] = bool(site.account_tag(page))
-        if info.get("documents_page_found"):
             try:
-                info["documents_total"] = len(site.collect_download_docs(page))
+                info["documents_total"] = len(site.collect_download_docs(page, config=self.config))
             except (site.SessionExpired, site.ListStopped) as error:
-                info["error"] = type(error).__name__
+                if info["documents_page_found"]:
+                    info["error"] = type(error).__name__
         out = self.paths.diagnostics / "diagnose-documents.json"
         tab.keep(info)
         write_shaped(out, info, words)
